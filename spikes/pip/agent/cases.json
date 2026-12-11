@@ -1,0 +1,10 @@
+[
+  { "id": "INV-118", "name": "Alder Studio", "reply": "We are looking into this and expect to pay soon." },
+  { "id": "INV-204", "name": "Fern Workshop", "reply": "Thanks for checking. We will pay this Friday, 11 December." },
+  { "id": "INV-301", "name": "Birch Lane", "reply": "We'll settle this after our board meeting next week." },
+  { "id": "INV-317", "name": "Heron Print", "reply": "Payment is scheduled for 18 December, sorry for the delay." },
+  { "id": "INV-330", "name": "Oakridge Labs", "reply": "We'll pay once the project closes next month." },
+  { "id": "INV-322", "name": "Saltmarsh Co", "reply": "Can you resend the invoice? We can't find it." },
+  { "id": "INV-335", "name": "Juniper & Co", "reply": "Transfer goes out the Friday after next." },
+  { "id": "INV-342", "name": "Linden Supply", "reply": "We paid this on Tuesday, can you check?" }
+]

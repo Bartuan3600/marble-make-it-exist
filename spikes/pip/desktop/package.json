@@ -1,0 +1,9 @@
+{
+  "name": "pip-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Pip, the always-visible desktop companion for the invoice desk copilot",
+  "main": "main.js",
+  "scripts": { "start": "electron ." },
+  "devDependencies": { "electron": "33.2.1" }
+}

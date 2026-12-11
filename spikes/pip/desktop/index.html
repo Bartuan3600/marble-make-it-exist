@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pip</title>
+<link rel="stylesheet" href="../agent/pip.css">
+<style>
+  html, body { margin: 0 !important; background: transparent; overflow: hidden; width: 100vw; height: 100vh; }
+  #pip { position: absolute; }
+  .pip-bubble.flip::before { left: auto; right: -9px; transform: rotate(-135deg); }
+  #pip-offline { position: fixed; right: 110px; bottom: 46px; }
+</style>
+</head>
+<body>
+<div id="pip" data-state="sleeping" title="Pip · click for what I noticed"><div class="pip-body"></div><div class="pip-shadow"></div></div>
+<div id="pip-thought" role="status"></div>
+<aside id="cp-log"><button id="cp-log-head"><span>What Pip noticed</span><span id="cp-log-sum"><b>0</b> noticed · <b>0</b> spoke · <b>0</b> held back</span></button><ol id="cp-log-list"></ol></aside>
+<script src="../agent/pip-sprites.js"></script>
+<script src="renderer.js"></script>
+</body>
+</html>

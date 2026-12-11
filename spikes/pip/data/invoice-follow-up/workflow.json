@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "workflow_id": "invoice-follow-up",
+  "title": "Invoice follow-up",
+  "nodes": [
+    {
+      "id": "a",
+      "label": "Open overdue account"
+    },
+    {
+      "id": "b",
+      "label": "Read latest customer reply"
+    },
+    {
+      "id": "c",
+      "label": "Prepare reminder draft"
+    },
+    {
+      "id": "d",
+      "label": "Schedule follow-up"
+    }
+  ],
+  "edges": [
+    {
+      "from": "a",
+      "to": "b"
+    },
+    {
+      "from": "b",
+      "to": "c",
+      "condition": null
+    },
+    {
+      "from": "b",
+      "to": "d",
+      "condition": null
+    }
+  ],
+  "open_question": "What determines which action to take, and with what details?"
+}
