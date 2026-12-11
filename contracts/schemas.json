@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://marble-make-it-exist.local/contracts/schemas.json",
+  "title": "Pip Shared Contracts",
+  "$defs": {
+    "SurfaceMode": {
+      "type": "string",
+      "enum": ["desktop", "browser"]
+    },
+    "ExecutorMode": {
+      "type": "string",
+      "enum": ["cua", "browser", "mock"]
+    },
+    "NoticeEvent": {
+      "type": "object",
+      "required": ["session_id", "surface", "workflow_hint", "case_id", "idle_ms", "user_typing"],
+      "properties": {
+        "session_id": { "type": "string" },
+        "surface": { "$ref": "#/$defs/SurfaceMode" },
+        "workflow_hint": {
+          "type": "string",
+          "enum": ["invoice-follow-up", "purchase-routing", "unknown"]
+        },
+        "case_id": { "type": "string" },
+        "case_title": { "type": "string" },
+        "visible_text": { "type": "string" },
+        "reply_visible": { "type": "boolean" },
+        "facts_visible": { "type": "boolean" },
+        "idle_ms": { "type": "integer", "minimum": 0 },
+        "user_typing": { "type": "boolean" },
+        "waved_off_cases": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "screenshot_b64": { "type": ["string", "null"] }
+      }
+    },
+    "FieldGhost": {
+      "type": "object",
+      "required": ["field_id", "label", "value"],
+      "properties": {
+        "field_id": { "type": "string" },
+        "label": { "type": "string" },
+        "value": { "type": "string" }
+      }
+    },
+    "Proposal": {
+      "type": "object",
+      "required": ["decision", "workflow_id", "case_id", "pill_text"],
+      "properties": {
+        "proposal_id": { "type": "string" },
+        "decision": {
+          "type": "string",
+          "enum": ["offer", "ask_mid_run", "stay_silent"]
+        },
+        "reason_silent": { "type": ["string", "null"] },
+        "workflow_id": { "type": "string" },
+        "playbook_version": { "type": "integer", "minimum": 1 },
+        "case_id": { "type": "string" },
+        "action_type": {
+          "type": "string",
+          "enum": ["schedule_followup", "draft_reminder", "route_purchase", "none"]
+        },
+        "pill_text": { "type": "string", "maxLength": 48 },
+        "what": { "type": "string" },
+        "why": { "type": "string" },
+        "evidence_quote": { "type": ["string", "null"] },
+        "source_summary": { "type": "string" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "ghost_fields": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/FieldGhost" }
+        },
+        "requires_send_confirmation": { "type": "boolean" },
+        "alternatives": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "ExecutionRequest": {
+      "type": "object",
+      "required": ["proposal_id", "workflow_id", "case_id", "action_type"],
+      "properties": {
+        "proposal_id": { "type": "string" },
+        "workflow_id": { "type": "string" },
+        "case_id": { "type": "string" },
+        "action_type": { "type": "string" },
+        "executor_mode": { "$ref": "#/$defs/ExecutorMode" },
+        "edited_values": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "operator_answer": { "type": ["string", "null"] }
+      }
+    },
+    "ExecutionStep": {
+      "type": "object",
+      "required": ["index", "label", "status"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 1 },
+        "label": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "running", "done", "paused", "failed"]
+        }
+      }
+    },
+    "ExecutionReceipt": {
+      "type": "object",
+      "required": ["run_id", "status", "case_id", "executor_mode", "steps"],
+      "properties": {
+        "run_id": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["done", "awaiting_send_confirmation", "needs_user_input", "undone", "failed"]
+        },
+        "case_id": { "type": "string" },
+        "executor_mode": { "$ref": "#/$defs/ExecutorMode" },
+        "mock_mode": { "type": "boolean" },
+        "receipt_text": { "type": "string" },
+        "elapsed_ms": { "type": "integer", "minimum": 0 },
+        "steps": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ExecutionStep" }
+        },
+        "mid_run_question": { "type": ["string", "null"] },
+        "confirm_send_prompt": { "type": ["string", "null"] },
+        "undo_token": { "type": ["string", "null"] },
+        "trace_id": { "type": ["string", "null"] }
+      }
+    },
+    "ConfirmSendRequest": {
+      "type": "object",
+      "required": ["run_id", "confirmed"],
+      "properties": {
+        "run_id": { "type": "string" },
+        "confirmed": { "type": "boolean" },
+        "edited_body": { "type": ["string", "null"] }
+      }
+    },
+    "UndoRequest": {
+      "type": "object",
+      "required": ["undo_token"],
+      "properties": {
+        "undo_token": { "type": "string" }
+      }
+    }
+  }
+}
