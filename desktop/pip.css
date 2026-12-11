@@ -2,9 +2,11 @@
 /* Pip desktop companion — "Soft Ambient Companion" (variant 4): white rounded pill + glowing German Shepherd Pip
    + 3-band Trust Card (WHAT / WHY + quote / SOURCE). Behaviour lives in pill-state.mjs; this file only paints. */
 :root {
-  --pip-ink: #0c2620; --pip-teal: #3dd6b5; --pip-teal-dark: #1e9c82; --pip-teal-deep: #14705e;
-  --pip-surface: #ffffff; --pip-line: #d9ebe5; --pip-text: #17302a; --pip-muted: #5d746d; --pip-soft: #f1f5f3;
-  --pip-warn-bg: #fff1cc; --pip-warn-text: #7a5600;
+  /* Sparsh's 5-color palette: 1 honey #F4D36B · 2 ochre #B08734 (Pip) · 3 bronze #6B4E08 · 4 butter #F5EFA6 · 5 espresso #3B2D03 */
+  --pip-ink: #3b2d03; --pip-bot: #b08734; --pip-honey: #f4d36b; --pip-bronze: #6b4e08; --pip-butter: #f5efa6;
+  --pip-bot: #b08734; --pip-bronze: #6b4e08; --pip-bronze: #6b4e08;
+  --pip-surface: #fffdf6; --pip-line: #eae1bf; --pip-text: #3b2d03; --pip-muted: #6b5832; --pip-soft: #f7f1d8;
+  --pip-warn-bg: #f5efa6; --pip-warn-text: #3b2d03;
   --pip-spring: cubic-bezier(.34, 1.56, .64, 1);
   font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
@@ -12,9 +14,9 @@
   display: flex; flex-direction: column; align-items: center; gap: 12px; pointer-events: none; color: var(--pip-text); }
 .pip-dock > * { pointer-events: auto; }
 .pip-row { position: relative; isolation: isolate; display: flex; align-items: flex-end; }
-/* ambient teal glow behind Pip, sits under pill + mascot */
+/* ambient honey-gold glow behind Pip, sits under pill + mascot */
 .pip-row::before { content: ""; position: absolute; z-index: 0; left: -36px; bottom: -72px; width: 128px; height: 128px; border-radius: 50%; pointer-events: none;
-  background: radial-gradient(circle, rgba(61,214,181,.55) 0%, rgba(61,214,181,.22) 42%, rgba(61,214,181,0) 70%); opacity: 0; transition: opacity .5s; }
+  background: radial-gradient(circle, rgba(244,211,107,.70) 0%, rgba(244,211,107,.30) 42%, rgba(244,211,107,0) 70%); opacity: 0; transition: opacity .5s; }
 .pip-dock[data-mascot=peek] .pip-row::before, .pip-dock[data-mascot=working] .pip-row::before, .pip-dock[data-mascot=asking] .pip-row::before { opacity: 1; animation: pip-glow 2.6s ease-in-out infinite; }
 .pip-dock[data-mascot=done] .pip-row::before { opacity: .7; }
 
@@ -22,7 +24,7 @@
 .pip-mascot { position: relative; z-index: 3; isolation: isolate; width: 56px; height: 56px; margin: 0 -6px -20px 0; border-radius: 50%; cursor: pointer;
   transition: transform .45s var(--pip-spring), rotate .5s var(--pip-spring), opacity .3s; }
 .pip-mascot::before { content: ""; position: absolute; inset: 0; z-index: 1; border-radius: 50%; box-sizing: border-box; border: 2.5px solid var(--pip-ink);
-  background: radial-gradient(circle at 35% 30%, #a8f2e0 0 16%, var(--pip-teal) 17% 100%); }
+  background: radial-gradient(circle at 35% 30%, #f4d36b 0 14%, #c79a3f 15% 30%, var(--pip-bot) 31% 78%, #8f6b22 100%); }
 .pip-mascot svg { position: absolute; left: 0; top: 0; width: 56px; height: 56px; overflow: visible; pointer-events: none; }
 /* face layer: eyes + nose + accessories; moves as a group for head turns (state animation) and cursor look (--pip-look-*) */
 .pip-face { position: absolute; inset: 0; z-index: 2; pointer-events: none;
@@ -108,57 +110,57 @@
 /* ---------- Pill ---------- */
 .pip-pill { position: relative; z-index: 2; display: flex; align-items: center; gap: 8px; max-width: 720px; min-height: 48px; box-sizing: border-box; padding: 0 8px 0 18px;
   margin-bottom: 12px; background: var(--pip-surface); color: var(--pip-text); border: 1px solid var(--pip-line); border-radius: 999px; font-size: 14.5px; white-space: nowrap;
-  box-shadow: 0 16px 36px rgba(23,60,50,.18), 0 2px 6px rgba(20,40,35,.06), 0 0 0 5px rgba(61,214,181,.10); transform-origin: 30% 100%;
+  box-shadow: 0 16px 36px rgba(59,45,3,.16), 0 2px 6px rgba(59,45,3,.06), 0 0 0 5px rgba(244,211,107,.28); transform-origin: 30% 100%;
   animation: pip-spring-up .5s var(--pip-spring) both; }
 .pip-pill[hidden] { display: none; }
 .pip-pill.fading { animation: pip-fade 2.2s ease-in forwards; }
-.pip-dock[data-mascot=peek] .pip-pill, .pip-dock[data-mascot=working] .pip-pill { box-shadow: 0 16px 36px rgba(23,60,50,.18), 0 2px 6px rgba(20,40,35,.06), 0 0 0 5px rgba(61,214,181,.10); }
+.pip-dock[data-mascot=peek] .pip-pill, .pip-dock[data-mascot=working] .pip-pill { box-shadow: 0 16px 36px rgba(59,45,3,.16), 0 2px 6px rgba(59,45,3,.06), 0 0 0 5px rgba(244,211,107,.28); }
 .pip-text { font-weight: 700; margin-right: 4px; }
 .pip-sub { color: var(--pip-muted); max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
 .pip-hint { font-family: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; color: var(--pip-muted); padding: 3px 8px; border-radius: 8px; background: var(--pip-soft); }
 .pip-badge { padding: 2px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 700; background: var(--pip-warn-bg); color: var(--pip-warn-text); }
-.pip-progress { width: 84px; height: 5px; border-radius: 5px; background: #e3f3ee; overflow: hidden; }
-.pip-progress i { display: block; height: 100%; border-radius: 5px; background: linear-gradient(90deg, var(--pip-teal), var(--pip-teal-dark)); transition: width .3s; }
+.pip-progress { width: 84px; height: 5px; border-radius: 5px; background: #f3ead0; overflow: hidden; }
+.pip-progress i { display: block; height: 100%; border-radius: 5px; background: linear-gradient(90deg, var(--pip-honey), var(--pip-bronze)); transition: width .3s; }
 .pip-progress.indeterminate i { width: 35%; animation: pip-indet 1.1s ease-in-out infinite; }
 .pip-btn { all: unset; box-sizing: border-box; cursor: pointer; padding: 7px 14px; border-radius: 999px; font-size: 13px; font-weight: 650; white-space: nowrap;
   background: var(--pip-soft); color: var(--pip-text); transition: transform .2s var(--pip-spring), box-shadow .2s, background .2s; }
-.pip-btn:hover { background: #e6efec; transform: translateY(-1px); }
+.pip-btn:hover { background: var(--pip-butter); transform: translateY(-1px); }
 .pip-btn:active { transform: translateY(0) scale(.97); }
-.pip-btn.primary { background: var(--pip-teal-dark); color: #fff; box-shadow: 0 4px 12px rgba(30,156,130,.32); }
-.pip-btn.primary:hover { background: #22ac90; box-shadow: 0 7px 16px rgba(30,156,130,.4); }
-.pip-btn:focus-visible { outline: 2px solid var(--pip-teal-dark); outline-offset: 2px; }
+.pip-btn.primary { background: var(--pip-bronze); color: #fffdf6; box-shadow: 0 4px 12px rgba(107,78,8,.30); }
+.pip-btn.primary:hover { background: var(--pip-ink); box-shadow: 0 7px 16px rgba(59,45,3,.36); }
+.pip-btn:focus-visible { outline: 2px solid var(--pip-bronze); outline-offset: 2px; }
 
 /* ---------- Trust Card: three bands ---------- */
-.pip-card { width: 330px; max-width: calc(100vw - 24px); box-sizing: border-box; background: var(--pip-surface); color: var(--pip-text); border: 1px solid #dcefe8; border-radius: 22px;
-  overflow: hidden; font-size: 13px; line-height: 1.4; box-shadow: 0 22px 50px rgba(23,60,50,.18), 0 0 0 6px rgba(61,214,181,.08);
+.pip-card { width: 330px; max-width: calc(100vw - 24px); box-sizing: border-box; background: var(--pip-surface); color: var(--pip-text); border: 1px solid #eae1bf; border-radius: 22px;
+  overflow: hidden; font-size: 13px; line-height: 1.4; box-shadow: 0 22px 50px rgba(59,45,3,.16), 0 0 0 6px rgba(244,211,107,.22);
   transform-origin: 50% 100%; animation: pip-spring-up .5s var(--pip-spring) both; }
 .pip-card[hidden] { display: none; }
-.pip-card .band { padding: 11px 18px 12px; border-bottom: 1px solid #e8f3ef; }
-.pip-card .band.last { border-bottom: 0; background: #f6fbf9; padding-top: 9px; padding-bottom: 10px; }
-.pip-card .lbl { font-size: 10.5px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: var(--pip-teal-dark); margin-bottom: 3px; }
+.pip-card .band { padding: 11px 18px 12px; border-bottom: 1px solid rgba(107,78,8,.16); }
+.pip-card .band.last { border-bottom: 0; background: #fbf6e2; padding-top: 9px; padding-bottom: 10px; }
+.pip-card .lbl { font-size: 10.5px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: var(--pip-bronze); margin-bottom: 3px; }
 .pip-card .main { font-size: 15px; font-weight: 650; line-height: 1.3; }
 .pip-card .band.what .main + .main { font-size: 12.5px; font-weight: 450; color: var(--pip-muted); margin-top: 2px; }
 .pip-card .band.why .main { font-size: 14px; font-weight: 600; }
-.pip-card blockquote { margin: 8px 0 0; padding: 6px 12px; border-radius: 10px; background: #eefaf6; border-left: 3px solid var(--pip-teal); font-size: 13.5px; font-style: italic; color: #2c4a42; }
+.pip-card blockquote { margin: 8px 0 0; padding: 6px 12px; border-radius: 10px; background: #fbf6dd; border-left: 3px solid var(--pip-bronze); font-size: 13.5px; font-style: italic; color: #3b2d03; }
 .pip-card .src { font-size: 12.5px; color: var(--pip-muted); }
 .pip-card .src + .src { margin-top: 2px; }
 .pip-card ol { margin: 8px 0 0; padding-left: 18px; color: var(--pip-muted); font-size: 12.5px; }
 .pip-card li[data-status=paused] { color: var(--pip-warn-text); font-weight: 650; }
 .pip-card input { width: 100%; box-sizing: border-box; margin-top: 8px; padding: 7px 11px; border-radius: 999px; border: 1px solid var(--pip-line); background: #fff; color: var(--pip-text); font: inherit; font-size: 12.5px; }
-.pip-card input:focus { outline: 2px solid var(--pip-teal); outline-offset: 1px; }
+.pip-card input:focus { outline: 2px solid var(--pip-bot); outline-offset: 1px; }
 
 /* ---------- Watch switch (rounded, menu-bar style). Starts OFF. ---------- */
 .pip-watch { position: fixed; top: 14px; right: 16px; z-index: 2147483001; display: flex; align-items: center; gap: 10px; box-sizing: border-box; padding: 6px 8px 6px 10px; border-radius: 999px;
   background: var(--pip-surface); color: var(--pip-text); border: 1px solid var(--pip-line); font-size: 12.5px; font-weight: 650; cursor: pointer;
-  box-shadow: 0 8px 22px rgba(30,156,130,.18); transition: transform .2s var(--pip-spring), box-shadow .2s; }
-.pip-watch:hover { transform: translateY(-1px); box-shadow: 0 12px 26px rgba(30,156,130,.26); }
+  box-shadow: 0 8px 22px rgba(107,78,8,.16); transition: transform .2s var(--pip-spring), box-shadow .2s; }
+.pip-watch:hover { transform: translateY(-1px); box-shadow: 0 12px 26px rgba(107,78,8,.24); }
 .pip-watch .label { display: inline-flex; align-items: center; gap: 8px; }
 .pip-watch .label::before { content: ""; width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--pip-ink); box-sizing: border-box;
-  background: radial-gradient(circle at 35% 30%, #a8f2e0 0 18%, var(--pip-teal) 19%); box-shadow: 0 0 0 3px rgba(61,214,181,.22); transition: filter .3s, box-shadow .3s; }
-.pip-watch[aria-checked=false] .label::before { filter: grayscale(1) opacity(.55); box-shadow: 0 0 0 3px rgba(93,116,109,.15); }
-.pip-watch .track { width: 30px; height: 17px; border-radius: 999px; background: #c9d6d2; position: relative; transition: background .25s; }
+  background: radial-gradient(circle at 35% 30%, #f4d36b 0 18%, var(--pip-bot) 19%); box-shadow: 0 0 0 3px rgba(244,211,107,.45); transition: filter .3s, box-shadow .3s; }
+.pip-watch[aria-checked=false] .label::before { filter: grayscale(1) opacity(.55); box-shadow: 0 0 0 3px rgba(107,78,8,.12); }
+.pip-watch .track { width: 30px; height: 17px; border-radius: 999px; background: #ddd3b4; position: relative; transition: background .25s; }
 .pip-watch .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: left .3s var(--pip-spring); }
-.pip-watch[aria-checked=true] .track { background: var(--pip-teal-dark); box-shadow: 0 0 0 3px rgba(61,214,181,.25); }
+.pip-watch[aria-checked=true] .track { background: var(--pip-bronze); box-shadow: 0 0 0 3px rgba(244,211,107,.55); }
 .pip-watch[aria-checked=true] .track::after { left: 15px; }
 
 /* ---------- Keyframes ---------- */
@@ -221,7 +223,24 @@
 @keyframes pip-sheen { 0%, 55% { translate: 0 0; opacity: 0; } 62% { opacity: .85; } 92% { translate: 34px 0; opacity: .85; } 100% { translate: 34px 0; opacity: 0; } }
 @keyframes pip-glint { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
 
+
+/* ---------- Salto on Watch OFF -> ON: swing up from below the edge, full 360 flip, squash landing ---------- */
+.pip-mascot.pip-salto { opacity: 1 !important; transform-origin: 50% 60%; animation: pip-salto .78s cubic-bezier(.25,.7,.3,1) both !important; }
+.pip-mascot.pip-salto .ear.l { animation: pip-salto-ear-l .78s ease-out both !important; }
+.pip-mascot.pip-salto .ear.r { animation: pip-salto-ear-r .78s ease-out both !important; }
+@keyframes pip-salto {
+  0% { opacity: .2; transform: translateY(66px) rotate(-30deg) scale(.82); }
+  14% { opacity: 1; }
+  46% { transform: translateY(-30px) rotate(200deg) scale(1.06); }
+  70% { transform: translateY(-6px) rotate(360deg) scale(1.02); }
+  80% { transform: translateY(2px) rotate(360deg) scale(1.1, .9); }
+  90% { transform: translateY(-3px) rotate(360deg) scale(.96, 1.04); }
+  100% { transform: translateY(0) rotate(360deg) scale(1); } }
+@keyframes pip-salto-ear-l { 0%, 62% { rotate: -18deg; } 80% { rotate: 6deg; } 90% { rotate: -10deg; } 100% { rotate: 0deg; } }
+@keyframes pip-salto-ear-r { 0%, 62% { rotate: 18deg; } 80% { rotate: -6deg; } 90% { rotate: 10deg; } 100% { rotate: 0deg; } }
+
 @media (prefers-reduced-motion: reduce) {
+  .pip-dock .pip-mascot.pip-salto, .pip-dock .pip-mascot.pip-salto .ear { animation: none !important; }
   .pip-dock *, .pip-dock *::before, .pip-card, .pip-watch, .pip-watch * { animation: none !important; transition: none !important; }
   .pip-dock .pip-mascot, .pip-dock .pip-pill, .pip-dock .pip-card, .pip-dock .pip-ears .ear { animation: none !important; transition: none !important; }
 }
