@@ -7,7 +7,7 @@
 // between the "BEGIN/END GENERATED offline rules" markers (a namespace object, no new imports, no new files).
 //   node desktop/gen-routines.mjs          rewrite both blocks
 //   node desktop/gen-routines.mjs --check  exit 1 when a block is stale (the tests run this check too)
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { GENERATED, ENGINE_FILE } from "./offline-rules.mjs";
@@ -20,7 +20,7 @@ export const END = "// ==== END GENERATED offline rules ====";
 
 /** The block that is pasted into the mocks: cards as data + the engine region with "export" removed. */
 export function renderBlock() {
-  const text = readFileSync(ENGINE_FILE, "utf8");
+  const text = readFileSync(ENGINE_FILE, "utf8").replace(/\r\n/g, "\n");
   const a = text.indexOf("// @@engine-begin");
   const b = text.indexOf("// @@engine-end");
   if (a < 0 || b < 0) throw new Error("engine markers missing in offline-rules.mjs");
@@ -40,14 +40,19 @@ export function renderBlock() {
 }
 
 export function spliced(file, block = renderBlock()) {
-  const src = readFileSync(file, "utf8");
-  const a = src.indexOf(BEGIN);
-  const b = src.indexOf(END);
-  if (a < 0 || b < 0) throw new Error("GENERATED markers missing in " + path.relative(REPO, file));
-  return src.slice(0, a) + block + src.slice(b + END.length);
+  return spliceBlock(readFileSync(file, "utf8"), block, path.relative(REPO, file));
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+export function spliceBlock(src, block, name = "source") {
+  const a = src.indexOf(BEGIN);
+  const b = src.indexOf(END);
+  if (a < 0 || b < a) throw new Error("GENERATED markers missing in " + name);
+  const eol = src.startsWith("\r\n", a + BEGIN.length) ? "\r\n" : "\n";
+  return src.slice(0, a) + block.replace(/\r?\n/g, eol) + src.slice(b + END.length);
+}
+
+// Node resolves directory junctions in import.meta.url but can leave them in argv[1].
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const block = renderBlock();
   let stale = 0;
   for (const file of TARGETS) {

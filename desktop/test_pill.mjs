@@ -1,7 +1,8 @@
 // Unit + contract tests for the Pip desktop pill. Run: node --test desktop/test_pill.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, mkdtempSync, symlinkSync, unlinkSync, rmdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -11,7 +12,7 @@ import { createMockBackend } from "./mock-backend.mjs";
 import { validateDef, ENDPOINT_DEFS } from "./contract-validate.mjs";
 import { keyToAction } from "./keys.mjs";
 import { decideOffline, resolveToday, isoOf, GENERATED } from "./offline-rules.mjs";
-import { renderBlock, spliced, TARGETS } from "./gen-routines.mjs";
+import { renderBlock, spliceBlock, spliced, TARGETS } from "./gen-routines.mjs";
 import {
   humanReason, learnedText, notesView, panelView, createWebSpeech,
   createPipController, pillView, cardView, shortPill, buildNoticeEvent, buildExecutionRequest,
@@ -481,6 +482,32 @@ test("live: full flows against backend/api/server.py honour the contract", { ski
 // ---- issue #42: fallback mock derives from backend/recall/routines/*.json -----------------------------------------
 const noticeEv = (text, extra = {}) => buildNoticeEvent({ workflow_hint: "invoice-follow-up", case_id: "INV-204", case_title: "Northwind Ltd", visible_text: text, reply_visible: true, idle_ms: 800, user_typing: false, ...extra }, { sessionId: "s" });
 const mockNotice = (text, extra, opts) => createMockBackend(opts).handle("/api/v1/notice", noticeEv(text, extra));
+
+test("offline generation preserves LF and CRLF targets and detects a changed decision block", () => {
+  const block = renderBlock();
+  assert.ok(!block.includes("\r"));
+  for (const eol of ["\n", "\r\n"]) {
+    const source = "before\r\n" + block.replace(/\n/g, eol) + "\nafter";
+    const stale = source.replace("const GENERATED =", "const GENERATED = null ||");
+    assert.notEqual(stale, source);
+    assert.equal(spliceBlock(source, block), source);
+    assert.equal(spliceBlock(stale, block), source);
+  }
+});
+
+test("offline generator CLI checks the files even through a directory junction", () => {
+  const tmp = mkdtempSync(path.join(tmpdir(), "pip-generator-"));
+  const link = path.join(tmp, "desktop");
+  try {
+    symlinkSync(HERE, link, process.platform === "win32" ? "junction" : "dir");
+    const result = spawnSync(process.execPath, [path.join(link, "gen-routines.mjs"), "--check"], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.match(result.stdout, /offline rules are up to date/);
+  } finally {
+    unlinkSync(link);
+    rmdirSync(tmp);
+  }
+});
 
 test("offline rules inside both mocks are in sync with desktop/offline-rules.mjs + backend/recall/routines/*.json (run node desktop/gen-routines.mjs)", () => {
   const block = renderBlock();
