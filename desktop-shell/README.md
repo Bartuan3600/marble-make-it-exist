@@ -22,7 +22,7 @@ Source launch requires Node 22.12+ with npm (tested on Node 24), Python 3.11+ on
 
 1. Choose **Set up Pip**, review the privacy scope, pick hover or click-only preview, and start the tutorial. You can also skip to Home and replay setup in Settings.
 2. In the focused desk, turn on the bottom-right Watch switch. Select **INV-204** and **Read latest reply**. Pause for at least 600 ms.
-3. Click the green face or hover over the offer. Inspect the reply quote, change the follow-up date in the desk, and click **Run** once. Check the Simulated badge and edited date. **Undo** restores the pre-run field. The practice invoice stays open. Only the desk's own Save buttons change its in-memory status.
+3. Click the Pip face or hover over the offer. Inspect the reply quote, change the follow-up date in the desk, and click **Run** once. Check the Simulated badge and edited date. **Undo** restores the pre-run field. The practice invoice stays open. Only the desk's own Save buttons change its in-memory status.
 4. Try **INV-118** for an editable reminder and **Keep draft**. There is no send path. **Not now** silences that invoice for this session. A withdrawn or accepted offer has the shared 30-second cooldown.
 5. Turn Watch off, switch invoices, reset the desk or leave practice to dismiss a pending offer. Activity holds up to 20 results in memory. Only setup completion and the three Settings preferences persist locally. Quit and reopen for a fresh practice session.
 6. Hide to tray in Settings or use the tray icon. Hiding or minimizing turns Watch off. Choose **Show practice desk** and focus the desk to return. Close the main window or use **Quit Pip** to exit.

@@ -1,66 +1,66 @@
 * { box-sizing: border-box }
 [hidden] { display: none !important }
-:root { font: 15px/1.5 "Segoe UI", system-ui, sans-serif; color: #172f2b; background: #f4f6f3; --line: #dce4df; --green: #086c56 }
+:root { font: 15px/1.5 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; color: #3b2d03; background: #fbf7ec; --line: #e7d9b4; --bronze: #6b4e08; --ochre: #b08734; --honey: #f4d36b; --butter: #f5efa6; --shadow: 0 16px 36px rgba(59,45,3,.12), 0 2px 6px rgba(59,45,3,.05); --ring: 0 0 0 5px rgba(244,211,107,.28) }
 body, h2, p { margin: 0 }
-button { font: inherit; font-weight: 550; color: inherit; background: transparent; padding: 8px 13px; border: 0; border-radius: 9px; cursor: pointer }
-button:hover { background: #e8eee9 }
-button:focus-visible { outline: 3px solid #46b89e; outline-offset: 3px }
+button { font: inherit; font-weight: 550; color: inherit; background: transparent; padding: 8px 13px; border: 0; border-radius: 12px; cursor: pointer }
+button:hover { background: #f7f1d8 }
+button:focus-visible { outline: 3px solid #b08734; outline-offset: 3px }
 button:disabled { opacity: .6; cursor: default }
 header, .brand, nav, #watch, .cap, #tools, #pill, #monitor > div { display: flex; align-items: center }
-header { background: #fff; padding: 15px max(4%, (100% - 1150px)/2); border-bottom: 1px solid var(--line); justify-content: space-between; gap: 12px }
-canvas { image-rendering: pixelated; width: 36px; height: 36px }
+header { background: #fffdf7; padding: 15px max(4%, (100% - 1150px)/2); border-bottom: 1px solid var(--line); justify-content: space-between; gap: 12px }
+canvas { width: 30px; height: 38px; flex: none }
 .brand { font-size: 23px; letter-spacing: -.05em; font-weight: 750; gap: 8px }
-.brand span { font-size: 14px; letter-spacing: normal; font-weight: 480; color: #62706b; border-left: 1px solid var(--line); padding-left: 16px; margin-left: 8px }
-nav { background: #edf2ee; border-radius: 12px; padding: 4px; font-size: 14px; gap: 4px }
-nav button { padding: 6px 20px; color: #566a63 }
-nav [aria-pressed=true] { background: white; color: var(--green); box-shadow: 0 1px 5px #14281e19 }
+.brand span { font-size: 14px; letter-spacing: normal; font-weight: 480; color: #6b5832; border-left: 1px solid var(--line); padding-left: 16px; margin-left: 8px }
+nav { background: #f7f1d8; border-radius: 16px; padding: 4px; font-size: 14px; gap: 4px }
+nav button { padding: 6px 20px; color: #6b5832 }
+nav [aria-pressed=true] { background: white; color: var(--bronze); box-shadow: 0 1px 5px rgba(59,45,3,.12) }
 #watch { gap: 5px; font-size: 14px; padding-right: 0; min-width: 167px; justify-content: flex-end }
 #watch b { font-weight: 550 }
-#watch i { border-radius: 25px; width: 40px; background: #9aa8a2; margin-left: 7px; padding: 3px }
+#watch i { border-radius: 25px; width: 40px; background: #ddd3b4; margin-left: 7px; padding: 3px }
 #watch i:before { content: ""; display: block; border-radius: 50%; width: 17px; height: 17px; background: white; transition: transform .18s }
-#watch[aria-checked=true] i { background: var(--green) }
+#watch[aria-checked=true] i { background: var(--bronze) }
 #watch[aria-checked=true] i:before { transform: translateX(17px) }
 main { width: min(1150px,92%); margin: clamp(24px, 5vh, 60px) auto 108px; display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: clamp(20px, 4vw, 56px); align-items: start }
-.desk { position: relative; border-radius: 20px; border: 1px solid var(--line); background: white; overflow: hidden; box-shadow: 0 3px 8px #132f2410 }
+.desk { position: relative; border-radius: 24px; border: 1px solid var(--line); background: white; overflow: hidden; box-shadow: var(--shadow), var(--ring) }
 iframe { display: block; width: 100%; border: 0; height: 560px }
 aside { padding: 12px 0 }
 .cap { gap: 10px; font-size: 19px; font-weight: 720; letter-spacing: -.03em }
-small { font: 500 12px/1.5 "Segoe UI", system-ui, sans-serif; margin-left: auto; color: #426057; padding: 4px 9px; border-radius: 7px; background: #e5ede8; letter-spacing: normal }
-section { margin: 22px 0 18px; padding: 22px 0; border-block: 1px solid #d6dfd8 }
+small { font: 500 12px/1.5 "Segoe UI", system-ui, sans-serif; margin-left: auto; color: #6b4e08; padding: 4px 9px; border-radius: 999px; background: #f5efa6; letter-spacing: normal }
+section { margin: 22px 0 18px; padding: 22px 0; border-block: 1px solid #e7d9b4 }
 h2 { font-size: 22px; line-height: 1.22; letter-spacing: -.03em; overflow-wrap: anywhere }
-p, li { color: #51645c; margin-top: 12px; overflow-wrap: anywhere }
+p, li { color: #6b5832; margin-top: 12px; overflow-wrap: anywhere }
 ol { padding-left: 22px; margin-bottom: 0 }
 li { padding-left: 4px }
-li::marker { color: var(--green); font-weight: 650 }
-blockquote { border-left: 3px solid #65bba5; padding: 4px 0 4px 14px; margin: 16px 0; line-height: 1.55; overflow-wrap: anywhere }
+li::marker { color: var(--bronze); font-weight: 650 }
+blockquote { border-left: 3px solid #6b4e08; padding: 4px 0 4px 14px; margin: 16px 0; line-height: 1.55; overflow-wrap: anywhere }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 19px }
-.actions button { font-size: 14px; border: 1px solid #cfdbd4 }
-.primary, #stop { background: var(--green); color: white; border: 0 !important }
-.primary:hover, #stop:hover { background: #055443 }
+.actions button { font-size: 14px; border: 1px solid #e0d0a1 }
+.primary, #stop { background: var(--bronze); color: #fffdf6; border: 0 !important; box-shadow: 0 4px 12px rgba(107,78,8,.30) }
+.primary:hover, #stop:hover { background: #3b2d03 }
 #tools { gap: 15px; flex-wrap: wrap }
-#tools button { color: var(--green); padding: 0; font-size: 14px }
+#tools button { color: var(--bronze); padding: 0; font-size: 14px }
 #tools button:hover { text-decoration: underline }
-.fine { font-size: 13px; color: #64736c }
-#pill { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); max-width: 94%; background: #142a26; color: white; border-radius: 36px; padding: 6px 10px 6px 14px; box-shadow: 0 8px 35px #0e31263b }
-#pill button:hover { background: #25433e }
+.fine { font-size: 13px; color: #6b5832 }
+#pill { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); max-width: 94%; background: #fffdf6; color: #3b2d03; border: 1px solid #eae1bf; border-radius: 999px; padding: 6px 10px 6px 14px; box-shadow: 0 16px 36px rgba(59,45,3,.16), 0 2px 6px rgba(59,45,3,.06), 0 0 0 5px rgba(244,211,107,.28) }
+#pill button:hover { background: #f5efa6 }
 #offer { white-space: nowrap }
-#dismiss { color: #acc9c1; padding: 0 10px; font-size: 23px }
-#monitor { position: absolute; inset: 0; background: #152623; color: white; display: flex; flex-direction: column; padding: 12px 18px }
+#dismiss { color: #6b5832; padding: 0 10px; font-size: 23px }
+#monitor { position: absolute; inset: 0; background: #3b2d03; color: #fffdf7; display: flex; flex-direction: column; padding: 12px 18px }
 #monitor > div { gap: 10px; padding-bottom: 10px }
 #stop { margin-left: auto }
 #monitor #frame { position: relative; min-height: 0; flex: 1; padding: 0 }
 #screen, #target { position: absolute; inset: 0; height: 100%; width: 100%; object-fit: contain }
 #target { pointer-events: none }
-#target rect { filter: drop-shadow(0 0 2px white) }
+#target rect { filter: drop-shadow(0 0 2px #f4d36b) }
 #live-steps { list-style: none; padding: 0; font-size: 14px }
 #live-steps li { padding: 4px 0 }
-#live-steps li::before { content: "✓"; margin-right: 9px; color: var(--green) }
-#live-steps [aria-current] { color: var(--green); font-weight: 650 }
+#live-steps li::before { content: "✓"; margin-right: 9px; color: var(--bronze) }
+#live-steps [aria-current] { color: var(--bronze); font-weight: 650 }
 #live-steps [aria-current]::before { content: "→" }
-#step { color: #e0fff3; text-align: center; margin: auto 0; padding: 10px 0 }
-.live { width: 9px; height: 9px; border-radius: 50%; background: #50d7aa }
+#step { color: #fbf6dd; text-align: center; margin: auto 0; padding: 10px 0 }
+.live { width: 9px; height: 9px; border-radius: 50%; background: #f4d36b }
 dialog { border: 0; border-radius: 14px; max-width: 95vw; padding: 10px; background: #fff }
-dialog::backdrop { background: #102723a8 }
+dialog::backdrop { background: rgba(59,45,3,.55) }
 dialog form { text-align: right }
 dialog img { display: block; max-width: 100%; max-height: 80vh }
 @media (max-width: 870px) {

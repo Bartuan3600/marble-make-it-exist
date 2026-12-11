@@ -71,7 +71,7 @@ function coach() {
   if (state.mode === "confirm_send") return lesson(5, "Keep the draft", "Choose Keep draft to get a simulated receipt. Pip cannot send mail.");
   if (state.mode === "running") return lesson(5, "Running…", "Pip is waiting for the local simulation.");
   if (state.mode === "offer") {
-    if (!state.detailsOpen) return lesson(4, "Inspect the offer", "Click the little green face below. Check the evidence and suggested value.");
+    if (!state.detailsOpen) return lesson(4, "Inspect the offer", "Click the little Pip face below. Check the evidence and suggested value.");
     return lesson(5, "Make it yours", "Edit the highlighted field if you like. Choose Run in the floating pill to simulate the result.");
   }
   const available = [...document.querySelectorAll("#queue button")].reverse()
