@@ -1,0 +1,484 @@
+"""Pure watcher logic: moment detection, allow-list, case ids, NoticeEvents, steps.
+
+No system access here. Everything that touches macOS or the network is passed in
+(see macos.py and Watcher's constructor), so this file runs and is tested on Linux.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+import threading
+import time
+import urllib.request
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Callable, Deque, Dict, Iterable, List, Optional, Set, Tuple
+from urllib.parse import urlsplit
+
+DEFAULT_PAUSE_MS = 2000  # rollouts: people pause ~2.58 s after reading; fire a bit earlier
+FLOOR_MS = 600  # below this the user is typing or moving: never fire
+DEFAULT_COOLDOWN_MS = 20000  # quiet time between two notices
+DEFAULT_INTERVAL_MS = 300
+SWITCH_SLACK_MS = 1000  # the click that switched windows lands up to ~1 tick before we see it
+DEFAULT_CASE_REGEX = r"\b([A-Z]{1,5}-\d{2,6})\b"  # INV-204, P-104
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+MAX_SCREENSHOT_B64 = 3 * 1024 * 1024  # API refuses bodies over 4 MiB
+
+
+@dataclass(frozen=True)
+class WindowState:
+    app: str
+    title: str = ""
+    pid: int = 0
+    window_id: Optional[int] = None
+
+    @property
+    def key(self) -> Tuple[str, str]:
+        return (self.app, self.title)
+
+
+@dataclass(frozen=True)
+class Verdict:
+    fire: bool
+    reason: str
+
+
+# ---------------------------------------------------------------- allow-list
+
+
+def parse_apps(text: Optional[str]) -> List[str]:
+    return [a.strip() for a in (text or "").split(",") if a.strip()]
+
+
+class AllowList:
+    """Case-insensitive exact app-name match. Empty list allows nothing."""
+
+    def __init__(self, apps: Iterable[str]):
+        self.apps = {a.strip().lower() for a in apps if a and a.strip()}
+
+    def allows(self, app: Optional[str]) -> bool:
+        return bool(app) and app.strip().lower() in self.apps
+
+    def __bool__(self) -> bool:
+        return bool(self.apps)
+
+
+# ---------------------------------------------------------------- case id
+
+
+def compile_case_regex(pattern: Optional[str]) -> "re.Pattern[str]":
+    return re.compile(pattern or DEFAULT_CASE_REGEX)
+
+
+def extract_case_id(title: str, regex: "re.Pattern[str]") -> str:
+    """First match in the window title (group 1 if the regex has a group), else ''."""
+    m = regex.search(title or "")
+    if not m:
+        return ""
+    return (m.group(1) if m.groups() else m.group(0)) or ""
+
+
+def fallback_case_id(window: WindowState) -> str:
+    """The API rejects an empty case_id, so name the window state without leaking its text."""
+    digest = hashlib.sha1(f"{window.app}\n{window.title}".encode("utf-8")).hexdigest()[:8]
+    return f"desktop-{digest}"
+
+
+# ---------------------------------------------------------------- moment detection
+
+
+class MomentDetector:
+    """Decides when the user has paused in one window after doing something there.
+
+    Fires once per window state (app + title) when all hold:
+      app allowed · user did something in this window · idle >= pause ·
+      window stable >= pause · case not waved off · global cooldown passed.
+    Never fires while idle < floor (typing / moving the mouse).
+    """
+
+    def __init__(
+        self,
+        pause_ms: int = DEFAULT_PAUSE_MS,
+        floor_ms: int = FLOOR_MS,
+        cooldown_ms: int = DEFAULT_COOLDOWN_MS,
+        switch_slack_ms: int = SWITCH_SLACK_MS,
+    ):
+        self.floor_ms = max(FLOOR_MS, int(floor_ms))
+        self.pause_ms = max(self.floor_ms, int(pause_ms))
+        self.cooldown_ms = max(0, int(cooldown_ms))
+        self.switch_slack_ms = max(0, int(switch_slack_ms))
+        self.key: Optional[Tuple[str, str]] = None
+        self.key_since_ms = 0
+        self.active_seen = False
+        self.fired = False
+        self.last_fire_ms: Optional[int] = None
+
+    def update(
+        self,
+        now_ms: int,
+        window: Optional[WindowState],
+        idle_ms: int,
+        allowed: bool,
+        case_id: str = "",
+        waved_off: Iterable[str] = (),
+    ) -> Verdict:
+        if window is None:
+            self.key = None
+            return Verdict(False, "no_window")
+        if window.key != self.key:
+            self.key = window.key
+            self.key_since_ms = now_ms
+            self.active_seen = False
+            self.fired = False
+        last_input_ms = now_ms - max(0, idle_ms)
+        if last_input_ms >= self.key_since_ms - self.switch_slack_ms:
+            self.active_seen = True
+        if idle_ms < self.floor_ms:
+            return Verdict(False, "user_active")
+        if not allowed:
+            return Verdict(False, "app_not_allowed")
+        if self.fired:
+            return Verdict(False, "already_fired")
+        if not self.active_seen:
+            return Verdict(False, "no_activity_in_window")
+        if idle_ms < self.pause_ms:
+            return Verdict(False, "waiting_for_pause")
+        if now_ms - self.key_since_ms < self.pause_ms:
+            return Verdict(False, "window_not_stable")
+        if case_id and case_id in set(waved_off):
+            self.fired = True
+            return Verdict(False, "case_waved_off")
+        if self.last_fire_ms is not None and now_ms - self.last_fire_ms < self.cooldown_ms:
+            return Verdict(False, "cooldown")
+        self.fired = True
+        self.last_fire_ms = now_ms
+        return Verdict(True, "pause")
+
+
+# ---------------------------------------------------------------- NoticeEvent
+
+
+def build_notice_event(
+    session_id: str,
+    window: WindowState,
+    idle_ms: int,
+    case_id: str,
+    waved_off: Iterable[str] = (),
+    screenshot: Optional[bytes] = None,
+) -> Dict[str, object]:
+    """contracts/schemas.json#/$defs/NoticeEvent with surface 'desktop'."""
+    event: Dict[str, object] = {
+        "session_id": session_id,
+        "surface": "desktop",
+        "workflow_hint": "unknown",
+        "case_id": case_id or fallback_case_id(window),
+        "case_title": window.title or window.app,
+        "idle_ms": max(0, int(idle_ms)),
+        "user_typing": False,
+        "waved_off_cases": sorted(set(waved_off)),
+    }
+    if screenshot:
+        encoded = base64.b64encode(screenshot).decode("ascii")
+        if len(encoded) <= MAX_SCREENSHOT_B64:
+            event["screenshot_b64"] = encoded
+    return event
+
+
+def describe_event(event: Dict[str, object]) -> str:
+    """One-line JSON without the screenshot body (for dry-run and logs)."""
+    shown = {k: v for k, v in event.items() if k != "screenshot_b64"}
+    if "screenshot_b64" in event:
+        shown["screenshot_b64"] = f"<{len(str(event['screenshot_b64']))} chars>"
+    return json.dumps(shown, ensure_ascii=False)
+
+
+def describe_decision(case_id: str, result: Dict[str, object]) -> str:
+    decision = result.get("decision", "?")
+    detail = result.get("reason_silent") or result.get("pill_text") or ""
+    return f"notice {case_id} -> {decision}" + (f" ({detail})" if detail else "")
+
+
+# ---------------------------------------------------------------- API target
+
+
+def default_base_url(env: Dict[str, str]) -> str:
+    port = int(env.get("API_PORT", "8000")) + int(env.get("PORT_OFFSET", "0"))
+    return f"http://127.0.0.1:{port}"
+
+
+def check_base_url(url: str, allow_remote: bool = False) -> str:
+    """Return the cleaned URL or raise ValueError. Only loopback unless allow_remote."""
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError(f"not an http(s) URL: {url!r}")
+    if parts.hostname not in LOOPBACK_HOSTS and not allow_remote:
+        raise ValueError(
+            f"refusing to send screenshots to non-local host {parts.hostname!r} "
+            "(use --allow-remote if you really mean it)"
+        )
+    return url.rstrip("/")
+
+
+class HttpPoster:
+    """POST /api/v1/notice. Stdlib only."""
+
+    def __init__(self, base_url: str, timeout_s: float = 20.0):
+        self.url = base_url.rstrip("/") + "/api/v1/notice"
+        self.timeout_s = timeout_s
+
+    def __call__(self, event: Dict[str, object]) -> Dict[str, object]:
+        data = json.dumps(event).encode("utf-8")
+        req = urllib.request.Request(
+            self.url, data=data, method="POST", headers={"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:  # noqa: S310 (loopback checked)
+            return json.loads(resp.read().decode("utf-8"))
+
+
+# ---------------------------------------------------------------- steps
+
+
+class StepSink:
+    """Where step events go. A future sink will POST them to /api/v1/observe."""
+
+    def emit(self, step: Dict[str, object]) -> None:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        pass
+
+
+class CountingStepSink(StepSink):
+    """Default sink: keeps only counts per kind and logs them on close."""
+
+    def __init__(self, log: Callable[[str], None] = print):
+        self.counts: Dict[str, int] = {}
+        self.log = log
+
+    def emit(self, step: Dict[str, object]) -> None:
+        kind = str(step.get("kind"))
+        self.counts[kind] = self.counts.get(kind, 0) + 1
+
+    def summary(self) -> str:
+        parts = " ".join(f"{k}={v}" for k, v in sorted(self.counts.items()))
+        return "steps: " + (parts or "none")
+
+    def close(self) -> None:
+        self.log(self.summary())
+
+
+OTHER_APP = "(other app)"
+
+
+class StepRecorder:
+    """In-memory list of app/window switches and focus changes (bounded).
+
+    Apps outside the allow-list are recorded only as '(other app)', with no title.
+    Focus = the focused control's role and title, never its value or typed text.
+    """
+
+    def __init__(self, sink: StepSink, wall_ms: Callable[[], int], maxlen: int = 500):
+        self.sink = sink
+        self.wall_ms = wall_ms
+        self.steps: Deque[Dict[str, object]] = deque(maxlen=maxlen)
+        self._app: Optional[str] = None
+        self._title: Optional[str] = None
+        self._focus: Optional[Tuple[str, str]] = None
+
+    def _emit(self, step: Dict[str, object]) -> None:
+        step = {"ts_ms": self.wall_ms(), **step}
+        self.steps.append(step)
+        self.sink.emit(step)
+
+    def observe(
+        self,
+        window: Optional[WindowState],
+        allowed: bool,
+        focus: Optional[Tuple[str, str]] = None,
+    ) -> None:
+        if window is None:
+            return
+        app = window.app if allowed else OTHER_APP
+        title = window.title if allowed else ""
+        if app != self._app:
+            self._app, self._title, self._focus = app, title, None
+            self._emit({"kind": "app_switch", "app": app, "window_title": title})
+        elif title != self._title:
+            self._title, self._focus = title, None
+            self._emit({"kind": "window_switch", "app": app, "window_title": title})
+        if allowed and focus and focus != self._focus:
+            self._focus = focus
+            role, control = focus
+            self._emit(
+                {"kind": "focus", "app": app, "window_title": title, "role": role, "control_title": control}
+            )
+
+
+# ---------------------------------------------------------------- the loop
+
+
+@dataclass
+class WatchConfig:
+    apps: List[str]
+    pause_ms: int = DEFAULT_PAUSE_MS
+    floor_ms: int = FLOOR_MS
+    cooldown_ms: int = DEFAULT_COOLDOWN_MS
+    interval_ms: int = DEFAULT_INTERVAL_MS
+    case_regex: str = DEFAULT_CASE_REGEX
+    dry_run: bool = False
+    session_id: str = "pip-watch"
+    waved_off: Set[str] = field(default_factory=set)
+    verbose: bool = False
+
+
+class Watcher:
+    """One tick = read front app (+ title/focus if allowed) and idle, then maybe notice.
+
+    System access is injected:
+      clock_ms()            monotonic ms
+      wall_ms()             epoch ms (for step timestamps)
+      reader.front_app()    -> (app, pid) or None
+      reader.window(pid)    -> (title, window_id)
+      reader.focused(pid)   -> (role, title) or None
+      idle_ms()             -> int ms since last keyboard/mouse input
+      screenshot(window_id) -> bytes or None
+      poster(event)         -> decision dict
+    """
+
+    def __init__(
+        self,
+        config: WatchConfig,
+        reader,
+        idle_ms: Callable[[], int],
+        clock_ms: Callable[[], int],
+        wall_ms: Callable[[], int],
+        screenshot: Optional[Callable[[Optional[int]], Optional[bytes]]] = None,
+        poster: Optional[Callable[[Dict[str, object]], Dict[str, object]]] = None,
+        sink: Optional[StepSink] = None,
+        log: Callable[[str], None] = print,
+        async_post: bool = True,
+    ):
+        self.config = config
+        self.reader = reader
+        self.idle_ms = idle_ms
+        self.clock_ms = clock_ms
+        self.allow = AllowList(config.apps)
+        self.regex = compile_case_regex(config.case_regex)
+        self.detector = MomentDetector(config.pause_ms, config.floor_ms, config.cooldown_ms)
+        self.screenshot = None if config.dry_run else screenshot
+        self.poster = None if config.dry_run else poster
+        self.sink = sink or CountingStepSink(log)
+        self.steps = StepRecorder(self.sink, wall_ms)
+        self.log = log
+        self.async_post = async_post
+        self.waved_off: Set[str] = set(config.waved_off)
+        self.events: List[Dict[str, object]] = []
+        self.decisions: List[Dict[str, object]] = []
+        self.tick_costs_ms: List[float] = []
+        self.shot_costs: List[Tuple[float, int]] = []
+        self._posting = threading.Lock()
+        self._last_reason: Optional[str] = None
+        self._warned_no_shot = False
+
+    def wave_off(self, case_id: str) -> None:
+        if case_id:
+            self.waved_off.add(case_id)
+
+    def read_window(self) -> Tuple[Optional[WindowState], bool]:
+        front = self.reader.front_app()
+        if not front:
+            return None, False
+        app, pid = front
+        if not self.allow.allows(app):
+            return WindowState(app=app, pid=pid), False  # never read titles of other apps
+        title, window_id = self.reader.window(pid)
+        return WindowState(app=app, title=title or "", pid=pid, window_id=window_id), True
+
+    def tick(self) -> Optional[Dict[str, object]]:
+        start = time.perf_counter()
+        try:
+            return self._tick()
+        finally:
+            self.tick_costs_ms.append((time.perf_counter() - start) * 1000)
+
+    def _tick(self) -> Optional[Dict[str, object]]:
+        window, allowed = self.read_window()
+        idle = int(self.idle_ms())
+        focus = self.reader.focused(window.pid) if (window and allowed) else None
+        self.steps.observe(window, allowed, focus)
+        case_id = ""
+        if window and allowed:
+            case_id = extract_case_id(window.title, self.regex) or fallback_case_id(window)
+        verdict = self.detector.update(self.clock_ms(), window, idle, allowed, case_id, self.waved_off)
+        if self.config.verbose and verdict.reason != self._last_reason:
+            self.log(f"[watch] {verdict.reason} app={window.app if window else '-'} idle={idle}ms")
+        self._last_reason = verdict.reason
+        if not verdict.fire or window is None:
+            return None
+        return self._notice(window, idle, case_id)
+
+    def _notice(self, window: WindowState, idle: int, case_id: str) -> Dict[str, object]:
+        shot = None
+        if self.screenshot is not None:
+            t0 = time.perf_counter()
+            shot = self.screenshot(window.window_id)
+            if shot:
+                self.shot_costs.append(((time.perf_counter() - t0) * 1000, len(shot)))
+            elif not self._warned_no_shot:
+                self._warned_no_shot = True
+                self.log("[watch] no screenshot (Screen Recording not granted or capture failed); sending without one")
+        event = build_notice_event(
+            self.config.session_id, window, idle, case_id, self.waved_off, shot
+        )
+        self.events.append(event)
+        if self.poster is None:
+            self.log("[dry-run] " + describe_event(event))
+            return event
+        if self.async_post:
+            if not self._posting.acquire(blocking=False):
+                self.log("[watch] previous notice still in flight; skipped")
+                return event
+            threading.Thread(target=self._post, args=(event, True), daemon=True).start()
+        else:
+            self._post(event, False)
+        return event
+
+    def _post(self, event: Dict[str, object], release: bool) -> None:
+        try:
+            result = self.poster(event)
+            self.decisions.append(result)
+            self.log(describe_decision(str(event["case_id"]), result))
+        except Exception as exc:  # network, HTTP 4xx/5xx, bad JSON: never kill the loop
+            self.log(f"notice {event['case_id']} -> post failed: {exc}")
+        finally:
+            if release:
+                self._posting.release()
+
+    def run(self, duration_s: Optional[float] = None, sleep: Callable[[float], None] = time.sleep) -> None:
+        end = None if duration_s is None else time.monotonic() + duration_s
+        interval = max(50, self.config.interval_ms) / 1000.0
+        try:
+            while end is None or time.monotonic() < end:
+                self.tick()
+                sleep(interval)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self.log(self.stats())
+            self.sink.close()
+
+    def stats(self) -> str:
+        costs = sorted(self.tick_costs_ms)
+        if not costs:
+            return "ticks: 0"
+        avg = sum(costs) / len(costs)
+        p95 = costs[min(len(costs) - 1, int(len(costs) * 0.95))]
+        line = f"ticks: {len(costs)} avg {avg:.1f} ms, p95 {p95:.1f} ms, max {costs[-1]:.1f} ms; notices: {len(self.events)}"
+        if self.shot_costs:
+            ms = sum(c for c, _ in self.shot_costs) / len(self.shot_costs)
+            size = sum(b for _, b in self.shot_costs) // len(self.shot_costs)
+            line += f"; screenshot avg {ms:.0f} ms, {size} bytes"
+        return line
