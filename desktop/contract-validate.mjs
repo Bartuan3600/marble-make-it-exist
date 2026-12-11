@@ -76,4 +76,5 @@ export const ENDPOINT_DEFS = Object.freeze({
   "/api/v1/execute": { request: "ExecutionRequest", response: "ExecutionReceipt" },
   "/api/v1/confirm-send": { request: "ConfirmSendRequest", response: "ExecutionReceipt" },
   "/api/v1/undo": { request: "UndoRequest", response: "ExecutionReceipt" },
+  "/api/v1/outcome": { request: "OutcomeEvent", response: "OutcomeResponse" },
 });

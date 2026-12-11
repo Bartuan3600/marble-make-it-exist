@@ -20,6 +20,9 @@
 .pip-dock[data-mascot=working] .pip-mascot { animation: pip-bob .5s steps(2) infinite; }
 .pip-dock[data-mascot=asking] .pip-mascot .eye { height: 7px; }
 .pip-dock[data-mascot=done] .pip-mascot .eye { height: 2px; top: 14px; }
+.pip-dock[data-mascot=listening] .pip-mascot { animation: pip-listen 1s ease-in-out infinite; }
+.pip-dock[data-mascot=listening] .pip-mascot .eye { height: 8px; width: 8px; }
+@keyframes pip-listen { 50% { transform: scale(1.12); } }
 .pip-dock[data-mascot=sinking] .pip-mascot { transform: translateY(26px); opacity: .5; transition-duration: 1.6s; }
 @keyframes pip-peek { from { transform: translateY(30px); } to { transform: none; } }
 @keyframes pip-bob { 50% { transform: translateY(-2px); } }
@@ -67,4 +70,27 @@
 .pip-watch .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: #fff; transition: left .2s; }
 .pip-watch[aria-checked=true] .track { background: var(--pip-teal-dark); }
 .pip-watch[aria-checked=true] .track::after { left: 14px; }
+/* Quiet notes ("Learned: … · Undo", "Done: … · Undo"): one muted line, never a pop-up */
+.pip-notes { display: flex; flex-direction: column; align-items: center; gap: 2px; margin-bottom: 4px; }
+.pip-notes[hidden] { display: none; }
+.pip-note { padding: 2px 10px; border-radius: 999px; background: rgba(23,25,29,.82); color: var(--pip-muted); font-size: 11.5px; white-space: nowrap; }
+.pip-note-undo { all: unset; cursor: pointer; margin-left: 4px; color: var(--pip-teal); font-size: 11.5px; font-weight: 600; }
+.pip-note-undo:hover { text-decoration: underline; }
+.pip-choice { white-space: nowrap; }
+
+/* History + Routines (top right, below the watch switch) */
+.pip-tools { position: fixed; top: 46px; right: 14px; z-index: 2147483001; display: flex; gap: 6px; }
+.pip-tool { all: unset; cursor: pointer; padding: 3px 9px; border-radius: 999px; background: var(--pip-pill); color: var(--pip-muted); border: 1px solid var(--pip-pill-line); font-size: 11.5px; }
+.pip-tool[aria-pressed=true] { color: var(--pip-text); border-color: var(--pip-teal-dark); }
+.pip-panel { position: fixed; top: 78px; right: 14px; z-index: 2147483001; width: 320px; max-height: 60vh; overflow: auto; box-sizing: border-box; padding: 10px 12px;
+  background: var(--pip-pill); color: var(--pip-text); border: 1px solid var(--pip-pill-line); border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.45); font-size: 12.5px; line-height: 1.4; }
+.pip-panel[hidden] { display: none; }
+.pip-panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.pip-empty { color: var(--pip-muted); font-size: 12px; }
+.pip-hist { padding: 4px 0; border-top: 1px solid var(--pip-pill-line); color: #cfd5de; }
+.pip-routine { padding: 8px 0; border-top: 1px solid var(--pip-pill-line); }
+.pip-routine-title { font-weight: 600; margin-bottom: 4px; }
+.pip-routine-title .pip-badge { margin-left: 6px; }
+.pip-rule { color: #cfd5de; margin-bottom: 3px; }
+.pip-learned { color: var(--pip-muted); font-size: 12px; }
 @media (prefers-reduced-motion: reduce) { .pip-mascot, .pip-pill, .pip-progress i { animation: none !important; transition: none !important; } }
