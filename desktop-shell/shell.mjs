@@ -1,0 +1,142 @@
+const el = selector => document.querySelector(selector);
+const bridge = window.pipDesk;
+const preferences = await bridge.preferences();
+let page;
+let state;
+let finished = false;
+let lastMode;
+let warnTimer;
+const activity = [];
+
+function save() {
+  bridge.save(preferences).catch(() => warn("Couldn’t save preferences on this device."));
+  document.body.dataset.motion = preferences.motion ? "on" : "off";
+}
+function warn(text) {
+  clearTimeout(warnTimer);
+  el("#message").textContent = text;
+  el("#message").hidden = false;
+  warnTimer = setTimeout(() => { el("#message").hidden = true; }, 3200);
+}
+function history() {
+  const list = el("#runs");
+  list.replaceChildren();
+  el("#recent").textContent = activity[0]?.title || "No runs this session.";
+  el("#clear").hidden = !activity.length;
+  if (!activity.length) {
+    list.textContent = "Run a suggestion or choose Not now to see it here.";
+    return;
+  }
+  for (const item of activity) {
+    const row = document.createElement("div");
+    row.className = "row";
+    const text = document.createElement("span");
+    const title = document.createElement("b");
+    title.textContent = item.title;
+    text.append(title, item.detail);
+    row.append(text, item.time);
+    list.append(row);
+  }
+}
+function record(s) {
+  if (s.mode === lastMode) return;
+  lastMode = s.mode;
+  const title = { done: "Run simulated", undone: "Simulation undone", waved_off: "Waved off", error: "Run failed" }[s.mode];
+  if (!title) return;
+  activity.unshift({
+    title: s.proposal.case_id + " · " + title,
+    detail: s.mode === "done" ? s.receipt.receipt_text : s.note,
+    time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+  });
+  activity.length = Math.min(20, activity.length);
+  history();
+}
+function lesson(n, title, instruction, target) {
+  el("#step").textContent = finished ? "TUTORIAL COMPLETE" : "STEP " + n + " OF 5";
+  el("progress").value = n;
+  el("#lesson").textContent = title;
+  el("#instruction").textContent = instruction;
+  el("#finish").hidden = !finished;
+  el("#leave-tour").textContent = finished ? "Keep practicing" : "Exit tutorial";
+  target?.classList.add("target");
+}
+function coach() {
+  el(".target")?.classList.remove("target");
+  if (page !== "guide" || !state) return;
+  if (state.mode === "done") finished = true;
+  if (finished) return lesson(5, "You did it.", "You approved a simulated run. The invoice is unchanged. Check Activity to see your receipt.");
+  if (!state.watching) return lesson(1, "Turn on Watch", "Use the switch at the bottom right. Pip only sees replies you open here.");
+  if (state.mode === "confirm_send") return lesson(5, "Keep the draft", "Choose Keep draft to get a simulated receipt. Pip cannot send mail.");
+  if (state.mode === "running") return lesson(5, "Running…", "Pip is waiting for the local simulation.");
+  if (state.mode === "offer") {
+    if (!state.detailsOpen) return lesson(4, "Inspect the offer", "Click the little green face below. Check the evidence and suggested value.");
+    return lesson(5, "Make it yours", "Edit the highlighted field if you like. Choose Run in the floating pill to simulate the result.");
+  }
+  const available = [...document.querySelectorAll("#queue button")].reverse()
+    .filter(button => !state.wavedOff.some(id => button.textContent.startsWith(id)));
+  const selected = el('#queue button[aria-pressed="true"]');
+  if (!available.length) return lesson(2, "All quiet", "You waved off both cases. Pip will respect that until you quit and reopen the app.");
+  if (!available.includes(selected)) {
+    const id = available[0].textContent.split(" · ")[0];
+    return lesson(2, "Open " + id, "Select the highlighted account to see a fictional invoice.", available[0]);
+  }
+  return lesson(3, "Read the reply", "Select Read latest reply, then pause for a moment. Look for Pip at the bottom.", el("#read"));
+}
+
+export function startShell(onPageChange) {
+  function go(destination) {
+    page = destination;
+    finished = false;
+    document.body.dataset.page = page;
+    const setup = ["welcome", "privacy"].includes(page);
+    const practice = ["guide", "desk"].includes(page);
+    el("#setup").hidden = !setup;
+    el("#workspace").hidden = setup;
+    for (const id of ["welcome", "privacy", "home", "settings", "history"]) el("#" + id).hidden = page !== id;
+    el("#practice").hidden = !practice;
+    el("#coach").hidden = page !== "guide";
+    el("nav").hidden = page === "guide";
+    for (const button of document.querySelectorAll("nav button")) {
+      if (button.dataset.go === page) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    }
+    if (!setup && !preferences.setup) {
+      preferences.setup = true;
+      save();
+    }
+    el("main").scrollTop = 0;
+    el(".intro").scrollTop = 0;
+    if (page === "guide") el("#case").hidden = true;
+    if (page === "guide") for (const button of document.querySelectorAll("#queue button")) button.removeAttribute("aria-pressed");
+    onPageChange();
+    coach();
+  }
+  document.addEventListener("click", event => {
+    const button = event.target.closest("button");
+    if (button?.dataset.go && page !== button.dataset.go) go(button.dataset.go);
+    if (button?.dataset.window) bridge.windowAction(button.dataset.window);
+    if (button?.id === "clear") { activity.length = 0; history(); }
+    if (page === "guide") coach();
+  });
+  for (const key of ["motion", "hover", "shortcuts"]) {
+    const input = el("#" + key);
+    input.checked = preferences[key];
+    input.addEventListener("change", () => { preferences[key] = input.checked; save(); });
+  }
+  if (bridge.mac) for (const key of document.querySelectorAll("kbd")) key.textContent = key.textContent.replace("Alt", "⌥");
+  document.body.dataset.motion = preferences.motion ? "on" : "off";
+  history();
+  go(preferences.setup ? "home" : "welcome");
+}
+
+export function syncShell(s) {
+  state = s;
+  record(s);
+  coach();
+  return { visible: ["guide", "desk"].includes(page), settings: preferences };
+}
+export function suppressed(reason) {
+  if (reason === "case_cooldown") warn("Recently run. Wait a little or try another invoice.");
+  if (reason === "case_waved_off") warn("You waved off this invoice for this session.");
+}
+export const shortcuts = () => preferences.shortcuts;
