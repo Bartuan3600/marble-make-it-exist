@@ -20,7 +20,7 @@ function icon() {
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const radius = Math.hypot(x - 15.5, y - 15.5);
     const eye = Math.hypot(Math.abs(x - 15.5) - 5, y - 14) < 2.5;
-    if (radius < 15.5) pixels.writeUInt32LE(eye || radius > 13.5 ? 0xff0c2620 : 0xff3dd6b5, (y * size + x) * 4);
+    if (radius < 15.5) pixels.writeUInt32LE(eye || radius > 13.5 ? 0xff3b2d03 : 0xffb08734, (y * size + x) * 4);
   }
   return nativeImage.createFromBitmap(pixels, { width: size, height: size });
 }
@@ -151,7 +151,7 @@ async function start() {
   Menu.setApplicationMenu(null);
   desk = makeWindow("desk", {
     width: 1130, height: 840, minWidth: 800, minHeight: 575, icon: icon(),
-    backgroundColor: "#f5f4ed", title: "Pip · Invoice practice · MOCK_MODE=true",
+    backgroundColor: "#fbf7ec", title: "Pip · Invoice practice · MOCK_MODE=true",
   }, ses);
   desk.on("page-title-updated", e => e.preventDefault());
   overlay = makeWindow("overlay", {
