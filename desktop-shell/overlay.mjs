@@ -45,14 +45,18 @@ function layout() {
   if (!shaped) return;
   const boxes = [];
   for (const node of document.querySelectorAll(elements)) {
-    if (node.hidden || (node.matches(".pip-mascot") && ["off","watching"].includes(state.mode))) continue;
-    // Ignore grow/peek transforms. Use the resting geometry throughout the animation.
-    const dock = node.closest(".pip-dock");
-    const box = node.getBoundingClientRect();
-    const x = Math.max(0, Math.floor(dock ? dock.getBoundingClientRect().x + node.offsetLeft : box.left));
-    const y = Math.max(0, Math.floor(dock ? dock.getBoundingClientRect().y + node.offsetTop : box.top));
-    const width = Math.min(innerWidth - x, node.offsetWidth + 1);
-    const height = Math.min(innerHeight - y, node.offsetHeight + 1);
+    if (node.hidden || !node.offsetWidth || !node.offsetHeight || getComputedStyle(node).visibility !== "visible") continue;
+    if (node.matches(".pip-mascot") && ["off", "watching"].includes(state.mode)) continue;
+    // Follow every positioned ancestor (including the centered row) up to
+    // the fixed root. Layout offsets ignore the spring and peek transforms.
+    let left = node.offsetLeft, top = node.offsetTop;
+    for (let parent = node.offsetParent; parent; parent = parent.offsetParent) {
+      left += parent.offsetLeft + parent.clientLeft - parent.scrollLeft;
+      top += parent.offsetTop + parent.clientTop - parent.scrollTop;
+    }
+    const x = Math.max(0, left), y = Math.max(0, top);
+    const width = Math.min(innerWidth, left + node.offsetWidth) - x;
+    const height = Math.min(innerHeight, top + node.offsetHeight) - y;
     if (width > 0 && height > 0) boxes.push({ x, y, width, height });
   }
   bridge.layout(boxes);

@@ -32,7 +32,8 @@ npm run test:chrome-overlay
 ```
 
 - The adapter test uses the sibling adapter by default. Before integration, point `PIP_TEST_CHROME_ADAPTER` at the absolute path of a reviewed adapter's `desktop.cjs` for this test only. It passes a disposable session file under local ignored `artifacts/` and uses an ephemeral loopback port. A synthetic client replaces the browser and host. It checks rejection of a second connection, reconnect, an edited approval, an incorrect receipt, duplicate receipt, one Activity message, disconnection and desk recovery. No registration is involved.
-- The overlay test needs Playwright Chromium Headless Shell. Set `PIP_TEST_HEADLESS_SHELL` to an existing Headless Shell executable if needed. It loads the real overlay and desk modules with test preloads in a temporary profile. It checks one pill, disabled approval, double clicks, a paint change during a press, the simulated Chrome badge, one clearable Activity row and Watch off on return. Simulated and verified desk receipt fixtures check the Watch tooltip and badge separately. It does not test native focus, window geometry or the verified executor.
+- The overlay tests need Playwright Chromium Headless Shell. Set `PIP_TEST_HEADLESS_SHELL` to an existing Headless Shell executable if needed. They load the real overlay and desk modules with test preloads in a temporary profile. They check one pill, disabled approval, double clicks, a paint change during a press, the simulated Chrome badge, one clearable Activity row and Watch off on return. Simulated and verified desk receipt fixtures check the Watch tooltip and badge separately.
+- For both desk and Chrome, the renderer tests compare the rectangles sent to Electron with the visible controls at rest. They check that the spring animation leaves those rectangles stable, offscreen edges are clipped, hidden controls drop out and text has at least 4.5:1 contrast. These checks do not exercise native window shaping, focus or the verified executor.
 
 ### Combining with #46
 
@@ -52,11 +53,11 @@ After both sets of test files are present, retain these scripts alongside the ex
 
 ### Adapter and receiver checks
 
-The original desktop base was `c7fedf5` (#35). The receiver was rebased onto `0780650` and tested against the extension team's `0b28697` adapter (originally `e8241af`). The standalone #37 merge did not contain the bridge.
+The original desktop base was `c7fedf5` (#35). The standalone #37 merge did not contain the bridge. The paired adapter originated at `e8241af`. After #62 positioned the centered pill row, the overlay now follows the complete offset parent chain when calculating native hit regions.
 
 The synthetic client reconnected at revision 1, reviewed at 2 and invalidated the review at 3. A replacement offer and review arrived at 4 and 5. The client changed the date to 2026-12-17 at 6 and received one forwarded approval for 6. The adapter rejected a receipt for the unedited value and accepted the matching simulated receipt at 7 once. The receiver recorded one Activity message. This check uses synthetic dates and receipts. It does not exercise reply interpretation, a real tab Save or a Chrome-launched native host.
 
-## Separate end-to-end check still required
+## Native end-to-end check
 
 1. Use a disposable test machine with the reviewed paired extension and its matching host already provisioned by the extension owner. A new profile alone does not isolate a Windows host registration. Record the exact desktop and extension commits, browser build and OS. Use a fresh browser profile with only the paired build.
 2. From the repository root start the synthetic desk with `python -B chrome-extension/demo.py` and the desktop with `npm --prefix desktop-shell start`. Check **Connect Chrome practice** in the tray or use the isolated launch below. Leave the Electron desk visible and bring [the local practice desk](http://127.0.0.1:43170/docs/marble-reference/upstream/app/index.html) to the front in the disposable browser.
