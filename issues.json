@@ -1,11 +1,57 @@
 {
   "issues": [
     {
-      "key": "s1-recall-store",
-      "title": "S1: Playbook store, Recall engine & Langfuse telemetry",
+      "key": "s1-frontend-browser",
+      "title": "1. Frontend: Browser-only Notice detector & muted ghost-text overlay",
+      "type": "feature",
+      "role": "builder",
+      "owner": "p4",
+      "touches": [
+        "browser/**"
+      ],
+      "blocked_by": [],
+      "verify": "node --test browser/test_notice.mjs",
+      "objective": "Build the browser-only frontend for the Marble Invoice Desk: detect reply read + >=600ms idle with typing and wave-off suppression, and render muted ghost-text values inside real form fields once the user opens Pip's offer.",
+      "contract_reference": [
+        "Emits NoticeEvent and renders Proposal.ghost_fields from contracts/schemas.json",
+        "Consumes POST /api/v1/notice and POST /api/v1/execute from contracts/openapi.yaml"
+      ],
+      "acceptance": [
+        "Never fires while typing, under 600ms idle, when watching is OFF, or after wave-off for that invoice",
+        "Shows muted ghost date/draft in the real form fields only after the user opens the pill offer",
+        "Inline user edits override ghost values for that single invoice when executing",
+        "node --test browser/test_notice.mjs passes"
+      ]
+    },
+    {
+      "key": "s2-mascot-desktop",
+      "title": "2. Mascot: Pip floating desktop companion & bottom-edge pill UI",
       "type": "feature",
       "role": "builder",
       "owner": "p1",
+      "touches": [
+        "desktop/**"
+      ],
+      "blocked_by": [],
+      "verify": "node -e \"console.log('desktop smoke ok')\"",
+      "objective": "Build the floating bottom-edge Pip mascot and slim dark pill per docs/kai-ui/README.md with explicit watch switch (starts OFF), 3-part details card, Option-key/Esc controls, Confirm & Send bottom prompt, mid-run ask state, and Done + Undo receipt.",
+      "contract_reference": [
+        "Consumes POST /api/v1/notice, POST /api/v1/execute, POST /api/v1/confirm-send, POST /api/v1/undo from contracts/openapi.yaml",
+        "Follows visual spec in docs/kai-ui/README.md"
+      ],
+      "acceptance": [
+        "Watch toggle starts OFF and stays invisible/quiet when watching with no offer",
+        "Mascot peeks up with slim pill (max ~6 words); hover or Option+Up opens 3-part card (What, Why quote, Source)",
+        "Option+Left / Esc waves off silently for that case for the rest of the session",
+        "Renders Confirm & Send prompt at bottom for email drafts and Done + Undo after reversible runs"
+      ]
+    },
+    {
+      "key": "s3-backend-brain",
+      "title": "3. Backend Brain: Playbook store, Recall engine & Langfuse telemetry",
+      "type": "feature",
+      "role": "builder",
+      "owner": "p3",
       "touches": [
         "backend/store/**",
         "backend/recall/**",
@@ -27,102 +73,32 @@
       ]
     },
     {
-      "key": "s2-cua-executor",
-      "title": "S2: Real CUA executor, Confirm & Send gate, Undo & API wiring",
-      "type": "feature",
+      "key": "s4-cua-integration",
+      "title": "4. CUA Executor, HTTP API & End-to-End Integration",
+      "type": "integration",
       "role": "builder",
       "owner": "p2",
       "touches": [
         "backend/executor/**",
         "backend/api/**",
-        "backend/tests/test_executor.py"
+        "app/**",
+        "backend/tests/test_executor.py",
+        "backend/tests/test_smoke.py",
+        "README.md"
       ],
       "blocked_by": [],
-      "verify": "python3 -m unittest discover -s backend/tests -v",
-      "objective": "Implement the real screenshot-based CUA executor (OpenAI Agents SDK + Cua) behind the unified Executor interface (cua | browser | mock), supporting INV-204 follow-up + Undo, INV-118 draft + Confirm & Send gate, and P-104 mid-run ask.",
+      "verify": "python3 -m unittest discover -s backend/tests -v && node --test browser/test_notice.mjs",
+      "objective": "Build the real screenshot-based CUA executor (OpenAI Agents SDK + Cua) behind the unified Executor interface (cua | browser | mock), wire the HTTP API + one-command local launcher, and integrate all slices cleanly into main for the 4-beat judge demo.",
       "contract_reference": [
-        "Implements POST /api/v1/execute, POST /api/v1/confirm-send, and POST /api/v1/undo from contracts/openapi.yaml",
+        "Implements POST /api/v1/execute, POST /api/v1/confirm-send, POST /api/v1/undo, and GET /api/v1/health from contracts/openapi.yaml",
         "Matches ExecutionRequest, ExecutionReceipt, ConfirmSendRequest, UndoRequest in contracts/schemas.json"
       ],
       "acceptance": [
         "Supports cua (primary), browser (optional fast path), and mock (MOCK_MODE=true default) modes",
         "INV-118 pauses at awaiting_send_confirmation and sends only after POST /api/v1/confirm-send with confirmed=true",
         "P-104 pauses at needs_user_input with mid_run_question when preferred vendor is inactive and resumes with operator_answer",
-        "Reversible form actions return undo_token and POST /api/v1/undo restores previous state"
-      ]
-    },
-    {
-      "key": "s3-desktop-mascot",
-      "title": "S3: Pip floating desktop mascot & bottom-edge pill UI",
-      "type": "feature",
-      "role": "builder",
-      "owner": "p3",
-      "touches": [
-        "desktop/**"
-      ],
-      "blocked_by": [],
-      "verify": "node -e \"console.log('desktop smoke ok')\"",
-      "objective": "Build the floating bottom-edge Pip mascot and slim dark pill per docs/kai-ui/README.md with explicit watch switch (starts OFF), 3-part details card, Option-key/Esc controls, Confirm & Send bottom prompt, mid-run ask state, and Done + Undo receipt.",
-      "contract_reference": [
-        "Consumes POST /api/v1/notice, POST /api/v1/execute, POST /api/v1/confirm-send, POST /api/v1/undo from contracts/openapi.yaml",
-        "Follows visual spec in docs/kai-ui/README.md"
-      ],
-      "acceptance": [
-        "Watch toggle starts OFF and stays invisible/quiet when watching with no offer",
-        "Mascot peeks up with slim pill (max ~6 words); hover or Option+Up opens 3-part card (What, Why quote, Source)",
-        "Option+Left / Esc waves off silently for that case for the rest of the session",
-        "Renders Confirm & Send prompt at bottom for email drafts and Done + Undo after reversible runs"
-      ]
-    },
-    {
-      "key": "s4-browser-overlay",
-      "title": "S4: Browser-only Notice detector & muted ghost-text field overlay",
-      "type": "feature",
-      "role": "builder",
-      "owner": "p4",
-      "touches": [
-        "browser/**"
-      ],
-      "blocked_by": [],
-      "verify": "node --test browser/test_notice.mjs",
-      "objective": "Build browser-only mode for the Marble Invoice Desk: detect reply read + >=600ms idle with typing and wave-off suppression, and render faded ghost-text values inside real form fields when the user opens Pip's offer.",
-      "contract_reference": [
-        "Emits NoticeEvent and renders Proposal.ghost_fields from contracts/schemas.json",
-        "Consumes POST /api/v1/notice and POST /api/v1/execute from contracts/openapi.yaml"
-      ],
-      "acceptance": [
-        "Never fires while typing, under 600ms idle, when watching is OFF, or after wave-off for that invoice",
-        "Shows muted ghost date/draft in the real form fields only after the user opens the pill offer",
-        "Inline user edits override ghost values for that single invoice when executing",
-        "node --test browser/test_notice.mjs passes"
-      ]
-    },
-    {
-      "key": "s5-e2e-integration",
-      "title": "S5: End-to-end demo wiring, one-command launcher & demo reset",
-      "type": "integration",
-      "role": "architect",
-      "owner": "p1",
-      "touches": [
-        "app/**",
-        "backend/tests/test_smoke.py",
-        "README.md"
-      ],
-      "blocked_by": [
-        "s1-recall-store",
-        "s2-cua-executor",
-        "s3-desktop-mascot",
-        "s4-browser-overlay"
-      ],
-      "verify": "python3 -m unittest discover -s backend/tests -v && node --test browser/test_notice.mjs",
-      "objective": "Wire desktop mascot, browser overlay, Recall backend, and CUA executor into a one-command local launch (MOCK_MODE=true default) and rehearse the full 4-beat judge demo before Feature Freeze.",
-      "contract_reference": [
-        "Integrates all endpoints in contracts/openapi.yaml"
-      ],
-      "acceptance": [
-        "Single command starts Pip API and practice desks in MOCK_MODE=true with zero keys",
-        "Full demo passes: silent while typing -> INV-204 edit + Undo -> INV-118 Confirm & Send -> P-104 mid-run ask",
-        "README documents setup, demo steps, and Langfuse tracing"
+        "Reversible form actions return undo_token and POST /api/v1/undo restores previous state",
+        "One-command startup runs full demo end-to-end in MOCK_MODE=true and live CUA mode"
       ]
     }
   ]

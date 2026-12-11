@@ -12,7 +12,7 @@ Pip runs a 4-stage loop (**Notice → Recall → Ask → Finish**) with a **floa
 
 ```text
 ┌───────────────────────────┐      ┌──────────────────────────────────┐
-│ desktop/ (Kai)            │      │ browser/ (Mert)                  │
+│ desktop/ (Sparsh)         │      │ browser/ (Mert)                  │
 │ Floating Pip mascot +     │      │ Browser-only Notice detector     │
 │ bottom pill, watch toggle,│      │ (600ms idle, typing/wave-off) +  │
 │ 3-part card, Confirm/Undo │      │ muted ghost-text field overlay   │
@@ -21,12 +21,12 @@ Pip runs a 4-stage loop (**Notice → Recall → Ask → Finish**) with a **floa
               └──────────────────┬──────────────────┘
                                  ▼
 ┌─────────────────────────────────────────────────────────────────────┐
-│ backend/api/server.py  (API_PORT=8000, MOCK_MODE=true default)      │
+│ backend/api/server.py + app/  (Maxi — CUA + Integration)            │
 │  POST /api/v1/notice   POST /api/v1/execute   POST /api/v1/undo     │
 │  POST /api/v1/confirm-send                    GET  /api/v1/playbooks│
 ├──────────────────────────────┬──────────────────────────────────────┤
 │ backend/store/ + recall/     │ backend/executor/                    │
-│ (Sparsh)                     │ (Maxi)                               │
+│ (Kai — Backend Brain)        │ (Maxi — CUA + Integration)           │
 │ Playbooks seeded from Marble │ Executor contract:                   │
 │ traces, structured proposals │  - cua (primary real computer use)   │
 │ + reply quote evidence       │  - browser (fast browser-only mode)  │
@@ -40,14 +40,13 @@ Pip runs a 4-stage loop (**Notice → Recall → Ask → Finish**) with a **floa
 
 ## 2. Repository Layout & Ownership
 
-| Path | Owner | Responsibility |
-|---|---|---|
-| `contracts/**` | Architect / Contract Owners (`p1`, `p3`) | Shared JSON schemas & OpenAPI spec (protected path). |
-| `backend/store/**`, `backend/recall/**`, `backend/telemetry/**` | Sparsh (`p1`) | Playbook SQLite/JSON store seeded from Marble traces, structured Recall engine, Langfuse tracing & evals. |
-| `backend/executor/**`, `backend/api/**` | Maximilian (`p2`) | Real CUA executor (`INV-204`, `INV-118`, `P-104` mid-run ask), Confirm & Send gate, Undo snapshots, HTTP API server. |
-| `desktop/**` | Kai (`p3`) | Floating Pip mascot & bottom-edge pill UI (`docs/kai-ui/README.md`), watch toggle (starts OFF), 3-part details panel, `⌥`/Esc shortcuts, Confirm & Send / Undo states. |
-| `browser/**` | Mert (`p4`) | Browser-only Notice detector (`>= 600 ms` idle, `user_typing == false`, wave-off suppression) and muted ghost-text overlay in Invoice Desk fields. |
-| `app/**` | Integration (`p1` + all) | One-command local launcher (`MOCK_MODE=true` default), practice desk serving, end-to-end wiring & demo reset. |
+| Issue | Owner | Path | Responsibility |
+|---|---|---|---|
+| **1. Frontend** | Mert (`p4`, `@mert-ayv`) | `browser/**` | Browser-only Notice detector (`>= 600 ms` idle, `user_typing == false`, wave-off suppression) and muted ghost-text overlay in Invoice Desk fields. |
+| **2. Mascot** | Sparsh (`p1`, `@Bartuan3600`) | `desktop/**` | Floating Pip mascot & bottom-edge pill UI (`docs/kai-ui/README.md`), watch toggle (starts OFF), 3-part details panel, `⌥`/Esc shortcuts, Confirm & Send / Undo states. |
+| **3. Backend Brain** | Kai (`p3`, `@nkai7`) | `backend/store/**`, `backend/recall/**`, `backend/telemetry/**` | Playbook SQLite/JSON store seeded from Marble traces, structured Recall engine, Langfuse tracing & evals. |
+| **4. CUA & Integration** | Maximilian (`p2`, `@maxihuang123-svg`) | `backend/executor/**`, `backend/api/**`, `app/**`, `README.md` | Real CUA executor (`INV-204`, `INV-118` Confirm & Send, `P-104` mid-run ask, Undo), HTTP API, one-command launcher, and integrating all slices to `main`. |
+| **Contracts** | Contract Owners (`p1`, `p3`) | `contracts/**` | Shared JSON schemas & OpenAPI spec (protected path). |
 
 ---
 

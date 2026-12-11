@@ -1,6 +1,6 @@
 # Desktop Companion — Pip Mascot & Bottom Pill (`desktop/`)
 
-Owned by **Kai (`@nkai7`)** (Slice `S3`).
+Owned by **Sparsh (`@Bartuan3600`)** (Issue `2. Mascot`).
 
 ## Design Spec
 Follow [`docs/kai-ui/README.md`](../docs/kai-ui/README.md) and [`contracts/openapi.yaml`](../contracts/openapi.yaml):
