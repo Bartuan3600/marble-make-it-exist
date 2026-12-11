@@ -82,7 +82,7 @@ Team size is whatever this file lists; nothing hard-codes four.
     "p3": { "login": "github-login-3", "role": "builder" },
     "p4": { "login": "github-login-4", "role": "builder" }
   },
-  "contract_owners": ["p1", "p3"]
+  "contract_owners": ["p1", "p3", "p2"]
 }
 ```
 
@@ -116,16 +116,16 @@ Scripts work out who is running them by matching the `gh` login against `members
 - Reviews contract PRs. Builders author them (section 9).
 - Takes builder slices only off the critical path: nothing that appears in another issue's `Blocked-By` chain. Also owns `type:integration` issues and the final demo build.
 
-**Contract owners (p1 plus one deputy)**
-- Either can approve a PR that touches a protected path. The deputy covers when p1 is busy, asleep, or the PR's author.
+**Contract owners (Sparsh, Kai and Maxi)**
+- A PR that touches a protected path needs one approval from someone other than its author who is listed in the base branch's `harness/team.json`. This applies to roster changes too.
 
 **Builders**
 - Own vertical slices. Work only on issues labelled `owner:<me>` and `status:ready`.
 - Stay inside `Touches`. Propose contract changes by PR instead of waiting for the Architect.
 
 **Merging**
-- Nobody clicks merge. `finish-pr.sh` enables squash auto-merge, and GitHub merges when CI is green.
-- Zero approvals are required, except contract-owner approval on PRs that touch a protected path.
+- Merge through a PR after CI passes. For protected paths, verify independent owner approval before merging or enabling auto-merge.
+- The automated flow below assumes the ruleset and auto-merge are enabled. If review is unenforced, open protected PRs manually and check approval before squash merging.
 - Branches are not required to be up to date with `main`. Section 8.5 covers the resulting risk.
 
 ## 5. Issues
@@ -340,7 +340,7 @@ CI finds the issue from `Closes #<id>` in the PR body. A PR with no linked issue
 The hook only acts in a worktree that has `.harness/task.json`. It does nothing in the control clone.
 
 ### 8.2 Protected paths
-- Listed in `config.json`; CODEOWNERS assigns them to the contract owners, and the ruleset requires their review.
+- Listed in `config.json`; CODEOWNERS requests review from the contract owners. Enforcement depends on the active ruleset.
 - Feature and integration issues cannot list them. Changes go through a `type:contract` or `type:hotfix` issue.
 
 ### 8.3 Repository settings
@@ -357,7 +357,7 @@ Two PRs that each pass CI can break `main` together, because branches need not b
 **Phase 0**
 1. The Architect claims the Phase 0 issue created by `init-hackathon.sh`.
 2. In that worktree they write `MASTER_PLAN.md`, `contracts/`, `.env.example`, the folder skeleton and `issues.json`, and adjust `check.sh` if needed.
-3. `finish-pr.sh` opens the PR; the deputy approves it; it merges.
+3. `finish-pr.sh` opens the PR; another contract owner approves it; it merges.
 4. From the control clone, the Architect runs `bootstrap-issues.sh`.
 
 **Changing a contract later**
@@ -508,7 +508,7 @@ Design notes carried over from v1.0 for whoever builds it: a hard spend cap per 
 | Merging | Any teammate merges after CI | Squash auto-merge on green, zero approvals |
 | `Touches` | Checked in `finish-pr.sh`; Architect exempt | Hook, `finish-pr.sh` and CI; no exemption |
 | Dependencies | Not addressed | Shared-path allowlist; lockfiles regenerated |
-| Contract changes | Stop, label, wait for the Architect | Builder opens a contract PR and stacks on it; two contract owners |
+| Contract changes | Stop, label, wait for the Architect | Builder opens a contract PR and stacks on it; at least two contract owners |
 | Protected paths | `contracts/` | Also `.env.example`, `scripts/`, `.github/`, `.claude/`, `harness/`, `CLAUDE.md` |
 | Phase 0 gate | Builder issues start blocked | Bootstrap refuses to run until Phase 0 merges |
 | Issue metadata | `---` block with five fields | Labels plus a fenced block with three fields |

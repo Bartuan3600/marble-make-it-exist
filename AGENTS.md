@@ -24,7 +24,9 @@ Plan/scope changes are decided by a human, never by an agent.
 - No GitHub issues, PR comments or social posts under anyone's name without that person's explicit approval.
 
 ## Protected paths
-`contracts/**`, `.env.example`, `scripts/**`, `.github/**`, `.claude/**`, `harness/**`, `CLAUDE.md` — change only via a dedicated contract/ops PR approved by a contract owner (`./scripts/propose-contract.sh`).
+`contracts/**`, `.env.example`, `scripts/**`, `.github/**`, `.claude/**`, `harness/**`, `CLAUDE.md` — change only via a dedicated contract/ops PR (`./scripts/propose-contract.sh`).
+
+One contract owner other than the PR author must approve before merge. Use `contract_owners` in the base branch’s `harness/team.json`, including for changes to the owner list. Regenerate `.github/CODEOWNERS` when the roster or protected paths change. If GitHub does not enforce this review, open the protected PR manually and check approval before merging. The automatic merge step in `finish-pr.sh` can merge immediately.
 
 ## Demo safety
 - One-command local start with `MOCK_MODE=true` as default; every external API call (OpenAI, Langfuse, computer-use runner) has a labelled mock/offline fallback.

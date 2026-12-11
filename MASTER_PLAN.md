@@ -46,7 +46,7 @@ Pip runs a 4-stage loop (**Notice → Recall → Ask → Finish**) with a **floa
 | **2. Mascot** | Sparsh (`p1`, `@Bartuan3600`) | `desktop/**` | Floating Pip mascot & bottom-edge pill UI (`docs/kai-ui/README.md`), watch toggle (starts OFF), 3-part details panel, `⌥`/Esc shortcuts, Confirm & Send / Undo states. |
 | **3. Backend Brain** | Kai (`p3`, `@nkai7`) | `backend/store/**`, `backend/recall/**`, `backend/telemetry/**` | Playbook SQLite/JSON store seeded from Marble traces, structured Recall engine, Langfuse tracing & evals. |
 | **4. CUA & Integration** | Maximilian (`p2`, `@maxihuang123-svg`) | `backend/executor/**`, `backend/api/**`, `app/**`, `README.md` | Real CUA executor (`INV-204`, `INV-118` Confirm & Send, `P-104` mid-run ask, Undo), HTTP API, one-command launcher, and integrating all slices to `main`. |
-| **Contracts** | Contract Owners (`p1`, `p3`) | `contracts/**` | Shared JSON schemas & OpenAPI spec (protected path). |
+| **Contracts** | Contract owners (`p1`, `p3`, `p2` in `harness/team.json`) | `contracts/**` | Shared JSON schemas & OpenAPI spec (protected path). |
 
 ---
 
