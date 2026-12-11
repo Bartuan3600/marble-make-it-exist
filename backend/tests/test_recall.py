@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import os
 import shutil
 import tempfile
@@ -46,6 +47,7 @@ CLEAN_ENV = {
     "PIP_TODAY": "",
     "PIP_DIARY_PATH": "",
     "PIP_LEARNED_PATH": "",
+    "PIP_RULES_FAST": "0",  # these tests cover the live-model path; #55 tests turn rules_fast on explicitly
 }
 
 
@@ -1317,9 +1319,13 @@ class Recall2Tests(unittest.TestCase):
                ("ACME-2", "Reply from Heron: the transfer goes out 21 December.", "2026-12-22")]
 
     def step(self, engine: RecallEngine, cid: str, value: str, app: str = "Sheets", target: str = "Follow-up") -> dict:
+        """The person types a value and saves it (#55: only a saved change is a habit)."""
+        engine.record_step("s1", {"session_id": "s1", "surface": "desktop", "app": app,
+                                  "window_title": "Replies log", "case_id": cid, "kind": "type",
+                                  "target": target, "value": value, "ts_ms": 1})
         return engine.record_step("s1", {"session_id": "s1", "surface": "desktop", "app": app,
-                                         "window_title": "Replies log", "case_id": cid, "kind": "type",
-                                         "target": target, "value": value, "ts_ms": 1})
+                                         "window_title": "Replies log", "case_id": cid, "kind": "save",
+                                         "target": "Save", "ts_ms": 2})
 
     def watch(self, engine: RecallEngine) -> dict:
         out = {}
@@ -1429,8 +1435,12 @@ class Recall2Tests(unittest.TestCase):
         self.assertEqual([r for r in engine.list_routines() if r["editable"]], [])  # no new card
         item = engine.learning.get(merged["learned_id"])
         self.assertEqual((item["kind"], item["status"]), ("use", "pending"))
-        self.assertNotIn("money goes out", json.dumps(item))
+        # Owner decision (#55): the local overlay keeps the normalised pattern so similar replies match again;
+        # everything that leaves the engine keeps only case ids.
+        self.assertIn("money goes out", json.dumps(item))
+        self.assertNotIn("money goes out", json.dumps([engine.list_learned(), engine.pending_learning()]))
         self.assertTrue(engine.learning.match(item, texts[0][1]))
+        self.assertTrue(engine.learning.match(item, "Reply: the money goes out on 4 January, thanks."))
         self.assertFalse(engine.learning.match(item, "We have already paid on 16 December."))
 
     def test_model_written_name_is_sanitised(self) -> None:
@@ -1604,6 +1614,637 @@ class Recall2Tests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PIP_CONTRACT_V2": "0"}):
             p = self.run_ev(self.engine(), self.ev("INV-204", INV204_REPLY, session="s3"))
         self.assertNotIn("kind", p)
+
+
+# ------------------------------------------------------------------ #55 helpers
+FOLLOWUP_TEXTS = [("INV-204", INV204_REPLY), ("INV-317", "Payment is scheduled for 18 December."),
+                  ("INV-402", "Transfer is booked for 19 Dec."), ("INV-950", "We will pay on 23 December."),
+                  ("INV-610", "We will pay on 16 December."), ("INV-611", "Transfer is booked for 17 Dec.")]
+
+
+def _st(cid: str, kind: str, target: str = "", value: str = "", app: str = "Sheets",
+        window: str = "Replies log") -> dict:
+    """A diary step entry as find_patterns sees it."""
+    d = {"kind": kind, "app": app, "window": window, "target": target}
+    if value:
+        d["value"] = value
+    return {"case_id": cid, "detail": d}
+
+
+# Noise: none of these may become a routine. (name, steps, screens)
+_SCREEN_DATE = {"A-1": "Reply from Fern: we will transfer on 16 December.",
+                "A-2": "Reply from Heron: the transfer goes out 21 December.",
+                "A-3": "Reply from Alder: transfer on 14 December."}
+_SCREEN_ORDER = {"O-1": "Order O-1 | Customer: Fern | Status: new", "O-2": "Order O-2 | Customer: Heron | Status: new",
+                 "O-3": "Order O-3 | Customer: Alder | Status: new"}
+NOISE_STREAMS = [
+    ("browsing only", [_st(c, k, "Inbox") for c in ("A-1", "A-2", "A-3") for k in ("open", "read", "click", "switch")],
+     _SCREEN_DATE),
+    ("typed, never saved", [_st(c, "type", "Follow-up", d) for c, d in
+                            (("A-1", "2026-12-17"), ("A-2", "2026-12-22"), ("A-3", "2026-12-15"))], _SCREEN_DATE),
+    ("one-off", [_st("A-1", "type", "Follow-up", "2026-12-17"), _st("A-1", "save", "Save")], _SCREEN_DATE),
+    ("same case twice", [_st("A-1", "type", "Follow-up", "2026-12-17"), _st("A-1", "save", "Save")] * 2, _SCREEN_DATE),
+    ("different values", [x for c, v in (("O-1", "logged"), ("O-2", "shipped"), ("O-3", "hold"))
+                          for x in (_st(c, "type", "Status", v, "Numbers", "Orders"), _st(c, "save", "Save", "", "Numbers",
+                                                                                         "Orders"))], _SCREEN_ORDER),
+    ("same value, different apps", [_st("O-1", "type", "Status", "logged", "Numbers", "Orders"),
+                                    _st("O-1", "save", "Save", "", "Numbers", "Orders"),
+                                    _st("O-2", "type", "Status", "logged", "Excel", "Orders"),
+                                    _st("O-2", "save", "Save", "", "Excel", "Orders")], _SCREEN_ORDER),
+    ("saved in another app", [x for c in ("A-1", "A-2") for x in (
+        _st(c, "type", "Follow-up", {"A-1": "2026-12-17", "A-2": "2026-12-22"}[c]), _st(c, "save", "Send", "", "Mail"))],
+     _SCREEN_DATE),
+    ("date not from the screen", [x for c, v in (("A-1", "2026-12-30"), ("A-2", "2027-01-08")) for x in (
+        _st(c, "type", "Follow-up", v), _st(c, "save", "Save"))], _SCREEN_DATE),
+    ("no screen text", [x for c in ("O-1", "O-2") for x in (_st(c, "type", "Status", "logged", "Numbers", "Orders"),
+                                                           _st(c, "save", "Save", "", "Numbers", "Orders"))], {}),
+    ("no shared cue", [x for c in ("X-1", "X-2") for x in (_st(c, "type", "Tag", "done", "Notes", "Notes"),
+                                                          _st(c, "save", "Save", "", "Notes", "Notes"))],
+     {"X-1": "Groceries: apples, pears", "X-2": "Holiday packing list"}),
+    ("save before typing", [x for c in ("O-1", "O-2") for x in (_st(c, "save", "Save", "", "Numbers", "Orders"),
+                                                               _st(c, "type", "Status", "logged", "Numbers", "Orders"))],
+     _SCREEN_ORDER),
+    ("random clicks with stray saves", [_st(c, k, t, "", a) for c in ("A-1", "A-2", "A-3") for k, t, a in
+                                        (("click", "Row", "Sheets"), ("save", "Save", "Sheets"), ("click", "Tab", "Mail"),
+                                         ("save", "Save", "Mail"))], _SCREEN_DATE),
+]
+HABIT_STREAMS = [
+    ("date habit with noise in between", [
+        _st("A-1", "open", "Replies log"), _st("A-1", "click", "Row 4"), _st("B-9", "read", "Inbox", app="Mail"),
+        _st("A-1", "type", "Follow-up", "2026-12-17"), _st("A-1", "save", "Save"), _st("A-2", "click", "Row 5"),
+        _st("A-2", "type", "Follow-up", "2026-12-22"), _st("A-2", "save", "Save")], _SCREEN_DATE),
+    ("constant habit, a typo fixed before save", [x for c in ("O-1", "O-2", "O-3") for x in (
+        _st(c, "click", "Status", "", "Numbers", "Orders"), _st(c, "type", "Status", "loged", "Numbers", "Orders"),
+        _st(c, "type", "Status", "logged", "Numbers", "Orders"), _st(c, "save", "Save", "", "Numbers", "Orders"))],
+     _SCREEN_ORDER),
+    ("date habit, wrong date retyped", [x for c, bad, good in (("A-1", "2026-12-18", "2026-12-17"),
+                                                               ("A-3", "2026-12-16", "2026-12-15")) for x in (
+        _st(c, "type", "Follow-up", bad), _st(c, "type", "Follow-up", good), _st(c, "save", "Save"))], _SCREEN_DATE),
+    ("constant habit around a browse-only case", [
+        _st("O-1", "type", "Status", "logged", "Numbers", "Orders"), _st("O-1", "save", "Save", "", "Numbers", "Orders"),
+        _st("O-2", "read", "Row", "", "Numbers", "Orders"), _st("O-2", "click", "Row", "", "Numbers", "Orders"),
+        _st("O-3", "type", "Status", "logged", "Numbers", "Orders"), _st("O-3", "save", "Save", "", "Numbers", "Orders")],
+     _SCREEN_ORDER),
+]
+
+
+def habit_detector_counts() -> dict:
+    """False routines on the noise streams and missed habits on the habit streams (reported in #55)."""
+    from backend.recall import suggest as suggestlib
+    screens = lambda s: {k: {"text": v} for k, v in s.items()}  # noqa: E731
+    false = [n for n, steps, scr in NOISE_STREAMS if suggestlib.find_patterns(steps, screens(scr), set(), TODAY)]
+    missed = [n for n, steps, scr in HABIT_STREAMS if not suggestlib.find_patterns(steps, screens(scr), set(), TODAY)]
+    return {"noise": len(NOISE_STREAMS), "false": false, "habits": len(HABIT_STREAMS), "missed": missed}
+
+
+class Recall3Tests(unittest.TestCase):
+    """#55: trust ladder, past-case test, habit vs random, teach by showing, plain sentences, edit by sentence,
+    adaptive budget, faster decisions, stats and day lines."""
+
+    # the #41 helpers, borrowed (not inherited, so the #41 tests do not run twice)
+    setUp = Recall2Tests.setUp
+    engine = Recall2Tests.engine
+    ev = Recall2Tests.ev
+    run_ev = Recall2Tests.run_ev
+    span_meta = Recall2Tests.span_meta
+    step = Recall2Tests.step
+    watch = Recall2Tests.watch
+    DESK = Recall2Tests.DESK
+    WATCHED = Recall2Tests.WATCHED
+
+    def accept_followups(self, engine: RecallEngine, n: int, session: str = "s1", start: int = 0) -> list:
+        outs = []
+        for cid, text in FOLLOWUP_TEXTS[start:start + n]:
+            p = self.run_ev(engine, self.ev(cid, text, session=session))
+            self.assertEqual(p["action_type"], "schedule_followup", p)
+            outs.append(engine.record_outcome(session, cid, "accepted", proposal_id=p["proposal_id"]))
+        return outs
+
+    # 1. trust ladder ------------------------------------------------------
+    def test_option_does_it_on_its_own_after_three_accepts_and_undo_drops_back(self) -> None:
+        engine = self.engine()
+        outs = self.accept_followups(engine, 3)
+        self.assertEqual([o["trust"]["streak"] for o in outs], [1, 2, 3])
+        self.assertEqual([o["trust"]["state"] for o in outs], ["ask_first", "ask_first", "auto"])
+        self.assertEqual(outs[-1]["trust"]["backtest"]["summary"], "Right on 3 of 3 past cases.")
+        shown = engine.popups_last_hour("s1")
+        p = self.run_ev(engine, self.ev("INV-950", "We will pay on 23 December."))
+        self.assertEqual((p["decision"], p["kind"], p["pill_text"]), ("offer", "learned_note",
+                                                                      "Done: Follow up Mon 28 Dec · Undo"))
+        self.assertEqual((p["learned_id"], p["ghost_fields"][0]["value"]), ("trust:invoice-follow-up:promises_date",
+                                                                            "2026-12-28"))
+        self.assertTrue(p["source_summary"].startswith("Does this on its own"))
+        meta = self.span_meta()
+        self.assertEqual((meta["auto_run_allowed"], meta["trust_state"]), (True, "auto"))
+        self.assertEqual(engine.popups_last_hour("s1"), shown)  # work is not an interruption
+        learned = {i["id"]: i for i in engine.list_learned()}
+        self.assertEqual(learned["trust:invoice-follow-up:promises_date"]["state"], "auto")
+        self.assertEqual(engine.get_routine("invoice-follow-up")["trust_state"]["promises_date"]["state"], "auto")
+        engine.record_outcome("s1", "INV-950", "finished", "Follow-up on 2026-12-28", p["proposal_id"])
+        out = engine.record_outcome("s1", "INV-950", "undone", None, p["proposal_id"])
+        self.assertEqual((out["trust"]["state"], out["trust"]["streak"]), ("ask_first", 0))
+        p = self.run_ev(engine, self.ev("INV-610", "We will pay on 16 December."))
+        self.assertEqual((p["kind"], p["pill_text"]), ("offer", "Follow up Thu 17 Dec? ⌥↑"))
+
+    def test_an_edit_a_note_or_a_decline_breaks_the_streak(self) -> None:
+        engine = self.engine()
+        self.accept_followups(engine, 2)
+        p = self.run_ev(engine, self.ev("INV-402", "Transfer is booked for 19 Dec."))
+        out = engine.record_outcome("s1", "INV-402", "edited", "followup-date=2026-12-22", p["proposal_id"])
+        self.assertEqual(out["trust"]["streak"], 0)
+        self.accept_followups(engine, 2, start=3)
+        p = self.run_ev(engine, self.ev("INV-204", INV204_REPLY, session="s2"))
+        engine.apply_note("s2", "INV-204", "two days later")
+        out = engine.record_outcome("s2", "INV-204", "accepted")
+        self.assertEqual((out["trust"]["streak"], out["trust"]["state"]), (0, "ask_first"))  # changed by a note
+        self.accept_followups(engine, 2, session="s3", start=1)
+        self.run_ev(engine, self.ev("INV-950", "We will pay on 23 December.", session="s3"))
+        out = engine.record_outcome("s3", "INV-950", "waved_off")
+        self.assertEqual(out["trust"]["streak"], 0)
+
+    def test_never_auto_for_sending_drafts_unsure_and_suggested_routines(self) -> None:
+        engine = self.engine()
+        for cid in ("INV-118", "INV-119", "INV-120", "INV-121"):
+            p = self.run_ev(engine, self.ev(cid, INV118_REPLY))
+            self.assertEqual(p["action_type"], "draft_reminder")
+            out = engine.record_outcome("s1", cid, "accepted", proposal_id=p["proposal_id"])
+        self.assertEqual((out["trust"]["state"], out["trust"]["blocked_by"]), ("ask_first", "sends"))
+        p = self.run_ev(engine, self.ev("INV-122", INV118_REPLY))
+        self.assertEqual((p["kind"], p["requires_send_confirmation"]), ("offer", True))
+        refused = engine.set_trust("invoice-follow-up", "no_timing", "do_it_yourself")
+        self.assertFalse(refused["ok"])
+        self.assertIn("waits for your click", refused["reason"])
+        vague = "We'll settle this after our board meeting next week."
+        for cid in ("INV-301", "INV-302", "INV-303", "INV-304"):
+            p = self.run_ev(engine, self.ev(cid, vague))
+            self.assertEqual(p["kind"], "question")
+            engine.record_outcome("s1", cid, "answered", "yes", p["proposal_id"])
+        self.assertNotEqual(self.span_meta().get("trust_state"), "auto")
+        rid = self.watch(engine)["suggested"][0]["routine_id"]
+        self.assertEqual(engine.set_trust(rid, "watched_action", "do_it_yourself")["reason"],
+                         "a suggested routine asks first until you turn it on")
+
+    def test_person_can_say_always_ask_or_do_it_yourself_and_learning_resets_trust(self) -> None:
+        engine = self.engine()
+        self.assertTrue(engine.set_trust("invoice-follow-up", "promises_date", "do_it_yourself")["ok"])
+        p = self.run_ev(engine, self.ev("INV-204", INV204_REPLY))
+        self.assertEqual(p["kind"], "learned_note")
+        engine.set_trust("invoice-follow-up", "promises_date", "always_ask")
+        p = self.run_ev(engine, self.ev("INV-317", "Payment is scheduled for 18 December."))
+        self.assertEqual(p["kind"], "offer")
+        self.assertIn("trust:invoice-follow-up:promises_date", [i["id"] for i in engine.list_learned()])
+        self.assertTrue(engine.undo_learning("trust:invoice-follow-up:promises_date"))
+        engine.set_trust("invoice-follow-up", "promises_date", "do_it_yourself")
+        reply = "We'll settle this after our board meeting next week."
+        for cid in ("INV-301", "INV-302"):
+            self.run_ev(engine, self.ev(cid, reply))
+            item = engine.record_outcome("s1", cid, "answered", "vague_timing")["learning"]
+        engine.confirm_learning(item["id"])  # learning changed the card
+        p = self.run_ev(engine, self.ev("INV-610", "We will pay on 16 December."))
+        self.assertEqual(p["kind"], "offer")  # learning changed the card since the trust was given
+        self.assertEqual(self.span_meta()["trust_blocked"], "card_changed")
+        with mock.patch.dict(os.environ, {"PIP_CONTRACT_V2": "0"}):
+            off = self.engine()
+            off.set_trust("invoice-follow-up", "promises_date", "do_it_yourself")
+            p = self.run_ev(off, self.ev("INV-611", "Transfer is booked for 17 Dec.", session="v1"))
+        self.assertNotIn("Done", p["pill_text"])  # without contract v2 fields the UI could not tell: ask
+
+    # 2. past-case test ----------------------------------------------------
+    def test_past_cases_that_disagree_block_auto(self) -> None:
+        engine = self.engine()
+        for cid, text in FOLLOWUP_TEXTS[3:5]:
+            self.run_ev(engine, self.ev(cid, text))
+            engine.record_outcome("s1", cid, "waved_off")
+        outs = self.accept_followups(engine, 3)
+        t = outs[-1]["trust"]
+        self.assertEqual((t["state"], t["blocked_by"], t["backtest"]["summary"]),
+                         ("ask_first", "past_cases", "Right on 3 of 5 past cases."))
+        bt = engine.backtest({"routine_id": "invoice-follow-up", "option_id": "promises_date"})
+        self.assertEqual((bt["cases"], bt["agree"], bt["disagree"], bt["passed"]), (5, 3, 2, False))
+        bad = next(e for e in bt["examples"] if not e["agree"])
+        self.assertEqual((bad["pip_would"], bad["you_did"]), ("Schedule follow-up (2026-12-28)",
+                                                              "said no to Schedule follow-up"))
+        self.assertEqual(self.span_meta("past_case_test")["kind"], "backtest")
+
+    def test_past_cases_block_a_bad_learned_rule(self) -> None:
+        engine = self.engine()
+        reply = "The money left our account on Monday."
+        for cid in ("INV-391", "INV-392", "INV-393"):
+            p = self.run_ev(engine, self.ev(cid, reply))
+            engine.record_outcome("s1", cid, "accepted", proposal_id=p["proposal_id"])
+        for cid in ("INV-401", "INV-402"):
+            self.run_ev(engine, self.ev(cid, reply))
+            out = engine.record_outcome("s1", cid, "answered", "Already paid")
+        item = out["learning"]
+        self.assertEqual(item["status"], "pending")  # would have turned on by itself; past cases say no
+        self.assertIn("wrong on 3 of 5 past cases", item["question"])
+        self.assertEqual(item["backtest"]["summary"], "Right on 2 of 5 past cases.")
+        self.assertNotEqual(self.run_ev(engine, self.ev("INV-403", reply))["reason_silent"], "payment_already_made")
+
+    def test_suggested_routine_stays_draft_when_past_cases_disagree(self) -> None:
+        engine = self.engine(activate_after=2)
+        rid = self.watch(engine)["suggested"][0]["routine_id"]
+        for cid, typed in (("ACME-7", "2026-12-18"), ("ACME-8", "2026-12-21")):  # the person chose other days
+            self.run_ev(engine, self.ev(cid, "Reply: transfer on 16 December.", **self.DESK))
+            self.step(engine, cid, typed)
+        for cid in ("ACME-3", "ACME-4"):
+            self.run_ev(engine, self.ev(cid, "Reply: transfer on 14 December.", **self.DESK))
+            res = engine.record_outcome("s1", cid, "accepted")
+        self.assertEqual((res["routine"]["status"], res["routine"]["blocked_by"]), ("draft", "past_cases"))
+        self.assertEqual(res["routine"]["backtest"]["summary"], "Right on 4 of 6 past cases.")
+
+    def test_diary_keeps_past_cases_bounded_and_short(self) -> None:
+        d = diary_mod.SessionDiary(":memory:")
+        with mock.patch.object(diary_mod, "MAX_CASES", 5):
+            for i in range(9):
+                d.record_case("s", f"C-{i}", text="x" * 2000, day="2026-12-11", ts_ms=i, routine_id="r")
+        rows = d.cases()
+        self.assertEqual([r["case_id"] for r in rows], [f"C-{i}" for i in range(4, 9)])
+        self.assertTrue(all(len(r["text"]) == diary_mod.CASE_TEXT for r in rows))
+
+    # 3. habit or random clicking -----------------------------------------
+    def test_noisy_step_streams_make_no_routine_and_habits_are_found(self) -> None:
+        counts = habit_detector_counts()
+        self.assertEqual(counts["false"], [], "random clicking became a routine")
+        self.assertEqual(counts["missed"], [], "a real habit was missed")
+        self.assertEqual((counts["noise"], counts["habits"]), (12, 4))
+
+    def test_typing_without_saving_in_the_engine_makes_no_routine(self) -> None:
+        engine = self.engine()
+        for cid, text, typed in self.WATCHED:
+            self.run_ev(engine, self.ev(cid, text, **self.DESK))
+            for kind in ("open", "click", "type", "click"):
+                out = engine.record_step("s1", {"session_id": "s1", "surface": "desktop", "app": "Sheets",
+                                                "window_title": "Replies log", "case_id": cid, "kind": kind,
+                                                "target": "Follow-up", "value": typed if kind == "type" else "",
+                                                "ts_ms": 1})
+        self.assertEqual(out, {"recorded": True})
+        self.assertEqual([r for r in engine.list_routines() if r["editable"]], [])
+
+    # 4. teach by showing -------------------------------------------------
+    def test_teach_by_showing_makes_one_draft_at_once(self) -> None:
+        engine = self.engine()
+        engine.start_teaching("s1", name="Set follow-ups from replies")
+        self.run_ev(engine, self.ev("ACME-1", self.WATCHED[0][1], **self.DESK))
+        self.step(engine, "ACME-1", "2026-12-17")
+        self.assertEqual([r for r in engine.list_routines() if r["editable"]], [])  # nothing until stop
+        made = engine.stop_teaching("s1")
+        self.assertEqual((made["status"], made["name"]), ("created", "Set follow-ups from replies"))
+        card = engine.get_routine(made["routine_id"])
+        self.assertEqual((card["status"], card["trust"], card["suggested"]["origin"]), ("draft", "ask_first", "taught"))
+        p = self.run_ev(engine, self.ev("ACME-3", "Reply from Alder: transfer on 14 December.", **self.DESK))
+        self.assertEqual((p["kind"], p["ghost_fields"][0]["value"]), ("question", "2026-12-15"))
+        self.assertEqual(self.span_meta("routine_suggest")["origin"], "taught")
+        self.assertEqual(engine.stop_teaching("s1"), {"status": "not_teaching"})
+
+    def test_teaching_without_a_saved_change_asks_and_same_place_merges(self) -> None:
+        engine = self.engine()
+        engine.start_teaching("s1")
+        self.run_ev(engine, self.ev("ACME-1", self.WATCHED[0][1], **self.DESK))
+        engine.record_step("s1", {"session_id": "s1", "surface": "desktop", "app": "Sheets", "window_title": "x",
+                                  "case_id": "ACME-1", "kind": "click", "target": "Row", "ts_ms": 1})
+        out = engine.stop_teaching("s1")
+        self.assertEqual(out["status"], "question")
+        self.assertIn("saved change", out["question"])
+        engine.start_teaching("s1")
+        engine.diary.remember_screen("s1", "INV-701", {"text": "Reply: the money goes out on 16 December, thanks."})
+        self.step(engine, "INV-701", "2026-12-17", app="Marble Invoice Desk", target="Follow-up date")
+        merged = engine.stop_teaching("s1")
+        self.assertEqual((merged["status"], merged["routine_id"], merged["option_id"]),
+                         ("merged", "invoice-follow-up", "promises_date"))
+
+    def test_retries_of_one_approval_never_climb_the_ladder(self) -> None:
+        engine = self.engine()
+        p = self.run_ev(engine, self.ev("INV-204", INV204_REPLY))
+        for _ in range(4):
+            out = engine.record_outcome("s1", "INV-204", "accepted", proposal_id=p["proposal_id"])
+        self.assertNotIn("trust", out)  # the same offer is counted once
+        for _ in range(3):  # the same case offered again in another session
+            q = self.run_ev(engine, self.ev("INV-204", INV204_REPLY, session="s9"))
+            engine.record_outcome("s9", "INV-204", "accepted", proposal_id=q["proposal_id"])
+        t = engine.trust_states("invoice-follow-up")
+        self.assertEqual(next(x for x in t if x["option_id"] == "promises_date")["streak"], 1)
+
+    def test_past_case_text_stays_in_memory_never_on_disk_or_in_results(self) -> None:
+        secret = "We will pay this Friday, 11 December. Codeword PINEAPPLE."
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "diary.sqlite")
+            engine = self.engine(diary=diary_mod.SessionDiary(path))
+            for cid in ("INV-1", "INV-2", "INV-3"):
+                p = self.run_ev(engine, self.ev(cid, secret))
+                engine.record_outcome("s1", cid, "accepted", proposal_id=p["proposal_id"])
+            bt = engine.backtest("invoice-follow-up")
+            self.assertEqual(bt["cases"], 3)
+            engine.diary._conn.commit()
+            self.assertNotIn(b"PINEAPPLE", Path(path).read_bytes())
+        blob = json.dumps([bt, engine.stats(), engine.day_summary("s1"),
+                           [s for s in self.telemetry.local_spans if s["name"] in ("past_case_test", "trust_ladder")]],
+                          default=str)
+        self.assertNotIn("PINEAPPLE", blob)
+
+    def test_watched_replies_teach_locally_and_never_leave_the_engine(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            overlay = str(Path(tmp) / "learned.json")
+            engine = self.engine(learning=LearningOverlay(overlay))
+            texts = [("INV-701", "Zephyr ledger update: funds released 16 December.", "2026-12-17"),
+                     ("INV-702", "Zephyr ledger update: funds released 21 December.", "2026-12-22")]
+            for cid, text, typed in texts:
+                engine.diary.remember_screen("s1", cid, {"text": text})
+                out = self.step(engine, cid, typed, app="Marble Invoice Desk", target="Follow-up date")
+            item_id = out["suggested"][0]["learned_id"]
+            self.assertIn("zephyr ledger", Path(overlay).read_text(encoding="utf-8"))  # local overlay only
+            confirmed = engine.confirm_learning(item_id)
+            self.run_ev(engine, self.ev("INV-704", "Zephyr ledger update, we will see: funds released 18 December."))
+            self.assertEqual(engine.last_meta["learned_ids"], [item_id])  # a similar reply matches again
+            engine.record_outcome("s1", "INV-704", "accepted", proposal_id=engine.diary.last_offer("s1", "INV-704")
+                                  ["proposal_id"])
+            leaving = json.dumps([confirmed, engine.list_learned(), engine.pending_learning(), engine.stats(),
+                                  engine.day_summary("s1"), engine.describe_routine("invoice-follow-up"),
+                                  engine.backtest("invoice-follow-up"), engine.backtest(item_id), self.telemetry.local_spans], default=str).lower()
+            for word in ("zephyr", "ledger"):
+                self.assertNotIn(word, leaving)
+            # a watched screen that shows a secret teaches nothing
+            secret = LearningOverlay(":memory:")
+            option = cardlib.option_by_id(engine.get_routine("invoice-follow-up"), "promises_date")
+            item = secret.observe("invoice-follow-up", option, "IBAN DE89 3704 0044 0532 0130 00, pay 16 Dec", "C-1",
+                                  watched=True)
+            self.assertEqual(item["examples"], [])
+            item = secret.observe("invoice-follow-up", option, "Login: password hunter2, pay 16 Dec", "C-2",
+                                  watched=True)
+            self.assertEqual(item["examples"], [])
+
+    # 5. plain sentences --------------------------------------------------
+    JARGON = ("option", "cue", "fact", "precedence", "regex", "card", "schedule_followup", "draft_reminder", "%")
+
+    def assert_plain(self, sentences: list) -> None:
+        for s in sentences:
+            self.assertFalse(re.search(r"\b[A-Z]{1,6}-\d+\b|\w+_\w+", s), s)  # no ids
+            for word in self.JARGON:
+                self.assertNotIn(word, s.lower(), s)
+
+    def test_describe_routine_is_plain_sentences_from_the_card(self) -> None:
+        engine = self.engine()
+        d = engine.describe_routine("invoice-follow-up")
+        self.assertEqual(d["title"], "Invoice follow-up")
+        promise = next(o for o in d["options"] if o["option"] == "promises_date")
+        self.assertEqual(promise["sentence"], "When the customer commits to paying on a concrete day → set a "
+                                              "follow-up for the next workday after that day.")
+        self.assertEqual((promise["trust"], promise["progress"]), ("Asks first", {"accepts": 0, "needed": 3}))
+        self.assertEqual(next(o for o in d["options"] if o["option"] == "no_timing")["trust"],
+                         "Always waits for your click")
+        self.assertIn("Never sends without your click.", d["limits"])
+        self.assert_plain(d["sentences"])
+        for rid in ("purchase-routing", "log-new-orders"):
+            self.assert_plain(engine.describe_routine(rid)["sentences"])
+        self.accept_followups(engine, 3)
+        reply = "We'll settle this after our board meeting next week."
+        for cid in ("INV-301", "INV-302"):
+            self.run_ev(engine, self.ev(cid, reply))
+            engine.record_outcome("s1", cid, "answered", "vague_timing")
+        d = engine.describe_routine("invoice-follow-up")
+        promise = next(o for o in d["options"] if o["option"] == "promises_date")
+        self.assertEqual((promise["trust"], promise["trust_undo_id"]), ("Does this on its own",
+                                                                         "trust:invoice-follow-up:promises_date"))
+        learned = d["learned"][0]
+        self.assertEqual(learned["status"], "waiting for your OK")
+        self.assertTrue(learned["undo_id"].startswith("learn-"))
+        self.assert_plain(d["sentences"])
+
+    # 6. edit by sentence -------------------------------------------------
+    def test_edit_by_sentence_previews_then_saves_after_a_yes(self) -> None:
+        engine = self.engine()
+        repo = (ROUTINES / "invoice-follow-up.json").read_text(encoding="utf-8")
+        pv = engine.preview_edit("invoice-follow-up", "Follow up two workdays after the day")
+        self.assertEqual(pv["patch"], [{"op": "set_workdays", "option": "promises_date", "days": 2}])
+        self.assertTrue(pv["needs_confirmation"])
+        changed = [s for s in pv["after_sentences"] if s not in pv["before_sentences"]]
+        self.assertEqual(changed, ["When the customer commits to paying on a concrete day → set a follow-up 2 "
+                                   "workdays after that day. Asks first."])
+        self.assertEqual(self.run_ev(engine, self.ev("INV-204", INV204_REPLY))["ghost_fields"][0]["value"],
+                         "2026-12-14")  # nothing changes before the yes
+        out = engine.apply_edit("invoice-follow-up", pv["preview_token"])
+        self.assertTrue(out["applied"])
+        self.assertEqual(engine.get_routine("invoice-follow-up")["version"], 3)
+        p = self.run_ev(engine, self.ev("INV-317", "Payment is scheduled for 18 December."))
+        self.assertEqual(p["ghost_fields"][0]["value"], "2026-12-22")  # Fri 18 -> Mon 21 -> Tue 22
+        self.assertEqual(engine.apply_edit("invoice-follow-up", pv["preview_token"])["applied"], False)  # one use
+        self.assertEqual((ROUTINES / "invoice-follow-up.json").read_text(encoding="utf-8"), repo)
+        self.assertEqual(self.span_meta("routine_edit")["kind"], "apply_edit")
+        self.assertTrue(engine.revert_edits("invoice-follow-up"))
+        self.assertEqual(engine.get_routine("invoice-follow-up")["version"], 2)
+
+    def test_edit_phrases_show_the_effect_on_past_cases(self) -> None:
+        engine = self.engine()
+        reply = "We'll settle this after our board meeting next week."
+        for cid in ("INV-301", "INV-302"):
+            p = self.run_ev(engine, self.ev(cid, reply))
+            engine.record_outcome("s1", cid, "answered", "yes", p["proposal_id"])
+        pv = engine.preview_edit("invoice-follow-up", 'Don\'t write reminders when they say "next week"')
+        self.assertEqual((pv["patch"], pv["question"]), ([], "Which one: Reminder: timing, no date or "
+                                                             "Prepare reminder draft?"))
+        pv = engine.preview_edit("invoice-follow-up", 'Never Reminder: timing, no date when they say "next week"')
+        self.assertEqual(pv["question"], '"next week" already means the opposite for Reminder: timing, no date. '
+                                         'Remove it there first?')
+        pv = engine.preview_edit("invoice-follow-up", 'Never Reminder: timing, no date when they say "board meeting"')
+        self.assertEqual(pv["patch"], [{"op": "add_phrase", "option": "vague_timing", "phrase": "board meeting",
+                                        "list": "never_if"}])
+        self.assertEqual((pv["backtest"]["cases"], pv["backtest"]["disagree"]), (2, 2))
+        self.assertEqual(pv["warning"], "This would have been wrong on 2 of 2 past cases.")
+        self.assertTrue(any('"board meeting"' in s for s in pv["after_sentences"]), pv["after_sentences"])
+        pv = engine.preview_edit("invoice-follow-up", 'When they say "money is on its way", schedule a follow-up')
+        self.assertEqual(pv["patch"][0], {"op": "add_phrase", "option": "promises_date",
+                                          "phrase": "money is on its way", "list": "any"})
+
+    def test_unclear_or_unsafe_edits_become_questions_and_the_model_is_validated(self) -> None:
+        engine = self.engine()
+        for text in ("make it nicer", "send reminders yourself without asking", "remove the confirmation step"):
+            with self.subTest(text=text):
+                pv = engine.preview_edit("invoice-follow-up", text)
+                self.assertTrue(pv["question"])
+                self.assertFalse(pv["needs_confirmation"])
+                self.assertNotIn("preview_token", pv)
+        self.assertIn("waits for your click", engine.preview_edit("invoice-follow-up",
+                                                                  "Do the reminder draft yourself")["question"])
+        live = self.engine(edit_interpreter=FakeInterpreter({"op": "add_draft_line", "option": "no_timing",
+                                                             "value": "Thanks for your patience"}))
+        pv = live.preview_edit("invoice-follow-up", "be warmer in the no-date reminder")
+        self.assertEqual((pv["decided_by"], pv["patch"][0]["op"]), ("model", "add_draft_line"))
+        self.assertIn("The draft also says: Please also note: Thanks for your patience.", pv["after_sentences"])
+        for bad in ({"op": "drop_limits", "option": "", "value": ""}, {"op": "set_trust", "option": "no_timing",
+                                                                       "value": "do_it_yourself"},
+                    {"op": "add_phrase", "option": "none_of_these", "value": "x y"}, "nonsense"):
+            with self.subTest(bad=bad):
+                pv = self.engine(edit_interpreter=FakeInterpreter(bad)).preview_edit("invoice-follow-up", "hmm")
+                self.assertTrue(pv["question"])
+                self.assertNotIn("preview_token", pv)
+        card = engine.get_routine("invoice-follow-up")
+        self.assertTrue(card["limits"]["confirm_before_sending"])
+
+    def test_edits_rename_trust_and_forget_learned(self) -> None:
+        engine = self.engine()
+        pv = engine.preview_edit("invoice-follow-up", "Rename it to Chase late payers")
+        engine.apply_edit("invoice-follow-up", pv["preview_token"])
+        self.assertEqual(engine.describe_routine("invoice-follow-up")["title"], "Chase late payers")
+        pv = engine.preview_edit("invoice-follow-up", "Do the follow-up yourself")
+        self.assertIn("Does this on its own.", " ".join(pv["after_sentences"]))
+        engine.apply_edit("invoice-follow-up", pv["preview_token"])
+        self.assertEqual(self.run_ev(engine, self.ev("INV-204", INV204_REPLY))["kind"], "learned_note")
+        reply = "We'll settle this after our board meeting next week."
+        for cid in ("INV-301", "INV-302"):
+            self.run_ev(engine, self.ev(cid, reply))
+            item = engine.record_outcome("s1", cid, "answered", "vague_timing")["learning"]
+        pv = engine.preview_edit("invoice-follow-up", "forget what you learned about Reminder: timing, no date")
+        self.assertEqual(pv["patch"][0]["items"], [item["id"]])
+        engine.apply_edit("invoice-follow-up", pv["preview_token"])
+        self.assertEqual(engine.learning.get(item["id"])["status"], "undone")
+        stale = engine.preview_edit("invoice-follow-up", "Rename it to Late payers")
+        engine.apply_edit("invoice-follow-up", engine.preview_edit("invoice-follow-up",
+                                                                   "Rename it to Overdue")["preview_token"])
+        self.assertFalse(engine.apply_edit("invoice-follow-up", stale["preview_token"])["applied"])
+
+    # 7. adaptive quiet budget --------------------------------------------
+    def test_budget_rises_after_accepts_and_falls_after_wave_offs(self) -> None:
+        engine = self.engine(popup_budget=3)
+        self.accept_followups(engine, 3)
+        now = engine.budget_now("s1")
+        self.assertEqual((now["base"], now["limit"], now["shown_last_hour"], now["left"]), (3, 4, 3, 1))
+        self.clock.ms += 3_601_000
+        engine.set_trust("invoice-follow-up", "promises_date", "always_ask")  # pop-ups again, not done-notes
+        for cid, text in FOLLOWUP_TEXTS[:2]:
+            self.run_ev(engine, self.ev(cid, text, session="s2"))
+            engine.record_outcome("s2", cid, "waved_off")
+        self.assertEqual(engine.budget_now("s2")["limit"], 2)
+        for cid in ("INV-1", "INV-2", "INV-3", "INV-4"):
+            self.run_ev(engine, self.ev(cid, "We paid this on Tuesday, can you check?", session="s3"))
+            engine.record_outcome("s3", cid, "waved_off")
+        self.assertEqual(engine.budget_now("s3")["limit"], 3)  # quiet decisions are not pop-ups: nothing to wave
+
+    def test_auto_work_never_waits_for_the_budget(self) -> None:
+        engine = self.engine(popup_budget=1)
+        engine.set_trust("invoice-follow-up", "promises_date", "do_it_yourself")
+        for cid, text in FOLLOWUP_TEXTS[:4]:
+            p = self.run_ev(engine, self.ev(cid, text))
+            self.assertEqual(p["kind"], "learned_note")
+        self.assertEqual(engine.popups_last_hour("s1"), 0)
+        self.assertEqual(self.span_meta()["popup_budget_left"] if "popup_budget_left" in self.span_meta() else 1, 1)
+
+    # 8. faster decisions -------------------------------------------------
+    SLOW_FIELDS = ("decision", "action_type", "reason_silent", "pill_text", "what", "why", "ghost_fields",
+                   "requires_send_confirmation", "evidence_quote", "alternatives", "kind")
+
+    def _oracle(self, card: dict, ex: dict) -> FakeClassifier:
+        return FakeClassifier(ex["expect"], 0.9)
+
+    def test_prepare_cache_and_rules_fast_never_change_a_decision(self) -> None:
+        cards = cardlib.load_cards()[0]
+        checked = fast = 0
+        for card, opt, ex, i in cardlib.iter_examples(cards):
+            ev = cardlib.example_event(card, ex, i)
+            today = cardlib.example_today(ex)
+            results = {}
+            for mode in ("slow", "fast", "prepared"):
+                eng = RecallEngine(self.store, self.telemetry, llm=FakeClassifier(ex["expect"], 0.9), today=lambda d=today: d,
+                                   diary=diary_mod.SessionDiary(":memory:"), learning=LearningOverlay(":memory:"),
+                                   rules_fast=(mode == "fast"), clock=self.clock, popup_budget=50)
+                if mode == "prepared":
+                    eng.prepare(dict(ev, idle_ms=0, user_typing=True))
+                p = eng.evaluate_notice(dict(ev))
+                results[mode] = ({k: p.get(k) for k in self.SLOW_FIELDS}, eng.last_meta)
+            with self.subTest(case=f"{card['id']}:{ex.get('case_id')}"):
+                self.assertEqual(results["fast"][0], results["slow"][0])
+                self.assertEqual(results["prepared"][0], results["slow"][0])
+                if card.get("ask_model"):
+                    self.assertEqual(results["prepared"][1].get("decision_cache") in ("hit", None), True)
+            checked += 1
+            fast += results["fast"][1].get("decided_by") == "rules_fast"
+        self.assertGreaterEqual(checked, 30)
+        self.assertGreaterEqual(fast, 5)  # the fast path is really used on clear examples
+
+    def test_rules_fast_only_when_unambiguous(self) -> None:
+        fake = FakeClassifier("promises_date", 0.9)
+        engine = self.engine(llm=fake, rules_fast=True)
+        self.run_ev(engine, self.ev("INV-204", INV204_REPLY))
+        self.assertEqual((self.span_meta()["decided_by"], fake.calls), ("rules_fast", 0))
+        for text in ("We have not paid yet, we will pay on 18 December.",  # a never_if phrase is on screen
+                     "We will maybe pay on 18 December.",  # unclear_if
+                     "We will pay on 18 December, sorry, we can't find the invoice."):  # two options' cues
+            with self.subTest(text=text):
+                before = fake.calls
+                self.run_ev(engine, self.ev("INV-388", text, session=text[:10]))
+                self.assertEqual(fake.calls, before + 1)
+                self.assertNotEqual(self.span_meta()["decided_by"], "rules_fast")
+
+    def test_prepared_decision_is_reused_only_for_the_same_text_card_and_learning(self) -> None:
+        fake = FakeClassifier("promises_date", 0.9)
+        engine = self.engine(llm=fake)
+        ev = self.ev("INV-204", INV204_REPLY, idle_ms=100, user_typing=True)
+        out = engine.prepare(ev)
+        self.assertEqual((out["prepared"], out["decided_by"], fake.calls), (True, "model", 1))
+        self.assertEqual(engine.diary.entries("s1"), [])  # prepare writes no diary line and shows nothing
+        p = self.run_ev(engine, self.ev("INV-204", INV204_REPLY))
+        self.assertEqual((fake.calls, engine.last_meta["decision_cache"], p["decision"]), (1, "hit", "offer"))
+        self.run_ev(engine, self.ev("INV-204", INV204_REPLY + " Thanks!", session="s2"))  # changed window
+        self.assertEqual((fake.calls, engine.last_meta["decision_cache"]), (2, "stored"))
+        engine.prepare(self.ev("INV-317", "Payment is scheduled for 18 December."))
+        pv = engine.preview_edit("invoice-follow-up", "Follow up two workdays after the day")
+        engine.apply_edit("invoice-follow-up", pv["preview_token"])  # an edit invalidates it
+        self.run_ev(engine, self.ev("INV-317", "Payment is scheduled for 18 December."))
+        self.assertEqual(engine.last_meta["decision_cache"], "stored")
+        self.assertFalse(engine.prepare(self.ev("INV-317", "x", user_note="set it for Wednesday"))["prepared"])
+        self.assertEqual(self.span_meta("notice_prepare")["kind"], "prepare")
+
+    # 9. stats and day lines -----------------------------------------------
+    def test_stats_count_only_what_the_diary_shows(self) -> None:
+        engine = self.engine()
+        empty = engine.stats()
+        self.assertEqual((empty["tasks_done"], empty["minutes_saved"], empty["undo_rate"], empty["day_streak"]),
+                         (0, 0.0, 0.0, 0))
+        self.assertIsNone(engine.day_summary())
+        self.accept_followups(engine, 3)
+        p = self.run_ev(engine, self.ev("INV-950", "We will pay on 23 December."))
+        engine.record_outcome("s1", "INV-950", "finished", "ok", p["proposal_id"], run_ms=1200)
+        engine.record_outcome("s1", "INV-204", "undone")
+        self.run_ev(engine, self.ev("INV-342", "We paid this on Tuesday, can you check?"))
+        s = engine.stats("s1", "today")
+        self.assertEqual((s["tasks_done"], s["done_without_asking"], s["asked"], s["undone"], s["undo_rate"]),
+                         (4, 1, 3, 1, 0.25))
+        self.assertEqual(s["held_back"].get("payment_already_made"), 1)
+        self.assertEqual(s["manual_time_sources"], {"recorded_run": 3})  # demo-02 trace, no invented numbers
+        self.assertAlmostEqual(s["minutes_saved"], round((5.217 * 3 - 1.2) / 60, 1), places=1)
+        self.assertIn("manual_seconds", s["minutes_saved_method"])
+        self.assertEqual(s["top_routines"], [{"routine_id": "invoice-follow-up", "name": "Invoice follow-up",
+                                              "done": 3}])
+        self.assertEqual(s["day_streak"], 1)
+        self.assertEqual(engine.day_summary("s1"), "Today I set 4 follow-ups for you, 1 of them without asking. "
+                                                   "You undid 1.")
+        tomorrow = self.engine(today=lambda: date(2026, 12, 12))
+        self.assertEqual((tomorrow.stats("s1")["tasks_done"], tomorrow.stats("s1", "week")["tasks_done"],
+                          tomorrow.stats("s1")["day_streak"]), (0, 4, 1))
+        with self.assertRaises(ValueError):
+            engine.stats(period="month")
+
+    def test_morning_line_says_what_waits_what_pip_does_and_what_is_yours(self) -> None:
+        engine = self.engine()
+        self.assertIsNone(engine.morning_line([]))
+        waiting = [{"case_id": c, "visible_text": t, "workflow_hint": "invoice-follow-up", "reply_visible": True}
+                   for c, t in FOLLOWUP_TEXTS[:3] + [("INV-335", "Transfer goes out the Friday after next.")]]
+        self.assertEqual(engine.morning_line(waiting), "4 customer replies are waiting. I can set the follow-up for "
+                                                       "3 of them. 1 is unclear, so that one is yours.")
+        self.assertEqual(engine.diary.entries("morning"), [])  # a dry run: nothing shown, nothing written
+        mixed = waiting[:1] + [{"case_id": "INV-342", "visible_text": "We paid this on Tuesday.",
+                                "workflow_hint": "invoice-follow-up", "reply_visible": True},
+                               {"case_id": "O-2001", "surface": "desktop", "app": "Numbers", "window_title": "Orders",
+                                "visible_text": "Order O-2001 | Customer: Fern | Item: Oak shelf | Qty: 2 | "
+                                                "Amount: €240 | Status: new"}]
+        self.assertEqual(engine.morning_line(mixed), "2 customer replies are waiting. I can set the follow-up for "
+                                                     "1 of them. 1 needs nothing from you. 1 new order row is "
+                                                     "waiting. I can mark the row logged for it.")
+        self.assertEqual(self.span_meta("day_line")["kind"], "morning_line")
+        unseen = [{"case_id": "INV-901"}, {"case_id": "INV-902", "visible_text": "  "}]
+        self.assertEqual(engine.morning_line(unseen), "2 items are waiting. Open one and I will look.")
+        self.assertEqual(engine.morning_line(waiting[:1] + unseen[:1]),
+                         "1 customer reply is waiting. I can set the follow-up for it. "
+                         "1 more item is waiting. Open it and I will look.")
 
 
 if __name__ == "__main__":
