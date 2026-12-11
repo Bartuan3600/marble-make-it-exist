@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from backend.api.events import learned_items, observe, routine_cards, valid_outcome
 from backend.executor.desk import UPSTREAM, purchase_html
 from backend.executor.runner import ExecutorRunner, is_mock_mode
 from backend.recall.engine import RecallEngine
@@ -65,7 +67,9 @@ def practice_page(purchase, case_id="P-104"):
 
 def valid_notice(event):
     return (
-        all(isinstance(event.get(k), str) and event[k] for k in ("session_id", "case_id", "workflow_hint"))
+        all(isinstance(event.get(k), str) and event[k] for k in ("session_id", "case_id"))
+        and "open_cases" not in event
+        and event.get("workflow_hint") in ("invoice-follow-up", "purchase-routing", "unknown")
         and event.get("surface") in ("desktop", "browser")
         and type(event.get("idle_ms")) is int
         and event["idle_ms"] >= 0
@@ -73,8 +77,46 @@ def valid_notice(event):
         and all(type(event.get(k, False)) is bool for k in ("reply_visible", "facts_visible"))
         and isinstance(event.get("waved_off_cases", []), list)
         and all(isinstance(v, str) for v in event.get("waved_off_cases", []))
-        and isinstance(event.get("visible_text", ""), str)
+        and all(isinstance(event.get(k, ""), str) for k in (
+            "app", "window_title", "case_title", "visible_text", "routine_hint", "user_note", "in_reply_to",
+        ))
+        and len(event.get("user_note", "")) <= 280
+        and (event.get("screenshot_b64") is None or isinstance(event["screenshot_b64"], str))
     )
+
+
+class SharedRecallEngine(RecallEngine):
+    """Share Recall state while keeping each request's trace and publication guard local."""
+
+    def __init__(self, store, telemetry):
+        self._request = threading.local()
+        super().__init__(store, telemetry)
+
+    @property
+    def last_trace_id(self):
+        return getattr(self._request, "trace_id", None)
+
+    @last_trace_id.setter
+    def last_trace_id(self, trace_id):
+        self._request.trace_id = trace_id
+
+    def evaluate_notice(self, event, today=None, *, diary_guard=None):
+        self._request.diary_guard = diary_guard
+        try:
+            return super().evaluate_notice(event, today=today)
+        finally:
+            self._request.diary_guard = None
+
+    def _write_diary(self, event, proposal, meta):
+        # Recall remembers offers before returning. Protect that same-case
+        # update as well as the response, without locking during inference.
+        guard = getattr(self._request, "diary_guard", None)
+        if guard is None:  # Follow-ups emitted directly from record_outcome.
+            return super()._write_diary(event, proposal, meta)
+        lock, is_current = guard
+        with lock:
+            if is_current():
+                super()._write_diary(event, proposal, meta)
 
 
 class PipApp:
@@ -83,7 +125,9 @@ class PipApp:
         if is_mock_mode():
             self.telemetry.enabled = False
         self.store = PlaybookStore()
-        self.executor = ExecutorRunner(self.telemetry)
+        self.recall = SharedRecallEngine(self.store, self.telemetry)
+        self.recall.warm()
+        self.executor = ExecutorRunner(self.telemetry, self.recall)
 
     def handle(self, method, path, payload=None):
         body = {} if payload is None else payload
@@ -101,17 +145,27 @@ class PipApp:
                 }
             if path == "/api/v1/playbooks":
                 return 200, {"playbooks": self.store.list_playbooks()}
+            if path == "/api/v1/routines":
+                return 200, routine_cards(self.recall)
+            if path == "/api/v1/learned":
+                return 200, learned_items(self.recall)
             if path.startswith("/api/v1/progress/"):
                 return 200, self.executor.get_progress(path.split("/")[-1])
             if path.startswith("/api/v1/runs/"):
                 run = self.executor.get_run(path.split("/")[-1])
                 return (200, run) if run else (404, {"error": "Unknown run."})
         if method == "POST":
+            if path == "/api/v1/observe":
+                return observe(self.recall, body)
+            if path == "/api/v1/outcome":
+                if not valid_outcome(body):
+                    return 400, {"ok": False}
+                result = self.executor.report_outcome(body)
+                return (200, result) if result else (409, {"ok": False})
             if path == "/api/v1/notice":
                 if not valid_notice(body):
                     return 400, {"error": "Invalid notice."}
-                # last_trace_id belongs to a single request, even with simultaneous tabs.
-                return 200, self.executor.notice(body, RecallEngine(self.store, self.telemetry))
+                return 200, self.executor.notice(body)
             routes = {
                 "/api/v1/execute": ("proposal_id", self.executor.execute),
                 "/api/v1/confirm-send": ("run_id", self.executor.confirm_send),
@@ -227,5 +281,9 @@ def create_server(host="127.0.0.1", port=None, *, app=None, web=False):
 
 
 if __name__ == "__main__":
-    with create_server() as api:
-        api.serve_forever()
+    app = PipApp()
+    with create_server(app=app) as api:
+        try:
+            api.serve_forever()
+        finally:
+            app.executor.close()

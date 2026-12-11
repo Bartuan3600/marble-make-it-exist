@@ -26,16 +26,20 @@ class BrowserDesktop:
     def __exit__(self, *_):
         self.stack.close()
 
-    def open(self, html):
+    def new_page(self):
         from playwright.sync_api import sync_playwright
 
-        tmp = self.stack.enter_context(TemporaryDirectory())
-        desk = Path(tmp) / "desk.html"
-        desk.write_text(html, encoding="utf-8")
         pw = self.stack.enter_context(sync_playwright())
         browser = pw.chromium.launch(channel="chrome", headless=not self.watch, slow_mo=450 if self.watch else 0)
         self.stack.callback(browser.close)
         self.page = browser.new_page(viewport={"width": 1200, "height": 960}, offline=True)
+        return self.page
+
+    def open(self, html):
+        tmp = self.stack.enter_context(TemporaryDirectory())
+        desk = Path(tmp) / "desk.html"
+        desk.write_text(html, encoding="utf-8")
+        self.new_page()
         self.page.goto(desk.as_uri())
         self.page.wait_for_function("document.title.startsWith('Pip ')", timeout=5000)
 
