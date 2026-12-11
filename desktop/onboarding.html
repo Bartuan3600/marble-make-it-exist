@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pip — Welcome &amp; Judge Deck</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./pip.css" />
+  <link rel="stylesheet" href="./insights.css" />
+  <link rel="stylesheet" href="./onboarding.css" />
+</head>
+<body class="ins-body ob-body">
+  <noscript>Pip's onboarding needs JavaScript.</noscript>
+  <a class="sr-only" href="#ob-main">Skip to content</a>
+  <div id="app" class="ins-root ob-root"></div>
+  <script type="module">
+    import { mountOnboarding } from "./onboarding.mjs";
+    // ?view=deck | onboarding · &step=1..3 · &scenario=followup|quiet|question|auto
+    // Scripted simulation: no backend, no real mail. Pip's pill carries the "Simulated" badge.
+    mountOnboarding().catch((err) => {
+      const app = document.getElementById("app");
+      const p = document.createElement("p");
+      p.className = "boot-error";
+      p.textContent = "Pip's welcome screens couldn't start: " + err.message;
+      app.replaceChildren(p);
+    });
+  </script>
+</body>
+</html>
