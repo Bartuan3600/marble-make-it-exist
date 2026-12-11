@@ -659,7 +659,7 @@ class RecallEngine:
     # --------------------------------------------------------------- builders
     def _base(self, event: Dict[str, Any], card: Optional[dict]) -> Dict[str, Any]:
         return {
-            "proposal_id": f"prop-{uuid.uuid4().hex[:8]}",
+            "proposal_id": f"prop-{uuid.uuid4().hex}",
             "decision": "stay_silent",
             "reason_silent": None,
             "workflow_id": str(card["id"] if card else (event.get("workflow_hint") or "unknown")),
@@ -1152,7 +1152,7 @@ class RecallEngine:
             old = dict(recent.get("proposal") or {})
             if not old:
                 return self._silent(event, "no_offer_for_note", card)
-            old.update(proposal_id=f"prop-{uuid.uuid4().hex[:8]}", why=_one_line(res.question))
+            old.update(proposal_id=f"prop-{uuid.uuid4().hex}", why=_one_line(res.question))
             others = [o["label"] for o in card["options"] if not o.get("catch_all") and o is not option][:3]
             old["alternatives"] = list(dict.fromkeys(others + ["Cancel"]))
             meta["option_id"] = option["id"]

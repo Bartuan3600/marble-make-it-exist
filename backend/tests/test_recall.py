@@ -1109,6 +1109,44 @@ class Recall2Tests(unittest.TestCase):
         engine.record_outcome("s1", "INV-204", "accepted")
         self.assertEqual(engine.apply_note("s1", "INV-204", "two days later")["reason_silent"], "no_offer_for_note")
 
+    @mock.patch.dict(os.environ, {"PIP_TODAY": TODAY.isoformat()})
+    def test_api_only_current_note_can_change_the_invoice(self) -> None:
+        from backend.api.server import PipApp
+        app = PipApp()
+        self.addCleanup(app.executor.close)
+
+        def post(path: str, payload: dict) -> dict:
+            code, result = app.handle("POST", "/api/v1/" + path, payload)
+            self.assertEqual(code, 200)
+            return result
+
+        for variant in ("current", "paid", "waved", "typing", "cancelled", "other-tab", "replaced"):
+            with self.subTest(variant=variant):
+                ev = self.ev("INV-204", "We will pay on 18 December.", session=variant)
+                first = post("notice", ev)
+                reply = dict(ev, in_reply_to=first["proposal_id"], user_note="two days later")
+                if variant in ("paid", "typing", "waved"):
+                    change = {"paid": {"visible_text": "We have already paid the invoice today."},
+                              "typing": {"user_typing": True, "idle_ms": 100},
+                              "waved": {"waved_off_cases": ["INV-204"]}}[variant]
+                    self.assertEqual(post("notice", dict(ev, **change))["decision"], "stay_silent")
+                    reply.update(change)
+                elif variant == "cancelled":
+                    self.assertTrue(post("cancel", {"proposal_id": first["proposal_id"]})["cancelled"])
+                elif variant == "other-tab":
+                    reply["session_id"] = "elsewhere"
+                elif variant == "replaced":
+                    newer = post("notice", ev)
+                    self.assertEqual(post("notice", reply)["decision"], "stay_silent")
+                    reply["in_reply_to"] = newer["proposal_id"]
+                result = post("notice", reply)
+                if variant in ("current", "replaced"):
+                    self.assertEqual(result["ghost_fields"][0]["value"], "2026-12-23")
+                else:
+                    self.assertEqual(result["decision"], "stay_silent")
+                    self.assertFalse(result.get("ghost_fields"))
+                    self.assertFalse(result.get("evidence_quote"))
+
     def test_note_adds_draft_text_but_never_removes_send_confirmation(self) -> None:
         engine = self.engine()
         self.run_ev(engine, self.ev("INV-118", INV118_REPLY))
@@ -1249,6 +1287,7 @@ class Recall2Tests(unittest.TestCase):
         from backend.api.server import PipApp
         self._two_done(self.engine())
         app = PipApp()
+        self.addCleanup(app.executor.close)
         code, p = app.handle("POST", "/api/v1/notice", self.ev("INV-204", INV204_REPLY))
         self.assertEqual((code, p.get("kind")), (200, "repeat_offer"))
         request = {key: p[key] for key in ("proposal_id", "case_id", "workflow_id", "action_type")}

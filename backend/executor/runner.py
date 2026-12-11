@@ -31,6 +31,16 @@ def identifier(prefix):
     return prefix + "-" + uuid.uuid4().hex
 
 
+def stale_notice(event):
+    return {
+        "decision": "stay_silent",
+        "pill_text": "",
+        "reason_silent": "case_changed",
+        "workflow_id": event["workflow_hint"],
+        "case_id": event["case_id"],
+    }
+
+
 def failure(message, case_id="", mode="mock"):
     return {
         "run_id": "",
@@ -107,24 +117,32 @@ class ExecutorRunner:
     def notice(self, event, recall):
         session = event["session_id"]
         with self.lock:
+            if event.get("user_note") or "in_reply_to" in event:
+                # Check before retiring anything. A delayed reply must not dismiss a newer offer.
+                active = self.current.get(session)
+                offer = self.offers.get(active)
+                if (not offer or offer["busy"] or event.get("in_reply_to", active) != active
+                        or offer["proposal"]["case_id"] != event["case_id"]
+                        or offer["proposal"].get("kind") == "repeat_offer"):
+                    return stale_notice(event)
+                event = dict(event, in_reply_to=active)
             previous = self.current.pop(session, None)
             self.offers.pop(previous, None)
             self.progress.pop(previous, None)
-            marker = identifier("prop")
+            marker = object()
             self.current[session] = marker
         proposal = recall.evaluate_notice(event)
         with self.lock:
-            if self.current.get(session) != marker:
-                return {
-                    "decision": "stay_silent",
-                    "pill_text": "",
-                    "reason_silent": "case_changed",
-                    "workflow_id": event["workflow_hint"],
-                    "case_id": event["case_id"],
-                }
+            if self.current.get(session) is not marker:
+                return stale_notice(event)
+            del self.current[session]
             if proposal["decision"] != "stay_silent":
-                proposal = {**proposal, "proposal_id": marker}
-                self.offers[marker] = {
+                # Use one ID from Recall through the trace, correction and approval.
+                pid = proposal["proposal_id"]
+                if not pid or pid in self.offers:
+                    return stale_notice(event)
+                self.current[session] = pid
+                self.offers[pid] = {
                     "session": session,
                     "proposal": proposal,
                     "busy": False,
@@ -183,6 +201,8 @@ class ExecutorRunner:
                 return failure("This suggestion has expired or is already running.")
             proposal = offer["proposal"]
             case_id, action = proposal["case_id"], proposal["action_type"]
+            if proposal.get("kind") == "repeat_offer" or proposal.get("repeat_targets"):
+                return failure("Review each case separately.", case_id)
             if any(proposal[k] != request.get(k) for k in ("case_id", "action_type", "workflow_id")):
                 return failure("Approval does not match the suggestion.", case_id)
             if request.get("active_case_id", case_id) != case_id:
