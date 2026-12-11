@@ -17,7 +17,107 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend.api.server import PipApp, create_server
 
 
-def exercise(page, mode, shots):
+def check_blank_draft_edits(page, app, mode, shots, timeout):
+    """Issue #76: a blank or whitespace-only reminder edit must not confirm, cancel or hide Undo."""
+    errors, calls = [], []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("request", lambda r: calls.append(r.url.rsplit("/", 1)[-1])
+            if r.method == "POST" and r.url.rsplit("/", 1)[-1] in {"confirm-send", "cancel"} else None)
+    page.set_default_timeout(6000)
+    invoice = page.frame_locator("#invoice")
+    watch, offer, panel = page.locator("#watch"), page.locator("#offer"), page.locator("#panel")
+    body = invoice.locator("#body")
+    keep = panel.get_by_text("Keep draft", exact=True)
+    send = panel.get_by_text("Confirm & Send", exact=True)
+    undo = panel.get_by_text("Undo", exact=True)
+    correction = panel.locator("#draft-correction")
+    outbox_before = len(app.executor.outbox)
+
+    def save_draft():
+        page.reload()
+        expect(watch).to_be_enabled(timeout=20000)
+        watch.click()
+        invoice.get_by_text("INV-118 · Alder Studio").click()
+        invoice.locator("#read").click()
+        expect(offer).to_be_visible()
+        offer.click()
+        panel.get_by_role("button", name="Save draft").click()
+        expect(send).to_be_visible(timeout=timeout)
+        expect(invoice.locator("#status")).to_have_text("Status: Reminder drafted")
+        expect(undo).to_be_visible()
+        calls.clear()
+
+    def expect_recoverable(edit):
+        expect(correction).to_be_visible()
+        expect(correction).to_contain_text("reminder")
+        expect(body).to_be_focused()
+        expect(body).to_have_value(edit)
+        expect(body).to_have_attribute("aria-invalid", "true")
+        expect(invoice.locator("#status")).to_have_text("Status: Reminder drafted")
+        expect(panel.locator("h2")).to_have_text("Send this reminder to the practice outbox?")
+        expect(keep).to_be_visible()
+        expect(send).to_be_visible()
+        expect(undo).to_be_visible()
+        expect(panel.get_by_text("Stopped")).to_have_count(0)
+        page.wait_for_timeout(300)
+        assert calls == [], calls
+        assert len(app.executor.outbox) == outbox_before
+
+    # Blank and whitespace-only edits on both buttons, then Undo straight from the invalid state.
+    save_draft()
+    saved = body.input_value()
+    assert saved.strip()
+    for button in (keep, send):
+        for edit in ("", "   \n \t"):
+            body.fill(edit)
+            button.click()
+            expect_recoverable(edit)
+    if shots:
+        page.screenshot(path=shots / "blank-draft-correction.png", full_page=True)
+    undo.click()
+    expect(invoice.locator("#status")).to_have_text("Status: Open")
+    expect(correction).to_have_count(0)
+    expect(undo).to_have_count(0)
+    assert "confirm-send" not in calls and len(app.executor.outbox) == outbox_before, calls
+    print("Blank Keep draft / Confirm & Send keep the draft and Undo, without confirm-send or cancel", flush=True)
+
+    # A corrected draft is kept exactly once, with the edited text and Undo still available.
+    save_draft()
+    body.fill("")
+    keep.click()
+    expect_recoverable("")
+    body.fill("Corrected practice reminder")
+    expect(correction).to_have_count(0)
+    expect(body).not_to_have_attribute("aria-invalid", "true")
+    keep.dblclick()
+    expect(panel.locator("h2")).to_have_text("Reminder drafted", timeout=timeout)
+    expect(undo).to_be_visible()
+    expect(body).to_have_value("Corrected practice reminder")
+    expect(invoice.locator("#status")).to_have_text("Status: Reminder drafted")
+    page.wait_for_timeout(300)
+    assert calls == ["confirm-send"], calls
+    assert len(app.executor.outbox) == outbox_before
+    undo.click()
+    expect(invoice.locator("#status")).to_have_text("Status: Open")
+
+    # Confirm & Send still needs its own explicit confirmation after a corrected edit.
+    save_draft()
+    body.fill("   ")
+    send.click()
+    expect_recoverable("   ")
+    body.fill("Corrected practice reminder")
+    expect(correction).to_have_count(0)
+    send.click()
+    expect(invoice.locator("#status")).to_have_text("Status: Reminder sent (simulation)", timeout=timeout)
+    page.wait_for_timeout(300)
+    assert calls == ["confirm-send"], calls
+    assert len(app.executor.outbox) == outbox_before + 1
+    app.executor.outbox.clear()
+    assert not errors, errors
+    print("Corrected draft kept exactly once, corrected send confirmed, practice outbox checked", flush=True)
+
+
+def exercise(page, app, mode, shots):
     errors = []
     notices = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -101,6 +201,11 @@ def exercise(page, mode, shots):
     expect(panel.get_by_text("Undo", exact=True)).to_have_count(0)
     print("Draft and explicit practice confirmation passed", flush=True)
 
+    check_blank_draft_edits(page, app, mode, shots, timeout)
+
+    page.reload()
+    expect(watch).to_be_enabled(timeout=20000)
+    watch.click()
     page.locator("#purchases").click()
     purchase.locator("#budget").click()
     purchase.locator("#vendor").click()
@@ -156,7 +261,7 @@ def main():
             if args.mode == "cua":
                 app.executor.prepare_live()
             page.goto(f"http://127.0.0.1:{server.server_port}/")
-            exercise(page, args.mode, args.shots)
+            exercise(page, app, args.mode, args.shots)
         except Exception:
             print(page.locator("aside").inner_text(), flush=True)
             raise

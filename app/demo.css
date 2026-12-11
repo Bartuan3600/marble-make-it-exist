@@ -41,6 +41,7 @@ blockquote { border-left: 3px solid #6b4e08; padding: 4px 0 4px 14px; margin: 16
 #tools button { color: var(--bronze); padding: 0; font-size: 14px }
 #tools button:hover { text-decoration: underline }
 .fine { font-size: 13px; color: #6b5832 }
+.draft-correction { margin-top: 14px; padding: 9px 13px; border-radius: 12px; border: 1px solid #eae1bf; background: #f5efa6; color: #6b4e08; font-size: 14px; line-height: 1.45 }
 /* The offer pill is the shared Soft Ambient Pip bar (desktop/pip.css: .pip-dock + .pip-pill, springs up with a warm glow) with the live German Shepherd Pip (desktop/pip-live.mjs). */
 #pill { z-index: 30 }
 #pill .pip-pill { max-width: min(720px, calc(100vw - 96px)); }
