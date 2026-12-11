@@ -12,7 +12,11 @@ let hidden = false;
 let ready = false;
 let revision = 0;
 let practicing = false;
-const windows = process.platform === "win32";
+let chrome, chromeItem;
+let paintId = 0;
+let painted = 0;
+let owner;
+const shaped = process.platform === "win32" || process.platform === "linux";
 
 function icon() {
   const size = 32;
@@ -27,13 +31,39 @@ function icon() {
 
 function position() {
   if (!ready || desk.isMinimized()) return;
-  const { x, y, width, height } = desk.getContentBounds();
+  const bounds = desk.getContentBounds();
+  // Use the work area of the practice desk's display. No external window inspection.
+  const { x, y, width, height } = owner === "chrome"
+    ? require("electron").screen.getDisplayMatching(bounds).workArea : bounds;
   const h = Math.min(415, height);
   overlay.setBounds({ x, y: y + height - h, width, height: h });
 }
 
+function available() {
+  return ready && !hidden && desk.isVisible() && !desk.isMinimized();
+}
+
 function canShowPip() {
-  return ready && !hidden && practicing && desk.isVisible() && !desk.isMinimized() && desk.isFocused();
+  if (!available() || painted !== paintId) return false;
+  if (owner === "chrome") return chrome.active && !desk.isFocused();
+  return owner === "desk" && practicing && desk.isFocused();
+}
+
+function paint(source, state, settings) {
+  if (owner !== source) {
+    overlay.hide();
+    overlay.setAlwaysOnTop(false);
+    if (source === "chrome") desk.webContents.send("pip:action", "off");
+  }
+  owner = source;
+  overlay.webContents.send("pip:paint", { revision: ++paintId, chrome: source === "chrome", state, settings });
+  return paintId;
+}
+
+function clearChrome() {
+  if (!ready || owner !== "chrome") return;
+  paint(null, { mode: "off", watching: false }, {});
+  desk.webContents.send("pip:action", "off");
 }
 
 function syncOverlay() {
@@ -43,6 +73,7 @@ function syncOverlay() {
     overlay.setAlwaysOnTop(false);
     return;
   }
+  if (overlay.isVisible()) return;
   position();
   overlay.setAlwaysOnTop(true, "floating");
   overlay.showInactive();
@@ -50,6 +81,7 @@ function syncOverlay() {
 
 function show() {
   if (!ready) return;
+  chrome?.stop();
   hidden = false;
   if (desk.isMinimized()) desk.restore();
   desk.showInactive();
@@ -59,6 +91,7 @@ function show() {
 function hide() {
   if (!ready) return;
   hidden = true;
+  chrome?.stop();
   desk.webContents.send("pip:action", "off");
   overlay.hide();
   desk.hide();
@@ -93,11 +126,15 @@ function bindBridge() {
   ipcMain.on("pip:paint", (event, view) => {
     if (!from(event, desk, "desk") || !Number.isSafeInteger(view?.revision) || view.revision <= revision) return;
     revision = view.revision;
-    overlay.webContents.send("pip:paint", view);
-    if (practicing !== view.visible) {
-      practicing = view.visible === true;
-      syncOverlay();
-    }
+    if (chrome?.active) return;
+    practicing = view.visible === true;
+    paint("desk", view.state, view.settings);
+    if (!practicing) syncOverlay();
+  });
+  ipcMain.on("pip:painted", (event, id) => {
+    if (!from(event, overlay, "overlay") || id !== paintId || id === painted) return;
+    painted = id;
+    syncOverlay();
   });
   const prefs = path.join(app.getPath("userData"), "pip-settings.json");
   const settings = { setup: false, shortcuts: true, hover: true, motion: true };
@@ -105,6 +142,16 @@ function bindBridge() {
     for (const key of Object.keys(settings)) if (typeof values?.[key] === "boolean") settings[key] = values[key];
   }
   try { apply(JSON.parse(fs.readFileSync(prefs, "utf8"))); } catch { /* New profile. */ }
+  if (!app.isPackaged) {
+    const { createChromeReceiver } = require("./chrome-receiver.cjs");
+    chrome = createChromeReceiver({
+      eligible: () => available() && !desk.isFocused(),
+      paint: state => paint("chrome", state, settings),
+      clear: clearChrome,
+      activity: item => desk.webContents.send("pip:chrome-activity", item),
+      onStop: () => { if (chromeItem) chromeItem.checked = false; },
+    });
+  }
   ipcMain.handle("pip:preferences", (event, values) => {
     if (!from(event, desk, "desk")) return;
     if (values) {
@@ -120,20 +167,22 @@ function bindBridge() {
   });
   const actions = new Set(["toggleWatching", "accept", "waveOff", "openDetails", "toggleDetails", "undo", "keepDraft"]);
   ipcMain.on("pip:action", (event, action, version) => {
-    if (!canShowPip() || !from(event, overlay, "overlay") || !actions.has(action) || version !== revision) return;
-    desk.webContents.send("pip:action", action, version);
+    if (!canShowPip() || !from(event, overlay, "overlay") || !actions.has(action) || version !== paintId) return;
+    if (owner === "chrome") return chrome.act(action, version);
+    desk.webContents.send("pip:action", action, revision);
   });
   ipcMain.on("pip:hover", (event, on) => {
-    if (!windows && from(event, overlay, "overlay")) overlay.setIgnoreMouseEvents(on !== true, { forward: true });
+    if (!shaped && from(event, overlay, "overlay")) overlay.setIgnoreMouseEvents(on !== true, { forward: true });
   });
   ipcMain.on("pip:layout", (event, boxes) => {
-    if (!windows || !from(event, overlay, "overlay") || !Array.isArray(boxes) || boxes.length > 4) return;
-    // On Windows a shaped window has no hit target outside its controls, even on a first click.
+    if (!shaped || !from(event, overlay, "overlay") || !Array.isArray(boxes) || boxes.length > 4) return;
+    // Linux cannot forward mouse movement through an ignored window. Give only
+    // the visible controls a hit region, including on the very first click.
     const { width, height } = overlay.getContentBounds();
-    const rects = boxes.filter(b => [b.x, b.y, b.width, b.height].every(Number.isSafeInteger) &&
+    const rects = boxes.filter(b => b && [b.x, b.y, b.width, b.height].every(Number.isSafeInteger) &&
       b.x >= 0 && b.y >= 0 && b.width > 0 && b.height > 0 && b.x + b.width <= width && b.y + b.height <= height);
-    if (rects.length) overlay.setShape(rects);
     overlay.setIgnoreMouseEvents(!rects.length);
+    if (rects.length) overlay.setShape(rects);
   });
 }
 
@@ -171,26 +220,40 @@ async function start() {
   });
   bindBridge();
   for (const event of ["move", "resize", "restore", "maximize", "unmaximize"]) desk.on(event, position);
-  desk.on("focus", syncOverlay);
-  desk.on("restore", syncOverlay);
+  for (const event of ["focus", "restore"]) desk.on(event, () => { chrome?.stop(); syncOverlay(); });
   desk.on("blur", () => { if (ready) { overlay.hide(); overlay.setAlwaysOnTop(false); } });
+  desk.on("hide", () => chrome?.stop());
   desk.on("minimize", () => {
+    chrome?.stop();
     overlay.hide();
     desk.webContents.send("pip:action", "off");
   });
   tray = new Tray(icon());
   tray.setToolTip("Pip · Practice desk · MOCK_MODE=true");
-  tray.setContextMenu(Menu.buildFromTemplate([
+  const menu = Menu.buildFromTemplate([
     { label: "Show practice desk", click: show },
     { label: "Hide and turn watch off", click: hide },
+    ...(chrome ? [{ id: "chrome-practice", label: "Connect Chrome practice", type: "checkbox", click(item) {
+      if (!available()) item.checked = false;
+      if (item.checked) return chrome.connect();
+      chrome.stop();
+    } }] : []),
     { type: "separator" },
     { label: "Quit Pip", click: () => app.quit() },
-  ]));
+  ]);
+  chromeItem = menu.getMenuItemById("chrome-practice");
+  tray.setContextMenu(menu);
   tray.on("click", () => hidden || desk.isMinimized() ? show() : hide());
   await overlay.loadURL(service.origin + "/overlay.html");
   await desk.loadURL(service.origin + "/desk.html");
   ready = true;
   show();
+  // Explicit source launch for a desktop without a system tray. Never enable
+  // browser Watch or reuse this opt-in on restore or a second app instance.
+  if (chromeItem && process.argv.includes("--connect-chrome-practice")) {
+    chromeItem.checked = true;
+    await chrome.connect();
+  }
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -198,7 +261,11 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", show);
   app.on("activate", show);
-  app.on("before-quit", () => { ready = false; });
+  app.on("before-quit", () => {
+    if (ready && !overlay.isDestroyed()) overlay.hide();
+    ready = false;
+    chrome?.stop();
+  });
   app.on("will-quit", () => {
     tray?.destroy();
     if (service) service.close();

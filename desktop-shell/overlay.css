@@ -5,10 +5,11 @@ html, body { margin: 0; overflow: hidden; background: transparent; user-select: 
   font: 650 12px/1.2 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; box-shadow: 0 8px 22px rgba(107,78,8,.16);
 }
 .pip-watch::before {
-  content: "MOCK"; color: var(--pip-bronze, #6b4e08); font-weight: 800; border-right: 1px solid var(--pip-line, #eae1bf);
+  content: "DESK"; color: var(--pip-bronze, #6b4e08); font-weight: 800; border-right: 1px solid var(--pip-line, #eae1bf);
   padding-right: 8px; font-size: 10px; letter-spacing: 0.06em;
 }
 .pip-watch .track { flex: none; }
+.pip-watch[hidden] { display: none; }
 .pip-watch[aria-checked=true]::before { color: var(--pip-ink, #3b2d03); }
 .pip-dock { left: 0; width: 100%; transform: none; }
 .pip-row { pointer-events: none; }
@@ -30,3 +31,8 @@ html, body { margin: 0; overflow: hidden; background: transparent; user-select: 
   .pip-row { margin-right: 190px; }
   .pip-hint { display: none; }
 }
+.chrome .pip-row { margin-right: 0; }
+.chrome .pip-pill { max-width: min(590px, calc(100vw - 90px)); }
+.chrome .pip-btn:disabled { cursor: default; opacity: .55; }
+/* Keep details at the opposite edge from the desk's left-aligned date field. */
+.chrome .pip-card { right: 12px; bottom: 66px; }
