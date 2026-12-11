@@ -145,49 +145,7 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
     undo: () => controller.undo(),
   };
 
-  // --- Eyes follow the cursor (subtle nose/accessory micro-parallax); the head stays free for wiggle/tilt. ---
   const canListenPointer = typeof win.addEventListener === "function";
-  const reducedMotion = () => Boolean(win.matchMedia && win.matchMedia("(prefers-reduced-motion: reduce)").matches);
-  let lookX = 0, lookY = 0, lookTX = 0, lookTY = 0, lookRaf = 0;
-  const raf = typeof win.requestAnimationFrame === "function" ? win.requestAnimationFrame.bind(win) : (fn) => setTimeout(fn, 16);
-  const caf = typeof win.cancelAnimationFrame === "function" ? win.cancelAnimationFrame.bind(win) : clearTimeout;
-  function applyLook() {
-    mascot.style.setProperty("--pip-look-x", lookX.toFixed(3));
-    mascot.style.setProperty("--pip-look-y", lookY.toFixed(3));
-  }
-  function lookTick() {
-    lookRaf = 0;
-    lookX += (lookTX - lookX) * 0.18;
-    lookY += (lookTY - lookY) * 0.18;
-    if (Math.abs(lookTX - lookX) < 0.004 && Math.abs(lookTY - lookY) < 0.004) { lookX = lookTX; lookY = lookTY; }
-    applyLook();
-    if (lookX !== lookTX || lookY !== lookTY) lookRaf = raf(lookTick);
-  }
-  function setLook(x, y) {
-    lookTX = x; lookTY = y;
-    if (!lookRaf && (lookX !== x || lookY !== y)) lookRaf = raf(lookTick);
-  }
-  const resetLook = () => setLook(0, 0);
-  const onPointerMove = (e) => {
-    const m = dock.dataset.mascot;
-    if (!controller.getState().watching || m === "hidden" || m === "sleeping" || m === "sinking" || reducedMotion() || !mascot.getBoundingClientRect) { resetLook(); return; }
-    const r = mascot.getBoundingClientRect();
-    if (!r.width) { resetLook(); return; }
-    const dx = e.clientX - (r.left + r.width / 2);
-    const dy = e.clientY - (r.top + r.height / 2);
-    const dist = Math.hypot(dx, dy);
-    if (!dist) { resetLook(); return; }
-    const k = Math.min(1, dist / 260); // full deflection once the cursor is ~260 px away
-    const a = Math.atan2(dy, dx);
-    setLook(Math.cos(a) * k, Math.sin(a) * k);
-  };
-  const onPointerOut = (e) => { if (!e.relatedTarget) resetLook(); };
-  if (canListenPointer) {
-    win.addEventListener("pointermove", onPointerMove, { passive: true });
-    win.addEventListener("pointerleave", resetLook);
-    win.addEventListener("blur", resetLook);
-    doc.addEventListener("pointerout", onPointerOut);
-  }
 
   const onKey = (e) => {
     if (e.target && e.target.closest && e.target.closest(".pip-card input")) return; // typing a note
@@ -198,7 +156,20 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
   let lastFadeKey = "";
   // --- Salto: switching Watch OFF -> ON makes Pip swing up out of the bottom edge with a full flip. ---
   let prevWatching = Boolean(controller.getState().watching);
-  const springs = createSaltoSprings(mascot, win);
+  const motion = createMotionEngine({ win, doc, dock, row, mascot, controller });
+  const reducedMotion = () => Boolean(win.matchMedia && win.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const onPointerMove = (e) => {
+    if (reducedMotion()) { motion.pointerReset(); return; }
+    motion.pointer(e.clientX, e.clientY); // only stores the pointer; the anchor is measured from the static row in the loop
+  };
+  const onPointerOut = (e) => { if (!e.relatedTarget) motion.pointerReset(); };
+  const onPointerReset = () => motion.pointerReset();
+  if (canListenPointer) {
+    win.addEventListener("pointermove", onPointerMove, { passive: true });
+    win.addEventListener("pointerleave", onPointerReset);
+    win.addEventListener("blur", onPointerReset);
+    doc.addEventListener("pointerout", onPointerOut);
+  }
 
   function render(s) {
     const v = pillView(s);
@@ -207,8 +178,9 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
     watchLabel.textContent = "Pip · Watch " + (s.watching ? "ON" : "OFF");
     dock.dataset.mascot = v.mascot;
     dock.dataset.mode = s.mode;
-    if (!prevWatching && s.watching) springs.launch();
-    else if (prevWatching && !s.watching) springs.sink();
+    if (!prevWatching && s.watching) motion.launch();
+    else if (prevWatching && !s.watching) motion.sink();
+    motion.invalidate();
     prevWatching = Boolean(s.watching);
 
     pill.hidden = !v.visible;
@@ -282,11 +254,11 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
       unsub(); clearTimeout(hoverTimer);
       if (canListenPointer) {
         win.removeEventListener("pointermove", onPointerMove);
-        win.removeEventListener("pointerleave", resetLook);
-        win.removeEventListener("blur", resetLook);
+        win.removeEventListener("pointerleave", onPointerReset);
+        win.removeEventListener("blur", onPointerReset);
         doc.removeEventListener("pointerout", onPointerOut);
       }
-      if (lookRaf) caf(lookRaf); springs.stop(); if (listenKeys) win.removeEventListener("keydown", onKey, true); watch.remove(); dock.remove(); },
+      motion.stop(); if (listenKeys) win.removeEventListener("keydown", onKey, true); watch.remove(); dock.remove(); },
   };
 }
 
@@ -329,66 +301,190 @@ export function stepSpring(sp, dt) {
 }
 const springSettled = (sp, eps, veps) => Math.abs(sp.x - sp.target) < eps && Math.abs(sp.v) < veps;
 
-/**
- * Salto on Watch OFF -> ON, driven by springs on the outer .pip-mascot (CSS vars --pip-sp-*).
- * launch(): y starts +66 px (below the edge), rotation at -360 deg, both spring toward 0 with an upward
- * impulse; squash & stretch follows vertical velocity. Because the springs settle continuously to
- * exactly the resting pose, handing back to the standard state animation never jumps, and toggling
- * OFF or a new state mid-salto retargets while keeping velocity.
- */
-export function createSaltoSprings(mascot, win) {
-  const canRaf = typeof win.requestAnimationFrame === "function" && mascot.style && typeof mascot.style.setProperty === "function";
-  const reduced = () => Boolean(win.matchMedia && win.matchMedia("(prefers-reduced-motion: reduce)").matches);
-  const y = createSpring(SPRING.bouncy);
-  const rot = createSpring({ duration: 0.62, bounce: 0.12 });
-  let rafId = 0, last = 0, active = false;
 
-  const write = () => {
-    const stretch = Math.max(-0.12, Math.min(0.12, -y.v / 2600)); // rising fast -> taller, falling -> squashed
-    mascot.style.setProperty("--pip-sp-y", y.x.toFixed(2) + "px");
-    mascot.style.setProperty("--pip-sp-rot", rot.x.toFixed(2) + "deg");
-    mascot.style.setProperty("--pip-sp-sx", (1 - stretch * 0.8).toFixed(4));
-    mascot.style.setProperty("--pip-sp-sy", (1 + stretch).toFixed(4));
-    mascot.style.setProperty("--pip-sp-amp", Math.max(0, Math.min(1, 1 - Math.abs(rot.x) / 240)).toFixed(3));
+/* ---------------------------------------------------------------------------------------------
+ * Unified motion loop (WWDC23 10158 springs): ONE requestAnimationFrame loop drives the salto
+ * springs, the procedural state motion (head turns, tilts, bobs, wiggles, ear motion) and the
+ * cursor eye-tracking. Every layer is written once per frame as an inline transform, so nothing
+ * fights a CSS transition or keyframe. State changes only move spring targets/amplitudes, so
+ * switching states or bouncing during the salto blends with continuous position and velocity.
+ * ------------------------------------------------------------------------------------------- */
+export function createMotionEngine({ win, doc, dock, row, mascot, controller }) {
+  const body = mascot.querySelector(".pip-body");
+  const face = mascot.querySelector(".pip-face");
+  const earL = mascot.querySelector(".ear.l");
+  const earR = mascot.querySelector(".ear.r");
+  const eyes = [...mascot.querySelectorAll(".eye")];
+  const canRun = typeof win.requestAnimationFrame === "function" && mascot.style && typeof mascot.style.setProperty === "function" && body && face;
+  const reduced = () => Boolean(win.matchMedia && win.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const now = () => (win.performance && win.performance.now ? win.performance.now() : Date.now());
+
+  // springs
+  const sy = createSpring(SPRING.bouncy);                       // salto vertical
+  const srot = createSpring({ duration: 0.62, bounce: 0.12 });   // salto spin
+  const tilt = createSpring(SPRING.snappy);                      // head tilt (deg)
+  const bob = createSpring(SPRING.smooth);                       // vertical bob (px)
+  const sway = createSpring(SPRING.smooth);                      // horizontal sway (px)
+  const ex = createSpring({ duration: 0.16, bounce: 0 });        // eye tracking x
+  const ey = createSpring({ duration: 0.16, bounce: 0 });        // eye tracking y
+  const amp = {};                                                // per-state blend weights 0..1
+  const ampSpring = (k) => (amp[k] ||= createSpring({ duration: 0.45, bounce: 0 }));
+  const earPerk = createSpring(SPRING.bouncy);
+
+  let rafId = 0, last = 0, t0 = now(), dead = false, saltoActive = false;
+  let ptr = null, ptrAt = -1e9, hover = false;
+  let anchor = null, anchorDirty = true;
+
+  const invalidate = () => { anchorDirty = true; wake(); };
+  /** Resting centre of Pip, measured from the non-moving .pip-row (never from the bouncing mascot). */
+  function anchorCenter() {
+    if (!anchorDirty && anchor) return anchor;
+    if (!row.getBoundingClientRect || !mascot.offsetWidth) return null;
+    const rr = row.getBoundingClientRect();
+    const scale = row.offsetWidth ? rr.width / row.offsetWidth : 1;
+    anchor = {
+      x: rr.left + (mascot.offsetLeft + mascot.offsetWidth / 2) * scale,
+      y: rr.top + (mascot.offsetTop + mascot.offsetHeight / 2) * scale,
+    };
+    anchorDirty = false;
+    return anchor;
+  }
+
+  const visible = () => {
+    const m = dock.dataset.mascot;
+    return Boolean(controller.getState().watching) && m !== "sleeping" && m !== "hidden" || saltoActive || mascot.classList.contains("pip-salto");
   };
-  const clear = () => {
-    active = false;
-    mascot.classList.remove("pip-salto");
-    if (typeof mascot.style.removeProperty === "function") for (const p of ["--pip-sp-y", "--pip-sp-rot", "--pip-sp-sx", "--pip-sp-sy", "--pip-sp-amp"]) mascot.style.removeProperty(p);
-  };
-  const tick = (t) => {
+
+  function frame(t) {
     rafId = 0;
-    const dt = Math.min(0.05, Math.max(0.001, (t - last) / 1000 || 0.016));
+    if (dead) return;
+    const dt = Math.min(0.033, Math.max(0.001, (t - last) / 1000 || 0.016));
     last = t;
-    stepSpring(y, dt); stepSpring(rot, dt);
-    write();
-    if (springSettled(y, 0.15, 2) && springSettled(rot, 0.1, 2)) { clear(); return; }
-    rafId = win.requestAnimationFrame(tick);
-  };
-  const run = () => { if (!rafId) { last = (win.performance && win.performance.now) ? win.performance.now() : Date.now(); rafId = win.requestAnimationFrame(tick); } };
+    const time = (t - t0) / 1000;
+    const state = dock.dataset.mascot || "hidden";
+
+    // --- state blend weights (spring toward 1 for the active state, 0 otherwise) ---
+    const keys = ["idle", "peek", "asking", "working", "done"];
+    let w = {};
+    for (const k of keys) { const sp = ampSpring(k); sp.target = state === k ? 1 : 0; stepSpring(sp, dt); w[k] = Math.max(0, sp.x); }
+
+    // --- procedural state motion (continuous sin), blended by weights ---
+    let tiltT = 0, bobT = 0, swayT = 0, faceT = 0, earLT = 0, earRT = 0;
+    // idle: curious head-turn cycle + glances
+    tiltT += w.idle * (1.6 * Math.sin(time * 0.98) + 0.8 * Math.sin(time * 2.3));
+    faceT += w.idle * 1.4 * Math.sin(time * 0.98);
+    earLT += w.idle * 2.5 * Math.sin(time * 0.98 + 0.6);
+    earRT += w.idle * -2.0 * Math.sin(time * 0.8);
+    // offer: German Shepherd curious head tilt
+    tiltT += w.peek * (-4 + 7 * Math.sin(time * 1.75));
+    bobT += w.peek * -1 + w.peek * -0.6 * Math.sin(time * 3.5);
+    faceT += w.peek * (-1.2 + 2.4 * Math.sin(time * 1.75));
+    earLT += w.peek * (-6 + 4 * Math.sin(time * 3.5));
+    earRT += w.peek * (6 + 4 * Math.sin(time * 3.5 + 0.4));
+    // asking
+    tiltT += w.asking * (4 + 6 * Math.sin(time * 1.96));
+    faceT += w.asking * 1.8 * Math.sin(time * 1.96);
+    earRT += w.asking * (8 + 3 * Math.sin(time * 2.8));
+    // working: focus wiggle + scanning
+    tiltT += w.working * 5 * Math.sin(time * 7.0);
+    bobT += w.working * -1.0 * (0.5 + 0.5 * Math.sin(time * 14));
+    faceT += w.working * 3.0 * Math.sin(time * 3.5);
+    earLT += w.working * 4.5 * Math.sin(time * 7.0 + 1.2);
+    earRT += w.working * 4.5 * Math.sin(time * 7.0 - 1.2);
+    // done: happy wiggle
+    tiltT += w.done * 4 * Math.sin(time * 3.9);
+    bobT += w.done * -1.2 * Math.abs(Math.sin(time * 3.9));
+    earLT += w.done * -7 * Math.sin(time * 3.9);
+    earRT += w.done * 7 * Math.sin(time * 3.9);
+    // hover perk
+    earPerk.target = hover ? 1 : 0; stepSpring(earPerk, dt);
+    earLT += -6 * earPerk.x; earRT += 6 * earPerk.x;
+
+    tilt.target = tiltT; bob.target = bobT; sway.target = swayT;
+    stepSpring(tilt, dt); stepSpring(bob, dt); stepSpring(sway, dt);
+
+    // --- salto springs ---
+    stepSpring(sy, dt); stepSpring(srot, dt);
+    if (saltoActive && springSettled(sy, 0.15, 2) && springSettled(srot, 0.1, 2)) {
+      saltoActive = false;
+      mascot.classList.remove("pip-salto");
+    }
+    // while spinning, damp the body motion so the flip reads cleanly; blends back in as rotation settles
+    const spinDamp = saltoActive ? Math.max(0, Math.min(1, 1 - Math.abs(srot.x) / 200)) : 1;
+
+    // --- eyes: cursor tracking with critically damped smooth springs + gentle idle glance ---
+    let tx = 0, ty = 0;
+    const a = anchorCenter();
+    if (ptr && a && now() - ptrAt < 4000) {
+      const dx = ptr.x - a.x, dy = ptr.y - a.y, dist = Math.hypot(dx, dy);
+      if (dist > 0.5) { const k = Math.min(1, dist / 260); const an = Math.atan2(dy, dx); tx = Math.cos(an) * k; ty = Math.sin(an) * k; }
+    } else {
+      tx = 0.45 * Math.sin(time * 0.7); ty = 0.12 * Math.sin(time * 1.1); // idle glance when the pointer rests
+    }
+    ex.target = tx; ey.target = ty;
+    stepSpring(ex, dt); stepSpring(ey, dt);
+
+    // --- write once per frame ---
+    const stretch = Math.max(-0.12, Math.min(0.12, -sy.v / 2600));
+    mascot.style.transform = "translate3d(0," + sy.x.toFixed(2) + "px,0) rotate(" + srot.x.toFixed(2) + "deg) scale(" + (1 - stretch * 0.8).toFixed(4) + "," + (1 + stretch).toFixed(4) + ")";
+    body.style.transform = "translate3d(" + sway.x.toFixed(2) + "px," + bob.x.toFixed(2) + "px,0) rotate(" + (tilt.x * spinDamp).toFixed(2) + "deg)";
+    const fx = faceT * spinDamp + ex.x * 1.2, fy = ey.x * 0.9;
+    face.style.transform = "translate3d(" + fx.toFixed(2) + "px," + fy.toFixed(2) + "px,0)";
+    for (const e of eyes) e.style.transform = "translate3d(" + (ex.x * 2.6).toFixed(2) + "px," + (ey.x * 1.8).toFixed(2) + "px,0)";
+    const tuck = saltoActive ? (1 - spinDamp) * 22 : 0;
+    if (earL) earL.style.transform = "rotate(" + (earLT * spinDamp - tuck).toFixed(2) + "deg)";
+    if (earR) earR.style.transform = "rotate(" + (earRT * spinDamp + tuck).toFixed(2) + "deg)";
+
+    schedule();
+  }
+  function schedule() {
+    if (dead || rafId || !canRun || reduced()) return;
+    if (doc.hidden) return;
+    if (!visible()) return;
+    rafId = win.requestAnimationFrame(frame);
+  }
+  function wake() { if (!rafId) last = now(); schedule(); }
+
+  const onVis = () => { if (!doc.hidden) { last = now(); wake(); } };
+  if (canRun) {
+    dock.classList.add("pip-live");
+    if (typeof win.addEventListener === "function") {
+      win.addEventListener("resize", invalidate);
+      win.addEventListener("scroll", invalidate, { passive: true });
+    }
+    if (typeof doc.addEventListener === "function") doc.addEventListener("visibilitychange", onVis);
+    mascot.addEventListener("mouseenter", () => { hover = true; wake(); });
+    mascot.addEventListener("mouseleave", () => { hover = false; });
+  }
 
   return {
+    wake,
+    invalidate,
+    pointer(x, y) { ptr = { x, y }; ptrAt = now(); wake(); },
+    pointerReset() { ptr = null; },
     launch() {
-      if (!canRaf || reduced()) return; // reduced motion / no rAF: no flip, standard animation only
-      const rested = !active;
-      active = true;
+      if (!canRun || reduced()) return;
+      const rested = !saltoActive;
+      saltoActive = true;
       mascot.classList.add("pip-salto");
-      if (rested) { y.x = 66; rot.x = -360; }
-      y.target = 0; rot.target = 0;
-      y.v = Math.min(y.v, 0) - 420; // upward impulse (px/s), keeps any existing velocity
-      rot.v = Math.max(rot.v, 0) + 900; // deg/s spin toward 0
-      write();
-      run();
+      if (rested) { sy.x = 66; srot.x = -360; }
+      sy.target = 0; srot.target = 0;
+      sy.v = Math.min(sy.v, 0) - 420;
+      srot.v = Math.max(srot.v, 0) + 900;
+      anchorDirty = true;
+      wake();
     },
-    sink() {
-      if (!active) return;
-      // Watch turned OFF mid-salto: glide back to rest with preserved velocity, visibility fades via CSS.
-      y.target = 0; rot.target = 0;
-      run();
-    },
+    sink() { if (saltoActive) { sy.target = 0; srot.target = 0; } },
+    get running() { return Boolean(rafId); },
     stop() {
+      dead = true;
       if (rafId && typeof win.cancelAnimationFrame === "function") win.cancelAnimationFrame(rafId);
       rafId = 0;
+      if (canRun && typeof win.removeEventListener === "function") {
+        win.removeEventListener("resize", invalidate);
+        win.removeEventListener("scroll", invalidate);
+      }
+      if (canRun && typeof doc.removeEventListener === "function") doc.removeEventListener("visibilitychange", onVis);
     },
   };
 }

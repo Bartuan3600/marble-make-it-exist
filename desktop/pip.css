@@ -173,7 +173,7 @@
 @keyframes pip-peek { from { transform: translateY(34px) scale(.9); } to { transform: none; } }
 @keyframes pip-focus { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
 @keyframes pip-hop { 0%, 100% { transform: translateY(0); } 22% { transform: translateY(-9px); } 40% { transform: translateY(0); } 62% { transform: translateY(-5px); } 80% { transform: translateY(0); } }
-@keyframes pip-blink { 0%, 93%, 100% { transform: scaleY(1); } 96% { transform: scaleY(.1); } }
+@keyframes pip-blink { 0%, 93%, 100% { scale: 1 1; } 96% { scale: 1 .1; } }
 @keyframes pip-scan { 0%, 100% { translate: -1.6px 0; } 50% { translate: 1.6px 0; } }
 @keyframes pip-twitch { 0%, 88%, 100% { rotate: 0deg; } 91% { rotate: -9deg; } 94% { rotate: 3deg; } 97% { rotate: -4deg; } }
 @keyframes pip-perk { 0%, 100% { rotate: 0deg; } 45% { rotate: 0deg; } 52% { rotate: -5deg; } 60% { rotate: 2deg; } }
@@ -235,6 +235,27 @@
 .pip-mascot.pip-salto { opacity: 1 !important; transform: none !important; transition: opacity .18s ease-out; }
 .pip-mascot.pip-salto .ear.l { rotate: calc((1 - var(--pip-sp-amp, 1)) * -22deg); }
 .pip-mascot.pip-salto .ear.r { rotate: calc((1 - var(--pip-sp-amp, 1)) * 22deg); }
+
+/* ---------- Live motion mode ----------
+   When desktop/pip-ui.mjs runs its unified rAF motion loop it marks the dock with .pip-live and writes
+   inline transforms for the mascot, body, face, eyes and ears every frame. All CSS animations and
+   transitions on those moving layers are switched off here so nothing competes with the loop.
+   CSS keeps only micro-details that do not collide: eye blink (scaleY via animation on .eye is kept? no)
+   and the Lupe glass sheen / Brille glint. */
+.pip-dock.pip-live .pip-mascot, .pip-dock.pip-live .pip-body, .pip-dock.pip-live .pip-face,
+.pip-dock.pip-live .pip-ears .ear { animation: none !important; transition: none !important; }
+.pip-dock.pip-live .pip-mascot .eye { transition: none !important; } /* blink stays: it uses the independent scale property */
+.pip-dock.pip-live .pip-mascot { will-change: transform; rotate: none; scale: none; }
+.pip-dock.pip-live .pip-body, .pip-dock.pip-live .pip-face, .pip-dock.pip-live .pip-ears .ear { will-change: transform; }
+.pip-dock.pip-live .pip-face { translate: none; }
+.pip-dock.pip-live .pip-mascot .eye { translate: none; }
+.pip-dock.pip-live .pip-mascot.pip-salto .ear.l, .pip-dock.pip-live .pip-mascot.pip-salto .ear.r { rotate: none; }
+/* visibility (hidden/sleeping/sinking) moves to the independent translate property so the inline transform stays free */
+.pip-dock.pip-live[data-mascot=hidden] .pip-mascot, .pip-dock.pip-live[data-mascot=sleeping] .pip-mascot { transform: none; translate: 0 44px; }
+.pip-dock.pip-live[data-mascot=sinking] .pip-mascot { transform: none; translate: 0 30px; }
+.pip-dock.pip-live .pip-mascot { transition: translate .45s cubic-bezier(.3,.8,.3,1), opacity .3s; }
+.pip-dock.pip-live[data-mascot=sinking] .pip-mascot { transition-duration: 1.6s; }
+.pip-dock.pip-live .pip-mascot.pip-salto { transform: none !important; translate: none !important; }
 
 @media (prefers-reduced-motion: reduce) {
   .pip-dock .pip-body, .pip-dock .pip-body::before { animation: none !important; transition: none !important; }
