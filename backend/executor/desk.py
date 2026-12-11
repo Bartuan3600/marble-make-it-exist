@@ -46,7 +46,7 @@ def shared_sequence(paths, required):
         order, support = counts.most_common(1)[0]
         if (
             support >= 2
-            and support * 2 > counts.total()
+            and support * 2 > sum(counts.values())
             and len(order) == len(required)
             and set(order) == set(required)
         ):
@@ -138,15 +138,38 @@ def read_screen(desktop, ready):
     raise RuntimeError("Could not verify the next control or the exact saved result on screen.")
 
 
-def act_on_screen(desktop, state, control, label, progress, check_active, text=None):
+class ScreenTrace:
+    """Keep control identities and layout only. Always read values and coordinates afresh."""
+
+    def __init__(self, previous, on_change):
+        self.previous = previous
+        self.on_change = on_change
+        self.visited = []
+
+    def matches(self, control, bounds):
+        index = len(self.visited)
+        step = (control, tuple(bounds))
+        self.visited.append(step)
+        if not self.previous:
+            return False
+        if index < len(self.previous) and self.previous[index] == step:
+            return True
+        # Switch at the current step. Never restart or repeat a previous click.
+        self.previous = None
+        self.on_change()
+        return False
+
+
+def act_on_screen(desktop, state, control, label, progress, check_active, text=None, trace=None):
     """Resolve a visible target in a screenshot and check it again immediately before use."""
     check_active()
-    frame = desktop.screenshot()
     bounds = state["controls"][control]
+    matched = trace is not None and trace.matches(control, bounds)
+    frame = None if matched else desktop.screenshot()
     progress(label, frame, bounds)
     left, top, right, bottom = bounds
     x, y = (left + right) // 2, (top + bottom) // 2
-    if desktop.agent:
+    if desktop.agent and not matched:
         x, y = desktop.locate(frame, label)
         if not (left <= x < right and top <= y < bottom):
             raise RuntimeError("The model pointed outside the approved control. Stopped.")
@@ -158,7 +181,7 @@ def act_on_screen(desktop, state, control, label, progress, check_active, text=N
         desktop.click(x, y)
 
 
-def run_desk(desktop, case_id, action, value, queue, progress, check_active):
+def run_desk(desktop, case_id, action, value, queue, progress, check_active, *, trace=None):
     """All writes go through the UI. The probe only reads visible controls and results."""
     desktop.open(desk_html(case_id, value))
     for control, label in actions(case_id, action, queue):
@@ -172,7 +195,7 @@ def run_desk(desktop, case_id, action, value, queue, progress, check_active):
         if control in QUEUES:
             verify_facts(case_id, state)
         text = value if control in ("date", "body") else None
-        act_on_screen(desktop, state, control, label, progress, check_active, text)
+        act_on_screen(desktop, state, control, label, progress, check_active, text, trace)
         if control in ("date", "body"):
             read_screen(desktop, lambda s: s.get("filled"))
 
