@@ -123,6 +123,7 @@ class ExecutorRunner:
                 offer = self.offers.get(active)
                 if (not offer or offer["busy"] or event.get("in_reply_to", active) != active
                         or offer["proposal"]["case_id"] != event["case_id"]
+                        or offer["proposal"].get("action_type") == "none"
                         or offer["proposal"].get("kind") == "repeat_offer"):
                     return stale_notice(event)
                 event = dict(event, in_reply_to=active)
@@ -201,7 +202,7 @@ class ExecutorRunner:
                 return failure("This suggestion has expired or is already running.")
             proposal = offer["proposal"]
             case_id, action = proposal["case_id"], proposal["action_type"]
-            if proposal.get("kind") == "repeat_offer" or proposal.get("repeat_targets"):
+            if (action == "none" or proposal.get("kind") == "repeat_offer" or proposal.get("repeat_targets")):
                 return failure("Review each case separately.", case_id)
             if any(proposal[k] != request.get(k) for k in ("case_id", "action_type", "workflow_id")):
                 return failure("Approval does not match the suggestion.", case_id)

@@ -1184,8 +1184,6 @@ class RecallEngine:
     # --------------------------------------------------------------- repeats
     def _repeat_proposal(self, event: Dict[str, Any], meta: Dict[str, Any], emit: bool = False) -> Optional[Dict[str, Any]]:
         """List checked targets only. Each needs its own fresh notice and approval before execution."""
-        if not self.contract_v2:
-            return None
         session = str(event.get("session_id") or "")
         try:
             entries = self.diary.entries(session)

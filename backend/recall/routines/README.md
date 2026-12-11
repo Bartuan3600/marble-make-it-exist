@@ -164,7 +164,7 @@ the undocumented `open_cases` field. Only undoable actions or drafts requiring c
 The UI shows `kind: repeat_offer` with `action_type: none`. Accept it through the outcome hook.
 For each returned target send a fresh NoticeEvent and get separate approval before execution.
 Never pass the repeat prompt to the executor. Declining suppresses that repeat for the session.
-Turning off contract v2 also disables repeats.
+In legacy mode the optional fields are absent. The prompt still has `action_type: none`.
 
 ### Suggested routines (no pop-up)
 `record_step` keeps StepEvents in the diary (values of password/secret-like fields are dropped).

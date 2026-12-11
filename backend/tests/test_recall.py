@@ -1296,8 +1296,11 @@ class Recall2Tests(unittest.TestCase):
             code, receipt = app.handle("POST", "/api/v1/execute", dict(request, action_type=action))
             self.assertEqual((code, receipt["status"]), (200, "failed"))
 
-    def test_no_repeat_on_legacy_contract(self) -> None:
-        self.assertNotIn("next_proposal", self._two_done(self.engine(contract_v2=False)))
+    def test_legacy_repeat_has_no_executable_action(self) -> None:
+        p = self._two_done(self.engine(contract_v2=False))["next_proposal"]
+        self.assertNotIn("kind", p)
+        self.assertNotIn("repeat_targets", p)
+        self.assertEqual((p["action_type"], p["ghost_fields"]), ("none", []))
 
     def test_repeat_only_for_undoable_or_gated_actions(self) -> None:
         from backend.recall import repeat as repeatlib
