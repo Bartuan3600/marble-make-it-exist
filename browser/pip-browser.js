@@ -177,7 +177,12 @@ export function mountPipBrowser(opts = {}) {
   /** Refresh the open review card from the live field values. */
   const refreshPreview = () => {
     if (s.mode === MODES.OFFER && s.detailsOpen && session) {
-      set({ proposal: display(proposal, session.values(), session.problems()) });
+      const next = display(proposal, session.values(), session.problems());
+      // Issue #97: clicking Run blurs the edited field, and that blur fires `change` between mousedown and
+      // mouseup. The input events already painted this exact preview, so a repaint here would only rebuild
+      // the pill, detach the pressed Run button and lose the first click. Repaint only when something changed.
+      if (JSON.stringify(next) === JSON.stringify(s.proposal)) return;
+      set({ proposal: next });
     }
   };
 
