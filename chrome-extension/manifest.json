@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Pip · Marble Invoice Desk",
+  "description": "Review and save a suggestion in the local Marble practice desk. Watching starts off. No email is sent.",
+  "version": "0.1.0",
+  "permissions": ["activeTab", "scripting"],
+  "action": { "default_title": "Add Pip to this practice tab" },
+  "icons": { "16": "pip16.png", "32": "pip32.png", "48": "pip48.png", "128": "pip128.png" },
+  "background": { "service_worker": "worker.js" }
+}

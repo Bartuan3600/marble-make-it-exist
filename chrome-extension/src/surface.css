@@ -1,0 +1,23 @@
+:host { line-height: 1.4; }
+* { box-sizing: border-box; }
+.pip-watch { font-family: inherit; line-height: 1.5; padding: 6px 11px; }
+.pip-watch:focus-visible { outline: 3px solid #137963; outline-offset: 3px; }
+.pip-pill { min-height: 38px; max-width: calc(100vw - 72px); }
+.pip-mascot { flex-shrink: 0; }
+.pip-dock[data-mode="offer"] .pip-text { cursor: pointer; }
+.pip-card { width: min(285px, calc(100vw - 32px)); max-height: 45vh; overflow-y: auto; overflow-wrap: anywhere; }
+.pip-card .src { color: #a9b5c3; }
+.pip-card .why { line-height: 1.45; }
+.pip-card blockquote { color: #c1ccd9; }
+.pip-card .what { white-space: pre-line; }
+.pip-card .what div + div { color: #a8f2e0; }
+.pip-hint { font-variant-numeric: tabular-nums; }
+.pip-dock[data-mode="off"], .pip-dock[data-mode="watching"] { visibility: hidden; }
+@media (max-width: 580px) {
+  .pip-pill { gap: 5px; flex-wrap: wrap; border-radius: 17px; white-space: normal; }
+  .pip-hint { display: none; }
+  .pip-watch { top: 5px; right: 6px; font-size: 11px; }
+}
+@media (min-width: 1080px) {
+  .pip-card { position: fixed; bottom: 60px; left: calc(100% + 8px); width: min(260px, 23vw); }
+}
