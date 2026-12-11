@@ -1,46 +1,67 @@
-# Browser-Only Notice Detector & Ghost-Text Overlay (`browser/`)
+# Pip on the real Invoice Desk (`browser/`)
 
-Issue #17 · Slice `S4` · owner on the board: `@Bartuan3600` (reassigned from Mert).
+Issues #17 + #26 · owner on the board: `@Bartuan3600`.
 
-Dependency-free ES modules for the Marble Invoice Desk. Contract: `contracts/schemas.json` (`NoticeEvent`, `Proposal.ghost_fields`, `ExecutionRequest`, `ExecutionReceipt`) and `contracts/openapi.yaml` (`POST /api/v1/notice`, `POST /api/v1/execute`).
+One Watch switch, **one** mascot pill, one notice request per eligible read — directly on the Marble Invoice Desk,
+no demo console needed. `mountPipBrowser()` reuses the browser notice detector and ghost session and paints them
+with the desktop mascot UI (`desktop/pip-ui.mjs`, `desktop/pip.css`). Contract: `contracts/schemas.json` + `contracts/openapi.yaml`
+(`/notice`, `/execute`, `/confirm-send`, `/undo`).
+
+## Integration (handoff to #20)
+The launcher only needs one module script. Pass the API location it already knows; Pip keeps it for every endpoint.
+
+```html
+<script type="module">
+  import { mountPipBrowser } from "/browser/pip-browser.js";
+  window.pip = mountPipBrowser({ baseUrl: "http://127.0.0.1:8000", mockMode: true });
+</script>
+```
+
+- **CSS:** nothing to add. `mountPipBrowser` injects the ghost style and a `<link id="pip-desktop-css">` to `desktop/pip.css`
+  (resolved next to the module, so it works from any page path as long as the repo root is served).
+  Pass `cssHref: "/my/pip.css"` to override or `cssHref: false` if the page already links it.
+- **Idempotent:** calling it twice on the same page returns the same instance (still one pill).
+- **Options:** `baseUrl` (default `window.PIP_API_URL` or `http://127.0.0.1:8000`), `mockMode` (default true, or `window.PIP_MOCK_MODE = false`),
+  `timeoutMs` (notice, 2.5 s), `actionTimeoutMs` (execute / confirm-send / undo, 60 s so slow live runs finish), `selectors`, `offerTtlMs`, `cooldownMs`, `watching`.
+- **Left to #20:** launcher injection, the real executor, API and actually saving on the desk. Pip only writes values
+  into the real fields and calls the API.
+
+Working example (local, no keys):
+```bash
+python app/start_local.py   # API :8000 (MOCK_MODE=true) + static :3000
+# open http://127.0.0.1:3000/docs/marble-reference/upstream/app/index.html and run in the console:
+#   import("/browser/pip-browser.js").then(m => window.pip = m.mountPipBrowser({ baseUrl: "http://127.0.0.1:8000" }))
+```
+
+## Flow
+| Step | What happens |
+|---|---|
+| Watch | Starts **OFF** (top-right switch). OFF = no API calls at all. |
+| Notice | "Read latest reply" + >= 600 ms idle, not typing, not waved off, not in cooldown -> exactly one `POST /notice`. Results that arrive after typing, a case switch, Watch OFF or a re-read are dropped. |
+| Offer | Mascot peeks, pill: `Follow up INV-204?  Run · Not now`. Nothing is written into the form yet. |
+| Details (`⌥↑` / hover / mascot) | Card shows What · Why + the real reply quote · Source. Muted ghost values appear in the **real** fields (`#date`, `#body`); edit them inline. |
+| Run (`⌥→`, button, or `Tab`/`Enter` while previewing) | One `POST /execute` with the edited values. Held keys / repeats never approve a second step. |
+| INV-204 | `done` -> `Done · Undo` (only if the receipt has an `undo_token`). Undo restores the pre-run field values. |
+| INV-118 | `awaiting_send_confirmation` -> `Confirm & Send · Keep draft`. `Esc` keeps the draft. Confirmation clicks and shortcuts are ignored for the first 400 ms. A sent message never shows Undo. |
+| Wave off (`Esc`/`⌥←` on the offer) | That invoice stays quiet for the session. `Esc` while previewing only closes the preview. |
+
+**Simulated vs. real:** a proposal from the offline fallback is executed locally (never sent to the API) and every
+simulated outcome (local fallback or backend `mock_mode: true`) carries a visible **Simulated** badge.
+An action that was submitted to the API and then times out / fails is shown as *outcome unknown* — it is never
+replayed locally and never reported as success.
+
+P-104 (mid-run ask) stays on the desktop preview: `/desktop/pill-preview.html`.
 
 ## Files
 | File | Role |
 |---|---|
-| `notice.js` | Pure guard (`shouldSendNotice`), `buildNoticeEvent`, and a clock-injectable `createNoticeDetector` state machine. |
-| `ghost-overlay.js` | `createGhostSession`: muted ghost values written into the **real** fields, inline-edit tracking, accept / dismiss. |
-| `api-client.js` | `createPipClient` for notice + execute with timeout and a labelled offline mock fallback. |
-| `pip-browser.js` | `mountPipBrowser()`: wires DOM events, quiet pill + preview card, keyboard controls. |
-| `testing/` | Fake DOM / clock / mini schema validator used only by the tests. |
-
-## Use (in the desk page)
-```html
-<script type="module">
-  import { mountPipBrowser } from "/browser/pip-browser.js";
-  mountPipBrowser();   // watching starts OFF - toggle "Pip watching" in the small pill (or pass { watching: true })
-</script>
-```
-Options: `baseUrl` (default `http://127.0.0.1:8000`, or `window.PIP_API_URL`), `mockMode` (default `true`, or `window.PIP_MOCK_MODE = false`), `selectors`, `offerTtlMs`, `cooldownMs`.
-
-## Behaviour
-**Notice** fires once per "Read latest reply" click, only if watching is ON, the reply is visible, the user was idle for **>= 600 ms**, was **not typing** (keystroke within the last 1 s), the invoice was **not waved off** this session, is **not in cooldown** (30 s after an offer faded/was withdrawn or was accepted) and no offer is already open. Any activity restarts the idle window; typing cancels it.
-
-**Ask** shows only a quiet pill (`Proposal.pill_text`). Nothing is written into the form until the user opens it.
-
-| State | Keys | Effect |
-|---|---|---|
-| pill shown | `⌥↑` / click | open: muted ghost values appear in the real fields (collapsed `<details>` panels are opened) |
-| pill shown | `Esc` / `⌥←` | **wave-off**: this invoice is never noticed again this session (sent as `waved_off_cases`) |
-| ghost open | `Tab` / `Enter` (`⌘/Ctrl+Enter` in the draft textarea) | **accept**: ghost values (plus inline edits) are committed and sent to `POST /api/v1/execute` as `edited_values` |
-| ghost open | `Esc` | **dismiss**: ghost values removed, pill stays |
-| ghost open | `⌥←` | **wave-off** |
-| pill shown | typing / switching invoice / 15 s ignored | offer withdrawn + cooldown |
-
-Ghost field mapping: `followup-date` -> `#date`, `reminder-draft` -> `#body` (also `[data-pip-field="<field_id>"]` / `#<field_id>`). A field the user already filled is never overwritten; the first inline edit turns a ghost into the user's own value, which overrides the ghost in `edited_values` for that invoice only.
-
-**MOCK_MODE / offline:** if the backend is unreachable, times out or returns an invalid payload, the client uses a deterministic local mock (`source: "mock-fallback"`, receipt marked `[offline mock]`). With `mockMode: false` it degrades to `stay_silent` / a `failed` receipt instead. Pip never sends email: `draft_reminder` receipts surface the backend's Confirm & Send gate text.
+| `notice.js` | Guard + clock-injectable notice detector. |
+| `ghost-overlay.js` | Ghost values in the real fields, inline edits, accept / dismiss. |
+| `api-client.js` | notice / execute / confirm-send / undo, labelled offline fallback, no replay after submit. |
+| `pip-browser.js` | `mountPipBrowser()`: desk controller + desktop mascot UI. |
+| `testing/` | Fake DOM / clock / schema validator (tests only). |
 
 ## Verify
 ```bash
-node --test browser/test_notice.mjs
+node --test browser/test_notice.mjs desktop/test_pill.mjs
 ```

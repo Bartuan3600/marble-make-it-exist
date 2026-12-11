@@ -40,6 +40,7 @@ class FakeClassList {
   add(c) { this.set.add(c); }
   remove(c) { this.set.delete(c); }
   contains(c) { return this.set.has(c); }
+  toggle(c, force) { const on = force === undefined ? !this.set.has(c) : Boolean(force); if (on) this.set.add(c); else this.set.delete(c); return on; }
 }
 
 export class FakeElement {
@@ -58,7 +59,11 @@ export class FakeElement {
     this.open = false;
     this.id = "";
     this.className = "";
+    this.style = {};
+    this.type = "";
+    this.title = "";
   }
+  replaceChildren(...nodes) { for (const c of this.children) c.parent = null; this.children = []; this.append(...nodes); }
   append(...nodes) { for (const n of nodes) { n.parent = this; this.children.push(n); } }
   appendChild(n) { this.append(n); return n; }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); this.parent = null; }
@@ -68,6 +73,7 @@ export class FakeElement {
   removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn); }
   matches(sel) {
     if (sel.startsWith("#")) return this.id === sel.slice(1);
+    if (sel.startsWith(".")) return String(this.className).split(/\s+/).includes(sel.slice(1));
     const m = sel.match(/^\[([\w-]+)="([^"]*)"\]$/);
     if (m) return (this.attrs[m[1]] ?? null) === m[2];
     return this.tagName === sel.toUpperCase();
@@ -85,6 +91,7 @@ export class FakeElement {
   }
   all() { return this.children.flatMap((c) => [c, ...c.all()]); }
   querySelector(sel) { return this.all().find((n) => n.matches(sel)) || null; }
+  querySelectorAll(sel) { return this.all().filter((n) => n.matches(sel)); }
   focus() { this.ownerDocument.activeElement = this; }
   /** Dispatch a bubbling event from this element up through the document. */
   fire(type, init = {}) {
@@ -103,6 +110,7 @@ export function createFakeDocument() {
     addEventListener(type, fn) { (doc.listeners[type] ||= []).push(fn); },
     removeEventListener(type, fn) { doc.listeners[type] = (doc.listeners[type] || []).filter((f) => f !== fn); },
     querySelector: (sel) => doc.body.querySelector(sel),
+    querySelectorAll: (sel) => doc.body.querySelectorAll(sel),
     getElementById: (id) => doc.body.querySelector("#" + id),
   };
   doc.body = new FakeElement("body", doc);

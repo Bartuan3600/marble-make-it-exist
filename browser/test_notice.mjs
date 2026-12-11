@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { buildNoticeEvent, shouldSendNotice, createNoticeDetector, MIN_IDLE_MS } from "./notice.js";
 import { createGhostSession, applyGhostFields, clearGhostFields } from "./ghost-overlay.js";
-import { createPipClient, mockNotice, mockExecute, buildExecutionRequest } from "./api-client.js";
+import { createPipClient, mockNotice, mockExecute, mockConfirmSend, mockUndo, failedReceipt, buildExecutionRequest } from "./api-client.js";
 import { mountPipBrowser, keyAction, isTypingKey } from "./pip-browser.js";
 import { createFakeClock, createDesk, key, flush } from "./testing/fake-dom.mjs";
 import { createValidator } from "./testing/schema-lite.mjs";
@@ -50,18 +50,28 @@ const receiptFor = (req, status = "done") => ({
   steps: [{ index: 1, label: "Set date", status: "done" }], undo_token: "undo-1",
 });
 
-/** Fake fetch that records every call; notice/execute responders can be swapped per test. */
-function makeFetch({ notice = (b) => followupProposal(b.case_id), execute = (b) => receiptFor(b), fail = false } = {}) {
+/** Fake fetch that records every call; responders can be swapped per test (may return promises). */
+function makeFetch({
+  notice = (b) => followupProposal(b.case_id),
+  execute = (b) => receiptFor(b),
+  confirm = (b) => ({ run_id: b.run_id, status: "done", case_id: "INV-118", executor_mode: "mock", mock_mode: false,
+    receipt_text: b.confirmed ? "Reminder sent for INV-118" : "Kept as draft for INV-118 (not sent)", elapsed_ms: 2,
+    steps: [{ index: 1, label: "x", status: "done" }], undo_token: "undo-still-there" }),
+  undo = (b) => ({ run_id: "run-1", status: "undone", case_id: "INV-204", executor_mode: "mock", mock_mode: false,
+    receipt_text: "Reverted INV-204 back to Open", elapsed_ms: 1, steps: [{ index: 1, label: "Restore", status: "done" }], undo_token: null }),
+  fail = false,
+} = {}) {
   const calls = [];
   const impl = async (url, init) => {
     const body = JSON.parse(init.body);
     calls.push({ url, body });
     if (fail) throw new TypeError("fetch failed");
-    const path = new URL(url).pathname;
-    const data = path === "/api/v1/notice" ? notice(body) : path === "/api/v1/execute" ? execute(body) : null;
+    const path = new URL(url).pathname.replace(/^.*(\/api\/v1\/)/, "$1");
+    const fn = { "/api/v1/notice": notice, "/api/v1/execute": execute, "/api/v1/confirm-send": confirm, "/api/v1/undo": undo }[path];
+    const data = fn ? await fn(body) : null;
     return { ok: data !== null, status: data !== null ? 200 : 404, json: async () => data };
   };
-  return { impl, calls, of: (p) => calls.filter((c) => new URL(c.url).pathname === p) };
+  return { impl, calls, of: (p) => calls.filter((c) => new URL(c.url).pathname.endsWith(p)) };
 }
 
 function mount({ desk = createDesk(), fetchApi = makeFetch(), clock = createFakeClock(), watching = true, mockMode, ...rest } = {}) {
@@ -71,15 +81,23 @@ function mount({ desk = createDesk(), fetchApi = makeFetch(), clock = createFake
   });
   return { ctl, desk, fetchApi, clock };
 }
-const pillText = (desk) => desk.doc.getElementById("pip-pill").textContent;
-const pillVisible = (desk) => !desk.doc.getElementById("pip-pill").hidden;
-const cardVisible = (desk) => !desk.doc.getElementById("pip-card").hidden;
+const q = (desk, sel) => desk.doc.querySelector(sel);
+const pillEl = (desk) => q(desk, ".pip-pill");
+const pillText = (desk) => pillEl(desk).children.map((c) => c.textContent).join(" ");
+const pillVisible = (desk) => !pillEl(desk).hidden;
+const pillButtons = (desk) => pillEl(desk).children.filter((c) => c.dataset.action).map((c) => c.dataset.action);
+const pillButton = (desk, id) => pillEl(desk).children.find((c) => c.dataset.action === id);
+const cardEl = (desk) => q(desk, ".pip-card");
+const cardVisible = (desk) => !cardEl(desk).hidden;
+const cardText = (desk) => cardEl(desk).all().map((c) => c.textContent).join(" | ");
+const mode = (env) => env.ctl.getState().mode;
 /** Click "Read latest reply" and let the 600 ms idle window pass. */
 async function readReplyAndWait(env, ms = MIN_IDLE_MS) {
   env.desk.read.fire("click");
   await env.clock.advance(ms);
   await flush();
 }
+const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 
 // ---- 1. original guard behaviour (kept) ------------------------------------------------------
 test("stays silent when watching is OFF or user is typing", () => {
@@ -382,219 +400,337 @@ test("contract: mock notice honours the same suppression rules as the backend", 
   assertValid("Proposal", mockNotice(ev({ userTyping: true })));
 });
 
-// ---- 7. controller end-to-end (fake DOM + fake backend) --------------------------------------
-test("a late offer cannot outlive Watch, a case change or a new reply", async () => {
-  for (const change of ["off", "off-on", "switch-back", "reply-changed", "typing"]) {
-    let resolveNotice;
-    const pending = new Promise((resolve) => { resolveNotice = resolve; });
-    const env = mount({ fetchApi: makeFetch({ notice: () => pending }) });
+// ---- 7. one pill on the real desk (issue #26) -----------------------------------------------
+test("one desk pill: a single Watch switch and a single mascot pill, even if mounted twice; Watch starts OFF", async () => {
+  const env = mount({ watching: false });
+  const again = mountPipBrowser({ doc: env.desk.doc, win: {} });
+  assert.equal(again, env.ctl, "second mount returns the same Pip");
+  assert.equal(env.desk.doc.querySelectorAll(".pip-watch").length, 1);
+  assert.equal(env.desk.doc.querySelectorAll(".pip-pill").length, 1);
+  assert.equal(env.desk.doc.querySelectorAll(".pip-dock").length, 1);
+  assert.equal(env.desk.doc.querySelectorAll("#pip-pill").length, 0, "the old #17 pill is gone");
+  assert.equal(env.ctl.getState().watching, false);
+  assert.match(q(env.desk, ".pip-watch").children[0].textContent, /Watch OFF/);
+  await readReplyAndWait(env);
+  assert.equal(env.fetchApi.calls.length, 0, "Watch OFF never calls the API");
+  q(env.desk, ".pip-watch").fire("click");
+  assert.match(q(env.desk, ".pip-watch").children[0].textContent, /Watch ON/);
+  await readReplyAndWait(env);
+  assert.equal(env.fetchApi.of("/api/v1/notice").length, 1);
+  assert.equal(mode(env), "offer");
+  assert.equal(pillVisible(env.desk), true);
+  env.ctl.destroy();
+  assert.equal(env.desk.doc.querySelectorAll(".pip-pill").length, 0);
+});
+
+test("one notice per eligible read: lingering, re-reading and the open offer never re-request", async () => {
+  const env = mount();
+  await readReplyAndWait(env);
+  await env.clock.advance(5000);
+  assert.equal(env.fetchApi.of("/api/v1/notice").length, 1);
+  env.desk.read.fire("click"); // re-read withdraws the offer -> cooldown for this invoice
+  await env.clock.advance(2000);
+  assert.equal(env.fetchApi.of("/api/v1/notice").length, 1);
+  assert.equal(pillVisible(env.desk), false);
+});
+
+test("quiet: typing, switching cases and waving off stay quiet", async () => {
+  const typing = mount();
+  typing.desk.read.fire("click");
+  await typing.clock.advance(300);
+  key(typing.desk.body, "a");
+  await typing.clock.advance(2000);
+  assert.equal(typing.fetchApi.calls.length, 0, "typing in the idle window -> no request");
+
+  const sw = mount();
+  await readReplyAndWait(sw);
+  assert.equal(mode(sw), "offer");
+  sw.desk.qBtn.fire("click");
+  assert.equal(pillVisible(sw.desk), false);
+  assert.equal(mode(sw), "watching");
+
+  const wave = mount();
+  await readReplyAndWait(wave);
+  key(wave.desk.read, "Escape");
+  assert.equal(mode(wave), "waved_off");
+  assert.deepEqual(wave.ctl.getState().wavedOff, ["INV-204"]);
+  await wave.clock.advance(60000);
+  await readReplyAndWait(wave);
+  assert.equal(wave.fetchApi.of("/api/v1/notice").length, 1, "a waved-off invoice is never asked again");
+  assert.equal(pillVisible(wave.desk), false);
+});
+
+test("late results cannot reopen the pill (typing, case switch, Watch off, re-read)", async () => {
+  for (const interrupt of ["typing", "switch", "watch", "reread"]) {
+    const d = deferred();
+    const env = mount({ fetchApi: makeFetch({ notice: () => d.promise }) });
     await readReplyAndWait(env);
-    assert.equal(env.fetchApi.calls.length, 1);
-    if (change.startsWith("off")) env.ctl.setWatching(false);
-    if (change === "off-on") env.ctl.setWatching(true);
-    if (change === "switch-back") env.desk.qBtn.fire("click");
-    if (change === "reply-changed") env.desk.msg.textContent = VAGUE;
-    if (change === "typing") {
-      env.desk.body.fire("input");
-      await env.clock.advance(1500);
-    }
-    resolveNotice(followupProposal());
+    if (interrupt === "typing") key(env.desk.body, "x");
+    if (interrupt === "switch") env.desk.qBtn.fire("click");
+    if (interrupt === "watch") env.ctl.setWatching(false);
+    if (interrupt === "reread") env.desk.read.fire("click");
+    d.resolve(followupProposal());
     await flush();
-    assert.equal(pillVisible(env.desk), false, change);
-    assert.equal(env.ctl.getState(), "idle", change);
-    assert.equal(env.ctl.open(), false, change);
+    assert.equal(pillVisible(env.desk), false, interrupt);
+    assert.notEqual(mode(env), "offer", interrupt);
+  }
+  const d = deferred();
+  const env = mount({ fetchApi: makeFetch({ execute: () => d.promise }) });
+  await readReplyAndWait(env);
+  const run = env.ctl.accept();
+  assert.equal(mode(env), "running");
+  env.desk.qBtn.fire("click");
+  d.resolve(receiptFor({ case_id: "INV-204", edited_values: { "followup-date": "2026-12-14" } }));
+  const out = await run;
+  assert.equal(out.stale, true);
+  assert.equal(pillVisible(env.desk), false);
+  assert.equal(mode(env), "watching");
+});
+
+test("desk reset or replacement cancels an outstanding confirmation and pending notices", async () => {
+  for (const [id, event] of [["reset", "click"], ["load", "change"]]) {
+    const desk = createDesk({ caseId: "INV-118", name: "Alder Studio", reply: VAGUE });
+    const control = desk.doc.createElement(id === "reset" ? "button" : "input");
+    control.id = id;
+    desk.doc.body.append(control);
+    const env = mount({ desk, fetchApi: makeFetch({
+      notice: (b) => draftProposal(b.case_id),
+      execute: (b) => receiptFor(b, "awaiting_send_confirmation"),
+    }) });
+    desk.read.fire("click");
+    control.fire(event);
+    await env.clock.advance(1000);
+    assert.equal(env.fetchApi.calls.length, 0);
+    await readReplyAndWait(env);
+    await env.ctl.accept();
+    assert.equal(mode(env), "confirm_send");
+    control.fire(event);
+    await env.clock.advance(1000);
+    key(desk.body, "ArrowRight", { altKey: true });
+    await flush();
+    assert.equal(mode(env), "watching");
+    assert.equal(env.fetchApi.of("/api/v1/confirm-send").length, 0);
   }
 });
 
-test("Watch off hides the preview and discards a late execution result", async () => {
-  let resolveExecution;
-  const pending = new Promise((resolve) => { resolveExecution = resolve; });
-  const env = mount({ fetchApi: makeFetch({ execute: () => pending }) });
-  await readReplyAndWait(env);
-  env.ctl.open();
-  const run = env.ctl.accept();
-  env.ctl.setWatching(false);
-  assert.equal(cardVisible(env.desk), false);
-  env.ctl.setWatching(true);
-  resolveExecution(receiptFor(env.fetchApi.calls.at(-1).body));
-  await run;
-  assert.equal(cardVisible(env.desk), false);
-  assert.equal(env.ctl.getState(), "idle");
+test("a receipt for another invoice cannot offer a send or undo", async () => {
+  for (const status of ["done", "awaiting_send_confirmation"]) {
+    const env = mount({ fetchApi: makeFetch({
+      execute: (b) => ({ ...receiptFor(b, status), case_id: "INV-118" }),
+    }) });
+    await readReplyAndWait(env);
+    await env.ctl.accept();
+    assert.equal(mode(env), "error");
+    assert.deepEqual(pillButtons(env.desk), []);
+    assert.equal(env.fetchApi.of("/api/v1/execute").length, 1);
+  }
 });
 
-test("e2e: read reply + 600 ms -> POST /api/v1/notice -> quiet pill; ghost only after open", async () => {
-  const env = mount();
+test("INV-204 joined flow: quote + source, 14 Dec preview in the real date field, edit to 15 Dec, ONE execute, Undo", async () => {
+  const env = mount({ fetchApi: makeFetch({ notice: (b) => ({ ...followupProposal(b.case_id), what: "Schedule follow-up: Mon 14 Dec" }) }) });
   await readReplyAndWait(env);
-  const notices = env.fetchApi.of("/api/v1/notice");
-  assert.equal(notices.length, 1);
-  assert.match(notices[0].url, /\/api\/v1\/notice$/);
-  assertValid("NoticeEvent", notices[0].body);
-  assert.equal(notices[0].body.case_id, "INV-204");
-  assert.equal(notices[0].body.visible_text, FRIDAY);
-  assert.equal(env.ctl.getState(), "offered");
-  assert.equal(pillVisible(env.desk), true);
-  assert.equal(pillText(env.desk), "Follow up INV-204? ⌥↑");
-  assert.equal(env.desk.date.value, "", "no ghost text before the user opens the pill");
-  assert.equal(env.desk.followDetails.open, false);
+  assert.equal(env.fetchApi.of("/api/v1/notice").length, 1);
+  assert.match(pillText(env.desk), /Follow up INV-204\?/);
+  assert.equal(env.desk.date.value, "", "nothing is written before details open");
 
-  key(env.desk.doc.body, "ArrowUp", { altKey: true }); // ⌥↑ opens
-  assert.equal(env.ctl.getState(), "open");
-  assert.equal(env.desk.date.value, "2026-12-14");
-  assert.equal(env.desk.date.classList.contains("pip-ghost-active"), true);
+  key(env.desk.read, "ArrowUp", { altKey: true }); // ⌥↑ details
   assert.equal(cardVisible(env.desk), true);
-});
+  assert.ok(cardText(env.desk).includes(FRIDAY), "real reply quote");
+  assert.match(cardText(env.desk), /From 2 past runs/, "source");
+  assert.equal(env.desk.date.value, "2026-12-14", "14 Dec previewed in the REAL date field");
+  assert.equal(env.desk.date.dataset.pipGhost, "true");
+  assert.equal(env.desk.followDetails.open, true);
 
-test("e2e: Tab accepts -> POST /api/v1/execute carries ghost value; inline edit overrides it", async () => {
-  const env = mount();
-  await readReplyAndWait(env);
-  env.ctl.open();
   env.desk.date.value = "2026-12-15";
   env.desk.date.fire("input");
-  const e = key(env.desk.date, "Tab");
-  assert.equal(e.defaultPrevented, true);
+  assert.match(cardText(env.desk), /2026-12-15/, "card follows the edit");
+  assert.equal(mode(env), "offer", "editing the ghost does not withdraw the offer");
+
+  const tab = key(env.desk.date, "Tab");
+  assert.equal(tab.defaultPrevented, true);
+  assert.equal(mode(env), "running");
+  key(env.desk.date, "Tab", { repeat: true }); // held key
+  key(env.desk.date, "ArrowRight", { altKey: true }); // second approval while the run is in flight
   await flush();
   const execs = env.fetchApi.of("/api/v1/execute");
-  assert.equal(execs.length, 1);
+  assert.equal(execs.length, 1, "exactly one execute request");
+  assert.equal(execs[0].body.edited_values["followup-date"], "2026-12-15");
   assertValid("ExecutionRequest", execs[0].body);
-  assert.deepEqual(execs[0].body, {
-    proposal_id: "prop-1", workflow_id: "invoice-follow-up", case_id: "INV-204", action_type: "schedule_followup",
-    executor_mode: "browser", edited_values: { "followup-date": "2026-12-15" }, operator_answer: null,
-  });
-  assert.equal(env.ctl.getState(), "done");
-  assert.equal(env.desk.date.classList.contains("pip-ghost-active"), false);
   assert.equal(env.desk.date.value, "2026-12-15");
-  assert.deepEqual(env.ctl.log.find((x) => x.kind === "accepted").edited_fields, ["followup-date"]);
-  assert.match(env.desk.doc.getElementById("pip-card").children.at(3).textContent, /Follow-up on 2026-12-15/);
+  assert.equal(env.desk.date.dataset.pipGhost, undefined, "committed value is no longer muted");
+
+  assert.equal(mode(env), "done");
+  assert.deepEqual(pillButtons(env.desk), ["undo"], "Undo shown because the receipt has an undo_token");
+  pillButton(env.desk, "undo").fire("click");
+  await flush();
+  assert.equal(env.fetchApi.of("/api/v1/undo").length, 1);
+  assert.equal(env.fetchApi.of("/api/v1/undo")[0].body.undo_token, "undo-1");
+  assertValid("UndoRequest", env.fetchApi.of("/api/v1/undo")[0].body);
+  assert.equal(env.desk.date.value, "", "Undo restores the pre-run value");
+  assert.equal(mode(env), "undone");
+  assert.deepEqual(
+    [env.fetchApi.of("/api/v1/notice").length, env.fetchApi.of("/api/v1/execute").length, env.fetchApi.of("/api/v1/undo").length, env.fetchApi.of("/api/v1/confirm-send").length],
+    [1, 1, 1, 0], "request counts for the whole joined flow",
+  );
 });
 
-test("e2e: accepting an unedited ghost sends the ghost value; reminder drafts surface the send gate", async () => {
-  const env = mount({
-    desk: createDesk({ caseId: "INV-118", name: "Alder Studio", reply: VAGUE }),
-    fetchApi: makeFetch({
-      notice: () => draftProposal(),
-      execute: (b) => ({ ...receiptFor(b, "awaiting_send_confirmation"), receipt_text: "Reminder drafted", confirm_send_prompt: "Confirm & Send?" }),
-    }),
-  });
+test("INV-204: no Undo button when the receipt has no undo_token", async () => {
+  const env = mount({ fetchApi: makeFetch({ execute: (b) => ({ ...receiptFor(b), undo_token: null }) }) });
   await readReplyAndWait(env);
-  env.ctl.open();
-  assert.match(env.desk.body.value, /^Hi Alder Studio/);
   await env.ctl.accept();
-  const [ex] = env.fetchApi.of("/api/v1/execute");
-  assert.equal(ex.body.action_type, "draft_reminder");
-  assert.match(ex.body.edited_values["reminder-draft"], /^Hi Alder Studio/);
-  assert.match(env.desk.doc.getElementById("pip-card").children.at(3).textContent, /Confirm & Send\?/);
+  assert.equal(mode(env), "done");
+  assert.deepEqual(pillButtons(env.desk), []);
 });
 
-test("e2e: Esc dismisses the ghost (pill stays), second Esc waves off; wave-off silences that invoice", async () => {
-  const env = mount();
+test("INV-118 joined flow: editable draft in the real textarea, Keep draft / Confirm & Send, Esc keeps the draft", async () => {
+  const desk = createDesk({ caseId: "INV-118", name: "Alder Studio", reply: VAGUE });
+  const env = mount({ desk, fetchApi: makeFetch({ notice: (b) => draftProposal(b.case_id), execute: (b) => ({ ...receiptFor(b, "awaiting_send_confirmation"), receipt_text: "Reminder drafted", confirm_send_prompt: "Reminder email for INV-118 is ready. Confirm & Send?" }) }) });
   await readReplyAndWait(env);
-  env.ctl.open();
-  key(env.desk.doc.body, "Escape");
-  assert.equal(env.ctl.getState(), "offered", "dismiss returns to the quiet pill");
-  assert.equal(env.desk.date.value, "", "ghost removed");
-  assert.equal(env.desk.followDetails.open, false);
-  assert.equal(pillVisible(env.desk), true);
-  assert.equal(env.fetchApi.of("/api/v1/execute").length, 0, "dismiss never executes");
+  env.ctl.openDetails();
+  assert.match(desk.body.value, /Could you share the payment date/, "draft previewed in the REAL textarea");
+  assert.equal(desk.draftDetails.open, true);
+  desk.body.value = desk.body.value.replace("Best regards,", "Thanks, Sparsh");
+  desk.body.fire("input");
+  key(desk.body, "Enter");
+  assert.equal(env.fetchApi.of("/api/v1/execute").length, 0, "plain Enter in the draft is a newline, not approval");
+  key(desk.body, "ArrowRight", { altKey: true });
+  await flush();
+  assert.equal(env.fetchApi.of("/api/v1/execute").length, 1);
+  assert.match(env.fetchApi.of("/api/v1/execute")[0].body.edited_values["reminder-draft"], /Thanks, Sparsh/);
+  assert.equal(mode(env), "confirm_send");
+  assert.deepEqual(pillButtons(env.desk), ["confirm_send", "keep_draft"]);
 
-  key(env.desk.doc.body, "Escape");
-  assert.equal(env.ctl.getState(), "idle");
-  assert.equal(pillVisible(env.desk), false);
-  assert.deepEqual(env.ctl.detector.wavedOffCases(), ["INV-204"]);
+  key(desk.body, "ArrowRight", { altKey: true, repeat: true });
+  key(desk.body, "ArrowRight", { altKey: true });
+  await flush();
+  assert.equal(env.fetchApi.of("/api/v1/confirm-send").length, 0, "a held / double key cannot approve the send");
 
-  // re-reading the same invoice stays silent: no new notice request
-  await env.clock.advance(2000);
-  await readReplyAndWait(env, 2000);
-  assert.equal(env.fetchApi.of("/api/v1/notice").length, 1);
-  assert.equal(env.ctl.log.at(-1).reason, "case_waved_off");
+  desk.body.value += "\nUpdated after saving.";
+  desk.body.fire("input");
+  key(desk.body, "Escape");
+  await flush();
+  const cs = env.fetchApi.of("/api/v1/confirm-send");
+  assert.equal(cs.length, 1);
+  assert.equal(cs[0].body.confirmed, false);
+  assert.equal(cs[0].body.edited_body, desk.body.value);
+  assertValid("ConfirmSendRequest", cs[0].body);
+  assert.equal(mode(env), "done");
+  assert.match(pillText(env.desk), /Kept as draft/);
+  assert.match(desk.body.value, /Thanks, Sparsh/, "draft stays in the textarea");
 });
 
-test("e2e: wave-off via ⌥← while the ghost is open also removes the ghost and suppresses", async () => {
-  const env = mount();
+test("INV-118: Confirm & Send click sends once and never offers Undo for a sent message", async () => {
+  const desk = createDesk({ caseId: "INV-118", name: "Alder Studio", reply: VAGUE });
+  const env = mount({ desk, fetchApi: makeFetch({ notice: (b) => draftProposal(b.case_id), execute: (b) => receiptFor(b, "awaiting_send_confirmation") }) });
   await readReplyAndWait(env);
-  env.ctl.open();
-  key(env.desk.doc.body, "ArrowLeft", { altKey: true });
-  assert.equal(env.ctl.getState(), "idle");
-  assert.equal(env.desk.date.value, "");
-  assert.deepEqual(env.ctl.detector.wavedOffCases(), ["INV-204"]);
-  assert.equal(env.fetchApi.of("/api/v1/execute").length, 0);
+  await env.ctl.accept();
+  assert.equal(mode(env), "confirm_send");
+  pillButton(env.desk, "confirm_send").fire("click");
+  await flush();
+  assert.equal(env.fetchApi.of("/api/v1/confirm-send").length, 0, "a rapid second click on Run cannot send");
+  await env.clock.advance(400);
+  pillButton(env.desk, "confirm_send").fire("click");
+  await flush();
+  const cs = env.fetchApi.of("/api/v1/confirm-send");
+  assert.equal(cs.length, 1);
+  assert.equal(cs[0].body.confirmed, true);
+  assert.equal(env.ctl.getState().sent, true);
+  assert.deepEqual(pillButtons(env.desk), [], "backend still returns an undo_token, but a sent email has no Undo");
+  assert.equal(env.ctl.canUndo(), false);
 });
 
-test("e2e: typing after the offer appeared withdraws it and starts a cooldown (no re-offer)", async () => {
-  const env = mount();
+test("launcher API location is preserved for every endpoint", async () => {
+  const fetchApi = makeFetch();
+  const env = mount({ fetchApi, baseUrl: "http://10.1.2.3:9123/pip/" });
   await readReplyAndWait(env);
-  assert.equal(env.ctl.getState(), "offered");
-  env.desk.body.focus();
-  key(env.desk.body, "h");
-  assert.equal(env.ctl.getState(), "idle");
-  assert.equal(pillVisible(env.desk), false);
-  assert.ok(env.ctl.log.some((x) => x.kind === "offer_cancelled" && x.reason === "user_typing"));
-  await env.clock.advance(1500);
-  await readReplyAndWait(env, 1000);
-  assert.equal(env.fetchApi.of("/api/v1/notice").length, 1, "cooldown keeps Pip quiet");
+  await env.ctl.accept();
+  await env.ctl.undo();
+  assert.equal(fetchApi.calls.length, 3);
+  for (const c of fetchApi.calls) assert.ok(c.url.startsWith("http://10.1.2.3:9123/pip/api/v1/"), c.url);
+  const w = createDesk();
+  const viaWindow = mountPipBrowser({ doc: w.doc, win: { PIP_API_URL: "http://127.0.0.1:8123" }, fetchImpl: fetchApi.impl });
+  assert.equal(viaWindow.client.baseUrl, "http://127.0.0.1:8123");
+  viaWindow.destroy();
 });
 
-test("e2e: typing during the idle window means no request is made at all", async () => {
-  const env = mount();
-  env.desk.read.fire("click");
-  await env.clock.advance(300);
-  key(env.desk.body, "x");
-  await env.clock.advance(3000);
-  assert.equal(env.fetchApi.calls.length, 0);
-  assert.equal(env.ctl.getState(), "idle");
-});
-
-test("e2e: watching OFF (default) never calls the backend; toggling ON enables it", async () => {
-  const env = mount({ watching: false });
-  assert.equal(env.ctl.detector.isWatching(), false);
-  await readReplyAndWait(env, 2000);
-  assert.equal(env.fetchApi.calls.length, 0);
-  env.desk.doc.getElementById("pip-watch").fire("click");
-  assert.equal(env.ctl.detector.isWatching(), true);
-  assert.match(env.desk.doc.getElementById("pip-watch").textContent, /ON/);
+test("slow live run finishes (actions are not cut off by the short notice timeout)", async () => {
+  const slow = (b) => new Promise((r) => setTimeout(() => r(receiptFor(b)), 60));
+  const env = mount({ fetchApi: makeFetch({ execute: slow }), timeoutMs: 10 });
   await readReplyAndWait(env);
-  assert.equal(env.fetchApi.of("/api/v1/notice").length, 1);
+  const out = await env.ctl.accept();
+  assert.equal(out.source, "backend");
+  assert.equal(mode(env), "done");
 });
 
-test("e2e: switching invoice withdraws the offer; ignored pill fades with a cooldown", async () => {
-  const env = mount();
+test("timeout after submitting an action: no local replay, no made-up success (even in MOCK_MODE)", async () => {
+  const abort = () => { const e = new Error("This operation was aborted"); e.name = "AbortError"; throw e; };
+  const env = mount({ fetchApi: makeFetch({ execute: abort }), mockMode: true });
   await readReplyAndWait(env);
-  env.desk.qBtn.fire("click");
-  assert.equal(env.ctl.getState(), "idle");
-  assert.equal(pillVisible(env.desk), false);
+  const out = await env.ctl.accept();
+  assert.equal(env.fetchApi.of("/api/v1/execute").length, 1, "submitted once, never retried");
+  assert.equal(out.source, "error");
+  assert.equal(out.receipt.status, "failed");
+  assert.equal(out.receipt.mock_mode, false);
+  assert.match(out.receipt.receipt_text, /outcome unknown/);
+  assertValid("ExecutionReceipt", out.receipt);
+  assert.equal(mode(env), "error");
+  assert.match(pillText(env.desk), /outcome unknown/);
+  assert.doesNotMatch(pillText(env.desk), /Simulated|Done/);
 
-  const env2 = mount({ offerTtlMs: 5000 });
-  await readReplyAndWait(env2);
-  assert.equal(env2.ctl.getState(), "offered");
-  await env2.clock.advance(5000);
-  assert.equal(env2.ctl.getState(), "idle");
-  assert.ok(env2.ctl.log.some((x) => x.reason === "offer_faded"));
-  assert.ok(env2.ctl.detector.cooldownUntil()["INV-204"] > env2.clock.now());
+  const realTimeout = createPipClient({ fetchImpl: (u, init) => new Promise((_, rej) => init.signal.addEventListener("abort", () => { const e = new Error("aborted"); e.name = "AbortError"; rej(e); })), actionTimeoutMs: 20 });
+  const r = await realTimeout.postExecute(buildExecutionRequest(followupProposal(), {}));
+  assert.equal(r.receipt.status, "failed");
+  assert.match(r.receipt.receipt_text, /outcome unknown/);
 });
 
-test("e2e: backend stay_silent proposals show nothing", async () => {
-  const env = mount({ fetchApi: makeFetch({ notice: (b) => ({ decision: "stay_silent", reason_silent: "unknown_workflow", workflow_id: "unknown", case_id: b.case_id, pill_text: "", ghost_fields: [] }) }) });
-  await readReplyAndWait(env);
-  assert.equal(env.ctl.getState(), "idle");
-  assert.equal(pillVisible(env.desk), false);
-  assert.ok(env.ctl.log.some((x) => x.kind === "stay_silent" && x.reason === "unknown_workflow"));
-});
-
-// ---- 8. MOCK_MODE / offline fallback ------------------------------------------------------------
-test("offline: unreachable backend falls back to a labelled mock proposal and mock receipt (MOCK_MODE default)", async () => {
+test("simulated outcomes are labelled in the visible pill; offline runs never touch the network", async () => {
   const env = mount({ fetchApi: makeFetch({ fail: true }) });
   await readReplyAndWait(env);
-  assert.equal(env.ctl.getState(), "offered");
+  assert.equal(mode(env), "offer");
   assert.equal(env.ctl.log.find((x) => x.kind === "proposal").source, "mock-fallback");
-  assertValid("Proposal", env.ctl.getProposal());
-  env.ctl.open();
+  assert.match(pillText(env.desk), /Simulated/);
+  env.ctl.openDetails();
   assert.equal(env.desk.date.value, "2026-12-14");
   const out = await env.ctl.accept();
   assert.equal(out.source, "mock-fallback");
-  assert.equal(out.receipt.mock_mode, true);
-  assertValid("ExecutionReceipt", out.receipt);
-  assert.match(env.desk.doc.getElementById("pip-card").children.at(3).textContent, /offline mock/);
+  assert.equal(env.fetchApi.of("/api/v1/execute").length, 0, "a simulated proposal is executed locally");
+  assert.equal(mode(env), "done");
+  assert.match(pillText(env.desk), /Simulated/);
+
+  const be = mount();
+  await readReplyAndWait(be);
+  assert.doesNotMatch(pillText(be.desk), /Simulated/, "a real backend proposal is not labelled");
+  await be.ctl.accept();
+  assert.match(pillText(be.desk), /Simulated/, "backend MOCK_MODE receipt (mock_mode: true) is labelled");
 });
 
+test("offer fades when ignored (cooldown) and backend stay_silent shows nothing", async () => {
+  const env = mount();
+  await readReplyAndWait(env);
+  await env.clock.advance(15000);
+  assert.equal(pillVisible(env.desk), false);
+  await readReplyAndWait(env);
+  assert.equal(env.fetchApi.of("/api/v1/notice").length, 1, "cooldown after fade");
+
+  const silent = mount({ fetchApi: makeFetch({ notice: (b) => ({ ...followupProposal(b.case_id), decision: "stay_silent", reason_silent: "low_confidence", ghost_fields: [] }) }) });
+  await readReplyAndWait(silent);
+  assert.equal(pillVisible(silent.desk), false);
+});
+
+test("Esc in the preview closes it and restores the field; Esc on the pill waves off", async () => {
+  const env = mount();
+  await readReplyAndWait(env);
+  env.ctl.openDetails();
+  assert.equal(env.desk.date.value, "2026-12-14");
+  key(env.desk.date, "Escape");
+  assert.equal(env.desk.date.value, "");
+  assert.equal(cardVisible(env.desk), false);
+  assert.equal(mode(env), "offer");
+  key(env.desk.read, "Escape");
+  assert.equal(mode(env), "waved_off");
+});
+
+// ---- 8. MOCK_MODE / offline client -----------------------------------------------------------
 test("offline: invalid backend JSON is treated like an outage; mockMode:false degrades to silence", async () => {
   const bad = makeFetch({ notice: () => ({ nonsense: true }) });
   const client = createPipClient({ baseUrl: "http://127.0.0.1:8000", fetchImpl: bad.impl });
@@ -612,29 +748,39 @@ test("offline: invalid backend JSON is treated like an outage; mockMode:false de
   assertValid("ExecutionReceipt", x.receipt);
 });
 
-test("offline: no fetch available at all still works in mock mode", async () => {
-  const client = createPipClient({ fetchImpl: undefined });
+test("offline: no fetch available at all still works in mock mode; simulated receipts are contract-valid", async () => {
+  // undefined selects globalThis.fetch and can reach a live local server.
+  const client = createPipClient({ fetchImpl: null });
   const r = await client.postNotice(buildNoticeEvent({ sessionId: "s", caseId: "INV-118", visibleText: VAGUE, replyVisible: true, idleMs: 700, userTyping: false }));
   assert.equal(r.source, "mock-fallback");
   assert.equal(r.proposal.action_type, "draft_reminder");
+  for (const rec of [mockConfirmSend({ run_id: "m", confirmed: true }, { caseId: "INV-118" }), mockConfirmSend({ run_id: "m", confirmed: false }, { caseId: "INV-118" }), mockUndo({ undo_token: "u" }, { caseId: "INV-204" }), failedReceipt("INV-204", new Error("x"), 1000)]) {
+    assertValid("ExecutionReceipt", rec);
+  }
+  assert.match(mockConfirmSend({ run_id: "m", confirmed: true }, { caseId: "INV-118" }).receipt_text, /Simulated send/);
 });
 
-// ---- 9. keyboard map ----------------------------------------------------------------------------
-test("keyboard: accept / dismiss / wave-off mapping per state", () => {
+// ---- 9. keyboard map / view ---------------------------------------------------------------------
+test("keyboard: preview keys, desktop ⌥ keys, and nothing while Pip is hidden", () => {
   const k = (key, extra = {}, tag = "DIV") => ({ key, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, target: { tagName: tag }, ...extra });
-  assert.equal(keyAction("offered", k("ArrowUp", { altKey: true })), "open");
-  assert.equal(keyAction("offered", k("Escape")), "waveoff");
-  assert.equal(keyAction("offered", k("Tab")), null, "Tab does nothing until the pill is open");
-  assert.equal(keyAction("open", k("Tab")), "accept");
-  assert.equal(keyAction("open", k("Tab", { shiftKey: true })), null);
-  assert.equal(keyAction("open", k("Enter")), "accept");
-  assert.equal(keyAction("open", k("Enter", {}, "TEXTAREA")), null, "Enter in the draft stays a newline");
-  assert.equal(keyAction("open", k("Enter", { metaKey: true }, "TEXTAREA")), "accept");
-  assert.equal(keyAction("open", k("Enter", {}, "BUTTON")), null, "Enter on a button is the button's own job");
-  assert.equal(keyAction("open", k("Escape")), "dismiss");
-  assert.equal(keyAction("open", k("ArrowLeft", { altKey: true })), "waveoff");
-  assert.equal(keyAction("idle", k("Escape")), null);
-  assert.equal(keyAction("done", k("Tab")), null);
+  const offer = { mode: "offer", detailsOpen: false };
+  const preview = { mode: "offer", detailsOpen: true };
+  assert.equal(keyAction(offer, k("ArrowUp", { altKey: true })), "details");
+  assert.equal(keyAction(offer, k("ArrowRight", { altKey: true })), "accept");
+  assert.equal(keyAction(offer, k("Escape")), "wave_off");
+  assert.equal(keyAction(offer, k("Tab")), null, "Tab does nothing until the preview is open");
+  assert.equal(keyAction(preview, k("Tab")), "accept");
+  assert.equal(keyAction(preview, k("Tab", { shiftKey: true })), null);
+  assert.equal(keyAction(preview, k("Enter")), "accept");
+  assert.equal(keyAction(preview, k("Enter", {}, "TEXTAREA")), null, "Enter in the draft stays a newline");
+  assert.equal(keyAction(preview, k("Enter", { metaKey: true }, "TEXTAREA")), "accept");
+  assert.equal(keyAction(preview, k("Enter", {}, "BUTTON")), null, "Enter on a button is the button's own job");
+  assert.equal(keyAction(preview, k("Escape")), "dismiss");
+  assert.equal(keyAction(preview, k("ArrowLeft", { altKey: true })), "wave_off");
+  assert.equal(keyAction({ mode: "confirm_send" }, k("Escape")), "wave_off", "Esc = keep draft in Confirm & Send");
+  assert.equal(keyAction({ mode: "confirm_send" }, k("Enter")), null);
+  assert.equal(keyAction({ mode: "watching" }, k("Escape")), null);
+  assert.equal(keyAction({ mode: "off" }, k("ArrowRight", { altKey: true })), null);
 });
 
 test("keyboard: only text entry in editable targets counts as typing", () => {
@@ -651,8 +797,14 @@ test("view: text from the page is rendered as text only (no markup injection)", 
   const evil = "<img src=x onerror=alert(1)>";
   const env = mount({ fetchApi: makeFetch({ notice: (b) => ({ ...followupProposal(b.case_id), evidence_quote: evil, what: evil }) }) });
   await readReplyAndWait(env);
-  env.ctl.open();
-  const card = env.desk.doc.getElementById("pip-card");
-  assert.equal(card.children[0].textContent, evil);
-  assert.equal(card.children[2].textContent, "“" + evil + "”");
+  env.ctl.openDetails();
+  assert.ok(cardEl(env.desk).all().some((n) => n.textContent === evil));
+  assert.ok(cardEl(env.desk).all().some((n) => n.textContent === "“" + evil + "”"));
+  assert.ok(cardEl(env.desk).all().every((n) => n.innerHTML === undefined));
+});
+
+test("desktop preview stays usable for P-104 (separate page, same mascot UI)", () => {
+  const html = readFileSync(fileURLToPath(new URL("../desktop/pill-preview.html", import.meta.url)), "utf8");
+  assert.match(html, /data-case="P-104"/);
+  assert.match(html, /mountPip\(pip\)/);
 });

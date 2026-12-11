@@ -36,6 +36,7 @@
 .pip-text { font-weight: 600; }
 .pip-sub { color: var(--pip-muted); max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
 .pip-hint { color: var(--pip-muted); font-size: 12px; }
+.pip-badge { padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; background: var(--pip-warn); color: var(--pip-ink); }
 .pip-progress { width: 80px; height: 3px; border-radius: 3px; background: #2a2e35; overflow: hidden; }
 .pip-progress i { display: block; height: 100%; background: var(--pip-teal); transition: width .3s; }
 .pip-progress.indeterminate i { width: 35%; animation: pip-indet 1.1s ease-in-out infinite; }

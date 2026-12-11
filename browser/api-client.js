@@ -3,10 +3,16 @@
  *   POST /api/v1/notice  -> Proposal
  *   POST /api/v1/execute -> ExecutionReceipt
  *
- * MOCK_MODE (default true): if the backend is unreachable, times out or returns something that
- * is not a valid Proposal / Receipt, we fall back to a deterministic, clearly labelled local mock
+ * MOCK_MODE (default true): if notice fails, times out or returns an invalid Proposal,
+ * we fall back to a deterministic, clearly labelled local mock
  * (source: "mock-fallback") so the demo and the tests always work offline.
  * With mockMode:false a failure degrades to stay_silent / a "failed" receipt instead.
+ *
+ * Actions (execute / confirm-send / undo) follow the source of the proposal they act on:
+ *   - proposal came from the local mock  -> the action is simulated locally (labelled, never hits the network)
+ *   - proposal came from the backend     -> the action is POSTed with a long timeout (slow live runs may
+ *     finish). Any failure after submitting it (timeout, HTTP error, bad JSON) is reported as "failed" with
+ *     an "outcome unknown" text. It is NEVER replayed locally and never reported as a made-up success.
  */
 import { MIN_IDLE_MS } from "./notice.js";
 
@@ -137,18 +143,83 @@ export function buildExecutionRequest(proposal, editedValues = {}) {
   };
 }
 
+/** Local stand-in for POST /api/v1/confirm-send on a simulated run. Never sends anything. */
+export function mockConfirmSend(req, { caseId = "" } = {}) {
+  const sent = req.confirmed === true;
+  return {
+    run_id: String(req.run_id || "mock-run"),
+    status: "done",
+    case_id: caseId,
+    executor_mode: "mock",
+    mock_mode: true,
+    receipt_text: sent
+      ? "Simulated send for " + caseId + " - no email left this tab"
+      : "Kept as draft for " + caseId + " (not sent)",
+    elapsed_ms: 1,
+    steps: [{ index: 1, label: sent ? "Confirmed by user (simulated send)" : "Send cancelled -> draft only", status: "done" }],
+    mid_run_question: null,
+    confirm_send_prompt: null,
+    undo_token: null,
+    trace_id: null,
+  };
+}
+
+/** Local stand-in for POST /api/v1/undo on a simulated run. */
+export function mockUndo(req, { caseId = "" } = {}) {
+  return {
+    run_id: "mock-undo",
+    status: "undone",
+    case_id: caseId,
+    executor_mode: "mock",
+    mock_mode: true,
+    receipt_text: "Reverted " + caseId,
+    elapsed_ms: 1,
+    steps: [{ index: 1, label: "Restore pre-run values", status: "done" }],
+    mid_run_question: null,
+    confirm_send_prompt: null,
+    undo_token: null,
+    trace_id: null,
+  };
+}
+
+export const DEFAULT_ACTION_TIMEOUT_MS = 60000;
+
+/** A receipt for an action whose outcome we do not know. Never claims success, never replays. */
+export function failedReceipt(caseId, err, timeoutMs) {
+  const timedOut = Boolean(err && (err.name === "AbortError" || /abort/i.test(String(err.message || err))));
+  return {
+    run_id: "failed",
+    status: "failed",
+    case_id: String(caseId || ""),
+    executor_mode: "browser",
+    mock_mode: false,
+    receipt_text: timedOut
+      ? "No answer from Pip API within " + Math.round(timeoutMs / 1000) + " s - outcome unknown, nothing was replayed. Check the desk before retrying."
+      : "Pip API request failed - outcome unknown, nothing was replayed. Check the desk before retrying.",
+    elapsed_ms: 0,
+    steps: [],
+    mid_run_question: null,
+    confirm_send_prompt: null,
+    undo_token: null,
+    trace_id: null,
+  };
+}
+
 export function createPipClient({
   baseUrl = DEFAULT_BASE_URL,
   fetchImpl = globalThis.fetch,
   mockMode = true,
   timeoutMs = 2500,
+  actionTimeoutMs = DEFAULT_ACTION_TIMEOUT_MS,
 } = {}) {
-  async function post(path, body) {
+  // Keep the launcher-supplied API location exactly (only a trailing slash is dropped).
+  const base = String(baseUrl == null ? DEFAULT_BASE_URL : baseUrl).replace(/\/+$/, "");
+  async function post(path, body, ms) {
     if (typeof fetchImpl !== "function") throw new Error("fetch unavailable");
     const ctl = typeof AbortController === "function" ? new AbortController() : null;
-    const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), ms) : null;
     try {
-      const res = await fetchImpl(baseUrl.replace(/\/$/, "") + path, {
+      const res = await fetchImpl(base + path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -161,11 +232,25 @@ export function createPipClient({
     }
   }
 
+  async function action(path, body, caseId, simulated, mock) {
+    if (simulated) return { receipt: mock(), source: "mock-fallback" };
+    try {
+      const receipt = await post(path, body, actionTimeoutMs);
+      if (!isValidReceipt(receipt)) throw new Error("invalid ExecutionReceipt");
+      if (receipt.status !== "failed" && ((caseId && receipt.case_id !== caseId) ||
+          (body.run_id && receipt.run_id !== body.run_id))) throw new Error("receipt does not match the action");
+      return { receipt, source: "backend" };
+    } catch (err) {
+      return { receipt: failedReceipt(caseId, err, actionTimeoutMs), source: "error", error: String((err && err.message) || err) };
+    }
+  }
+
   return {
     mockMode,
+    baseUrl: base,
     async postNotice(event) {
       try {
-        const proposal = await post("/api/v1/notice", event);
+        const proposal = await post("/api/v1/notice", event, timeoutMs);
         if (!isValidProposal(proposal)) throw new Error("invalid Proposal");
         return { proposal, source: "backend" };
       } catch (err) {
@@ -173,22 +258,15 @@ export function createPipClient({
         return { proposal: silentProposal(event, "backend_unreachable"), source: "error", error: String(err.message || err) };
       }
     },
-    async postExecute(request) {
-      try {
-        const receipt = await post("/api/v1/execute", request);
-        if (!isValidReceipt(receipt)) throw new Error("invalid ExecutionReceipt");
-        return { receipt, source: "backend" };
-      } catch (err) {
-        if (mockMode) return { receipt: mockExecute(request), source: "mock-fallback", error: String(err.message || err) };
-        return {
-          receipt: {
-            run_id: "failed", status: "failed", case_id: request.case_id, executor_mode: "browser",
-            mock_mode: false, receipt_text: "Backend unreachable - nothing was executed", steps: [],
-          },
-          source: "error",
-          error: String(err.message || err),
-        };
-      }
+    /** opts.simulated: the proposal came from the local mock, so the run is simulated locally. */
+    postExecute(request, { simulated = false } = {}) {
+      return action("/api/v1/execute", request, request.case_id, simulated, () => mockExecute(request));
+    },
+    postConfirmSend(request, { simulated = false, caseId = "" } = {}) {
+      return action("/api/v1/confirm-send", request, caseId, simulated, () => mockConfirmSend(request, { caseId }));
+    },
+    postUndo(request, { simulated = false, caseId = "" } = {}) {
+      return action("/api/v1/undo", request, caseId, simulated, () => mockUndo(request, { caseId }));
     },
   };
 }

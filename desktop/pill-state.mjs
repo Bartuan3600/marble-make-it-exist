@@ -356,7 +356,7 @@ export function createPipController(opts = {}) {
 /** Pure view model of the bottom pill (what the DOM renders). */
 export function pillView(s) {
   const mascot = MASCOT_BY_MODE[s.mode] || "hidden";
-  const v = { visible: !HIDDEN_MODES.includes(s.mode), mascot, text: "", sub: "", hint: "", progress: null, buttons: [], fading: false };
+  const v = { visible: !HIDDEN_MODES.includes(s.mode), mascot, text: "", sub: "", hint: "", badge: "", progress: null, buttons: [], fading: false };
   const p = s.proposal;
   const r = s.receipt;
   switch (s.mode) {
@@ -398,6 +398,8 @@ export function pillView(s) {
     default:
       break;
   }
+  // Simulated outcomes are always labelled in the visible pill (mock replay / offline fallback).
+  if (v.visible && (s.simulated || s.apiSource === "mock" || (r && r.mock_mode === true))) v.badge = "Simulated";
   return v;
 }
 
