@@ -1,5 +1,6 @@
 import { createGhostSession } from "../../browser/ghost-overlay.js";
 import { FIXTURES, supported } from "./config.js";
+import { mountReplyEditor } from "./reply.js";
 
 // Everything that knows about the host app lives here. The surface never scans page text,
 // takes screenshots, reads a case pack, or picks a workflow from the wording of a reply.
@@ -14,13 +15,22 @@ export function invoiceDesk(doc) {
       !ui.case.contains(ui.read) || !ui.case.contains(ui.msg) ||
       !ui.draft.contains(ui.body) || !ui.follow.contains(ui.date)) return null;
 
-  function snapshot() {
-    if (!supported(doc.URL) || doc.hidden || ui.case.hidden || ui.msg.hidden ||
+  let editor;
+  function selected() {
+    if (!supported(doc.URL) || doc.hidden || ui.case.hidden ||
         ui.status.textContent !== "Status: Open") return null;
     const row = FIXTURES.find(f => ui.heading.textContent === f.name + " / " + f.id);
     if (!row || ui.msg.textContent !== row.reply ||
         ui.queue.querySelector('[aria-pressed="true"]')?.textContent !== row.id + " · " + row.name) return null;
-    return { caseId: row.id, caseTitle: row.name, visibleText: row.reply, replyVisible: true };
+    return row;
+  }
+
+  function snapshot() {
+    const row = selected();
+    if (!row) return null;
+    const submitted = editor?.submitted;
+    if (editor?.editing ? submitted?.caseId !== row.id : ui.msg.hidden) return null;
+    return { caseId: row.id, caseTitle: row.name, visibleText: submitted?.text ?? row.reply, replyVisible: true };
   }
 
   function field(proposal) {
@@ -40,8 +50,9 @@ export function invoiceDesk(doc) {
     // Restrict even the shared selector resolver to this exact control.
     const ghost = createGhostSession({ querySelector: sel => input.matches(sel) ? input : null }, proposal);
     ghost.open();
+    const valid = () => Boolean(input.value.trim() && input.validity.valid && !ghost.problems().length);
     return {
-      input, button,
+      input, button, valid,
       release: () => ghost.accept(),
       value: () => ghost.values()[id] || "",
       discard() {
@@ -52,7 +63,7 @@ export function invoiceDesk(doc) {
       },
       commit() {
         if (snapshot()?.caseId !== proposal.case_id || !button.isConnected || !input.isConnected ||
-            button.disabled || !input.value.trim() || !input.validity.valid) return null;
+            button.disabled || !valid()) return null;
         const value = ghost.accept()[id];
         const expected = input === ui.date ? "Follow-up on " + value : "Reminder drafted";
         button.click();
@@ -66,14 +77,22 @@ export function invoiceDesk(doc) {
 
   function listen(signal, actions) {
     const capture = { signal, capture: true };
+    editor = mountReplyEditor(ui.read, selected, actions, signal);
+    signal.addEventListener("abort", () => { editor = null; }, { once: true });
     ui.queue.addEventListener("click", actions.reset, capture);
+    ui.queue.addEventListener("click", editor.refresh, { signal });
     ui.reset.addEventListener("click", actions.reset, capture);
+    ui.reset.addEventListener("click", editor.refresh, { signal });
     ui.load.addEventListener("change", actions.reset, capture);
+    ui.load.addEventListener("change", editor.refresh, { signal });
     for (const button of [ui.saveDate, ui.saveDraft]) {
       button.addEventListener("click", () => actions.manualSave(button), capture);
+      button.addEventListener("click", () => {
+        if (!selected()) editor.refresh();
+      }, { signal });
     }
     ui.read.addEventListener("click", e => {
-      if (e.isTrusted && snapshot()) actions.read();
+      if (e.isTrusted && !editor.editing && snapshot()) actions.read();
     }, { signal });
     doc.addEventListener("visibilitychange", () => { if (doc.hidden) actions.reset(); }, { signal });
     for (const type of ["pointerdown", "pointermove", "wheel"]) {
@@ -82,7 +101,14 @@ export function invoiceDesk(doc) {
     for (const type of ["beforeinput", "input", "compositionstart"]) {
       doc.addEventListener(type, e => actions.typing(e.target), capture);
     }
-    doc.addEventListener("keydown", actions.key, capture);
+    doc.addEventListener("keydown", e => {
+      if (e.target !== editor.host || e.key === "Escape") actions.key(e);
+    }, capture);
   }
-  return { snapshot, preview, listen, supports: p => Boolean(field(p)) };
+  return {
+    snapshot, preview, listen, supports: p => Boolean(field(p)),
+    hasInput: p => Boolean(field(p)?.input.value.trim()),
+    get submission() { return editor?.submitted ?? null; },
+    feedback: (text, retry) => editor?.feedback(text, retry)
+  };
 }

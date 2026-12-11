@@ -11,6 +11,7 @@ from zipfile import ZipFile
 
 from playwright.sync_api import sync_playwright, expect
 from toolbar import invoke, pin
+from replies import exercise_replies
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
@@ -40,12 +41,13 @@ def notices():
 
 
 @contextmanager
-def browser():
+def browser(extension=EXT, archive_name="pip.zip"):
     assert sys.platform == "win32", "Toolbar automation requires a Windows test host"
-    with ZipFile(HERE / "dist/pip.zip") as archive:
-        assert set(archive.namelist()) == {p.name for p in EXT.iterdir()}
-        for name in archive.namelist():
-            assert archive.read(name) == (EXT / name).read_bytes()
+    if archive_name:
+        with ZipFile(HERE / "dist" / archive_name) as archive:
+            assert set(archive.namelist()) == {p.name for p in extension.iterdir()}
+            for name in archive.namelist():
+                assert archive.read(name) == (extension / name).read_bytes()
     with tempfile.TemporaryDirectory(dir=OUT) as profile, sync_playwright() as pw:
         exe = Path(os.environ.get("PIP_CHROMIUM", pw.chromium.executable_path))
         if not exe.is_file():
@@ -55,7 +57,7 @@ def browser():
             viewport={"width": 1360, "height": 900}, timeout=45000,
             args=["--headless=new", "--force-renderer-accessibility", "--disable-background-networking",
                   "--disable-sync", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-                  f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"])
+                  f"--disable-extensions-except={extension}", f"--load-extension={extension}"])
         try:
             context.set_default_timeout(20000)
             yield context
@@ -77,7 +79,8 @@ def run():
 
         def fresh(activate=True):
             response = page.goto(URL)
-            assert response.body() == (ROOT / DESK_PATH[1:]).read_bytes()
+            body = response.body()
+            assert body == (ROOT / DESK_PATH[1:]).read_bytes(), (response.status, len(body))
             expect(page.locator("#pip-extension-root")).to_have_count(0)
             page.evaluate("""() => {
                 window.saves = []
@@ -88,6 +91,7 @@ def run():
             if activate:
                 toolbar()
                 expect(watch).to_have_attribute("aria-checked", "false")
+                expect(page.locator("#pip-extension-root .pip-tools, #pip-extension-root .pip-panel")).to_have_count(0)
 
         def saves():
             return page.evaluate("window.saves")
@@ -117,6 +121,47 @@ def run():
         body = page.locator("#body")
 
         with serve(create_server(HOST, API_PORT)):
+            fresh()
+            expect(page.locator("#pip-try-reply")).to_have_count(0)
+            watch.click()
+
+            def inspect_offer(field, value, quote):
+                expect(review).to_be_visible()
+                review.click()
+                expect(approve).to_be_visible()
+                expect(page.locator(".pip-card blockquote")).to_contain_text(quote)
+                return approve.element_handle()
+
+            def cancelled(stale):
+                expect(pill).to_be_hidden()
+                assert not stale.evaluate("el => el.isConnected")
+                assert not saves()
+
+            exercise_replies(page, notices=notices, waiting=waiting, resume=resume,
+                             inspect_offer=inspect_offer, cancelled=cancelled, saves=saves)
+            expect(page.locator(".pip-mascot .pip-ears")).to_have_count(1)
+            expect(page.locator(".pip-card .what .lbl")).to_have_text("WHAT")
+            date.fill("")
+            expect(approve).to_be_disabled()
+            expect(page.locator(".pip-card .what")).not_to_contain_text("2026-12-21")
+            assert not saves()
+            date.fill("2026-12-22")
+            expect(page.locator(".pip-card")).to_contain_text("2026-12-22")
+            expect(pill).to_contain_text("2026-12-22")
+            # Test the shared narrow layout with the extension's own shadow styles applied.
+            original_size = page.viewport_size
+            for width in (320, 580, 760, 1080, original_size["width"]):
+                page.set_viewport_size({**original_size, "width": width})
+                for control in (pill, approve, page.locator('[data-action="wave_off"]'),
+                                page.locator(".pip-badge"), page.locator(".pip-card")):
+                    expect(control).to_be_in_viewport(ratio=1)
+            print("PASS review controls, trust card and Simulated badge fit 320–1360px", flush=True)
+            shot("custom-reply")
+            approve.dblclick()
+            expect(page.locator("#status")).to_have_text("Status: Follow-up on 2026-12-22")
+            assert saves() == ["saveDate"]
+            print("PASS custom reply · edited 22 Dec, exactly one verified Save", flush=True)
+            events.clear()
             fresh(False)
             shot("01-original")
             toolbar()
@@ -268,6 +313,15 @@ def run():
         before = len(events)
         fresh()
         watch.click()
+        page.locator("#queue button", has_text="INV-204").click()
+        page.locator("#pip-try-reply").click()
+        page.locator("#pip-practice-reply").fill("We'll pay on 16 December.")
+        page.locator("#pip-check-reply").click()
+        expect(page.locator("#pip-reply-status")).to_contain_text("Local check unavailable")
+        expect(pill).to_be_hidden()
+        assert not saves()
+        page.locator("#pip-original-reply").click()
+        page.wait_for_timeout(1100)
         preview()
         expect(watch).to_contain_text("Offline mock")
         date.fill("2026-12-18")
