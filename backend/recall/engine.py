@@ -1,153 +1,117 @@
 """Pip's judgment core: NoticeEvent -> Proposal (contracts/schemas.json).
 
-Order of work: silence gate -> workflow rule learned from past runs -> proposal
-with verbatim evidence. Code owns the gate, dates, routing and safety flags; an
-optional LLM (never in MOCK_MODE) may only classify invoice replies and word
-`why` / the reminder draft, and its output is validated before use.
+Generic over routine cards (backend/recall/routines/*.json); there is no
+routine-specific code here. Order of work:
+
+  gate (typing, idle, wave-off) -> which card fits -> is the screen readable ->
+  read facts -> check every option (code check + cue rule) -> optional model
+  pick -> tier (sure: offer / unsure: offer the safe option phrased as a
+  question / otherwise: stay_silent with a reason) -> proposal.
+
+Code owns: the gate, dates (dates.py), verbatim quotes, send confirmation,
+pill length and key hints, ghost field ids, schema validity. The model only
+names an option id; a clear deterministic contradiction always beats it.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
+import string
 import time
 import uuid
-from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from backend.recall.dates import find_payment_date, next_workday, sentence_around, short_label
-from backend.recall.llm import ReplyClassifier, default_classifier
+from backend.recall import cards as cardlib
+from backend.recall.cards import OptionCheck
+from backend.recall.dates import next_workday, short_label
+from backend.recall.diary import OUTCOME_KINDS, SessionDiary, shared_diary, short
+from backend.recall.learning import LearningOverlay, normalise, shared_overlay
+from backend.recall.llm import OptionClassifier, default_classifier
 
-MIN_IDLE_MS = 600
+MIN_IDLE_MS = 600  # hard floor; the trace pause (~2.6 s) is reported in metadata only
 PILL_MAX = 48
-PILL_KEY = " ⌥→"  # purchase: accept and run
-PILL_KEY_OPEN = " ⌥↑"  # invoice: open pill, ghost fields appear, Tab/Enter accepts
-INVOICE = "invoice-follow-up"
-PURCHASE = "purchase-routing"
-QUEUE_PURCHASING = "Purchasing"
-QUEUE_VENDOR = "Vendor review"
-QUEUE_BUDGET = "Budget review"
-DEFAULT_QUEUES = (QUEUE_PURCHASING, QUEUE_VENDOR, QUEUE_BUDGET)
-OUTCOME_FOLLOWUP = "Schedule follow-up"
-OUTCOME_REMINDER = "Prepare reminder draft"
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-CASE_RECORDS = REPO_ROOT / "docs" / "marble-reference" / "upstream" / "app" / "purchase" / "cases.json"
-
-VAGUE_RE = re.compile(
-    r"\b(soon|shortly|asap|as soon as|next week|next month|in a few days|looking into|"
-    r"working on it|end of (?:the )?month|in due course)\b",
-    re.I,
-)
+PILL_KEY = " ⌥→"  # route: accept and run
+PILL_KEY_OPEN = " ⌥↑"  # follow-up / draft: open pill, ghost fields appear, Tab/Enter accepts
+# Coarse agreement levels, not probabilities.
+CONFIDENCE = {
+    "model_and_rules": 0.9,
+    "rules_screen": 0.8,
+    "rules_screen+case_record": 0.7,
+    "rules_case_record": 0.6,
+    "unsure": 0.5,
+}
+# Short human phrases for `why` on held-back proposals (the UI may show them).
+REASON_TEXT = {
+    "user_typing": "you are typing",
+    "idle_below_threshold": "waiting for a pause",
+    "case_waved_off": "you waved this case off",
+    "no_readable_text": "cannot read this screen",
+    "unknown_workflow": "no routine for this screen",
+    "reply_not_visible": "reply not open yet",
+    "facts_not_visible": "facts not on screen",
+    "missing_facts": "facts not on screen",
+    "no_option_fits": "no routine option fits",
+    "conflict": "two options fit, so not sure",
+    "unsure": "not sure enough",
+    "low_confidence": "not sure enough",
+    "already_done": "already done for this case",
+    "declined_before": "you said no twice",
+    "date_in_past": "that date has passed",
+    "learned_stop": "you asked me to stop for these",
+    "internal_error": "something went wrong, staying quiet",
+}
+DEFAULT_DRAFT = ("Hi {case_title},\n\nThanks for your reply about {case_id}. Could you let us know the exact date "
+                 "the payment will be made, so we can note it on our side?\n\nBest regards")
 
 
 def is_mock_mode() -> bool:
     return os.environ.get("MOCK_MODE", "true").lower() not in ("0", "false", "no")
 
 
+def default_today() -> date:
+    """PIP_TODAY (ISO, e.g. the Marble desk's 2026-12-07) for scripted demos, else the real date."""
+    raw = os.environ.get("PIP_TODAY", "").strip()
+    if raw:
+        try:
+            return date.fromisoformat(raw)
+        except ValueError:
+            pass
+    return date.today()
+
+
 def _now_ms() -> float:
     return time.perf_counter() * 1000.0
 
 
-def _one_line(text: Any) -> str:
-    return re.sub(r"\s+", " ", str(text or "")).strip()
+def _one_line(text: Any, limit: int = 200) -> str:
+    t = re.sub(r"\s+", " ", str(text or "")).strip()
+    return t if len(t) <= limit else t[: limit - 1].rstrip() + "…"
 
 
-def make_pill(prefix: str, case_id: str, key: str = PILL_KEY, suffix: str = "?") -> str:
-    """'<prefix> <case_id>?' + key hint, clipped so it never exceeds PILL_MAX chars."""
+def make_pill(core: str, key: str = PILL_KEY, suffix: str = "?") -> str:
+    """'<core>?' + key hint, clipped so it never exceeds PILL_MAX chars."""
+    core = _one_line(core).rstrip("?").strip()
     room = PILL_MAX - len(key) - len(suffix)
-    core = f"{prefix} {case_id}".strip()
     if len(core) > room:
         core = core[: max(0, room - 1)].rstrip() + "…"
     return f"{core}{suffix}{key}"
 
 
-def _confidence(support: int, evidence_bonus: float) -> float:
-    """Honest, simple: more supporting past runs and on-screen facts -> higher."""
-    value = 0.45 + 0.15 * min(max(support, 0), 2) + evidence_bonus
-    return round(min(0.97, max(0.05, value)), 2)
+class _Strict(dict):
+    def __missing__(self, key: str) -> str:
+        raise KeyError(key)
 
 
-@dataclass
-class PurchaseFacts:
-    amount: Optional[float] = None
-    budget: Optional[float] = None
-    preferred: Optional[str] = None
-    vendors: list = field(default_factory=list)  # [(name, "active"|"inactive")]
-    source: str = "none"  # screen | screen+case_record | case_record | none
-    spans: dict = field(default_factory=dict)  # fact -> (start, end) in visible_text
-
-    def complete(self) -> bool:
-        return (
-            self.amount is not None
-            and self.budget is not None
-            and bool(self.preferred)
-            and any(n.lower() == self.preferred.lower() for n, _ in self.vendors)
-        )
-
-
-_NUM = r"(\d[\d,.]*)"
-AMOUNT_RES = [
-    re.compile(r"€\s*" + _NUM + r"\s*(?:is\s+)?(?:requested|total|request)", re.I),
-    re.compile(r"(?:total|amount|requested|requests?)\s*(?:of|:|is)?\s*€\s*" + _NUM, re.I),
-    re.compile(_NUM + r"\s*(?:€|eur)\s*(?:requested|total)", re.I),
-]
-BUDGET_RE = re.compile(r"budget[^\d€\n]{0,25}€?\s*" + _NUM, re.I)
-_NAME = r"([A-Z][A-Za-z]+(?:\s[A-Z][A-Za-z]+)*)"
-VENDOR_STATUS_RE = re.compile(_NAME + r"\s*(?::|is|-|–|—|\()\s*((?i:inactive|active))\b")
-PREFERRED_RES = [
-    re.compile(r"requested from\s+" + _NAME),
-    re.compile(r"(?i:preferred)(?:\s+(?i:vendor|supplier))?\s*(?::|is)?\s*" + _NAME),
-]
-_NAME_PREFIX = re.compile(r"^(?:Preferred|Vendor|Supplier|Alternate|Alternative)\s+")
-
-
-def _to_number(raw: str) -> Optional[float]:
-    raw = raw.rstrip(".,")
-    if re.fullmatch(r"\d{1,3}(?:\.\d{3})+", raw):  # 1.000 (European thousands)
-        raw = raw.replace(".", "")
-    raw = raw.replace(",", "")
-    try:
-        return float(raw)
-    except ValueError:
+def render(template: Optional[str], values: Dict[str, Any]) -> Optional[str]:
+    """Fill {placeholders}; None when one has no value (caller falls back)."""
+    if not template:
         return None
-
-
-def parse_purchase_facts(text: str) -> PurchaseFacts:
-    """Read amount, budget, preferred vendor and vendor statuses from on-screen text."""
-    facts = PurchaseFacts()
-    if not text:
-        return facts
-    for rx in AMOUNT_RES:
-        m = rx.search(text)
-        if m:
-            facts.amount = _to_number(m.group(1))
-            facts.spans["amount"] = m.span()
-            break
-    m = BUDGET_RE.search(text)
-    if m:
-        facts.budget = _to_number(m.group(1))
-        facts.spans["budget"] = m.span()
-    seen = set()
-    for m in VENDOR_STATUS_RE.finditer(text):
-        name = _NAME_PREFIX.sub("", m.group(1)).strip()
-        if name.lower() in seen:
-            continue
-        seen.add(name.lower())
-        facts.vendors.append((name, m.group(2).lower()))
-        facts.spans["vendor:" + name.lower()] = m.span()
-    for rx in PREFERRED_RES:
-        m = rx.search(text)
-        if m:
-            facts.preferred = _NAME_PREFIX.sub("", m.group(1)).strip()
-            break
-    if not facts.preferred and facts.vendors:
-        facts.preferred = facts.vendors[0][0]  # desks list the preferred vendor first
-    if facts.amount is not None or facts.budget is not None or facts.vendors:
-        facts.source = "screen"
-    return facts
+    try:
+        return string.Formatter().vformat(template, (), _Strict(values))
+    except (KeyError, IndexError, ValueError):
+        return None
 
 
 class RecallEngine:
@@ -158,39 +122,54 @@ class RecallEngine:
         store: Any,
         telemetry: Any,
         *,
-        llm: Optional[ReplyClassifier] = None,
+        llm: Optional[OptionClassifier] = None,
         today: Optional[Callable[[], date]] = None,
+        routines_dir: Optional[Path] = None,
+        diary: Optional[SessionDiary] = None,
+        learning: Optional[LearningOverlay] = None,
     ) -> None:
         self.store = store
         self.telemetry = telemetry
         self._llm_override = llm
-        self._today = today or date.today
+        self._today = today or default_today
         self.last_trace_id: Optional[str] = None
-        self._case_records: Optional[dict] = None
+        self.last_meta: Dict[str, Any] = {}
+        self.cards, self.card_errors = cardlib.load_cards(routines_dir)
+        self._pause_cache: Dict[str, Optional[int]] = {}
+        # Process-wide by default: backend/api/server.py builds a new engine for every /notice.
+        self.diary = diary if diary is not None else shared_diary()
+        self.learning = learning if learning is not None else shared_overlay()
 
     # ------------------------------------------------------------------ entry
-    def evaluate_notice(self, event: dict[str, Any], today: Optional[date] = None) -> dict[str, Any]:
+    def evaluate_notice(self, event: Dict[str, Any], today: Optional[date] = None) -> Dict[str, Any]:
         start = _now_ms()
         start_wall = int(time.time() * 1000)
         event = dict(event or {})
-        meta: dict[str, Any] = {"llm_used": False, "llm_fallback": False}
+        meta: Dict[str, Any] = {"llm_used": False, "llm_fallback": False, "decided_by": "rules"}
+        if self.card_errors:
+            meta["card_errors"] = len(self.card_errors)
         try:
+            self._note_wave_offs(event)
             proposal = self._decide(event, today or self._today(), meta)
         except Exception as exc:  # the demo must not die: unexpected errors -> silence
             meta["error"] = type(exc).__name__
             proposal = self._silent(event, "internal_error")
         latency_ms = round(_now_ms() - start, 2)
+        meta["latency_ms"] = latency_ms
+        self.last_meta = meta
+        self._write_diary(event, proposal, meta)
         self._emit(event, proposal, meta, start_wall, latency_ms)
         return proposal
 
-    # ------------------------------------------------------------------- gate
-    def _decide(self, event: dict[str, Any], today: date, meta: dict[str, Any]) -> dict[str, Any]:
+    # ------------------------------------------------------------------- flow
+    def _decide(self, event: Dict[str, Any], today: date, meta: Dict[str, Any]) -> Dict[str, Any]:
         case_id = str(event.get("case_id") or "").strip()
         waved_off = {str(c).strip() for c in (event.get("waved_off_cases") or [])}
         try:
             idle_ms = int(event.get("idle_ms") or 0)
         except (TypeError, ValueError):
             idle_ms = 0
+        meta["idle_floor_ms"] = MIN_IDLE_MS
 
         if event.get("user_typing"):
             return self._silent(event, "user_typing")
@@ -199,39 +178,225 @@ class RecallEngine:
         if case_id and case_id in waved_off:
             return self._silent(event, "case_waved_off")
 
-        workflow_id = str(event.get("workflow_hint") or "unknown")
-        playbook = self.store.get_playbook(workflow_id) if workflow_id != "unknown" else None
-        if not playbook:
+        surface = str(event.get("surface") or "browser")
+        text = str(event.get("visible_text") or "")
+        if surface == "desktop" and not text.strip() and event.get("screenshot_b64"):
+            text = self._read_screen(event) or ""
+            if not text.strip():
+                return self._silent(event, "no_readable_text")
+            event["visible_text"] = text
+
+        card = self._match_card(event, meta)
+        if card is None:
             return self._silent(event, "unknown_workflow")
+        meta.update(routine_id=card["id"], routine_version=self._effective_version(card))
+        pause = self._read_pause_ms(card)
+        if pause is not None:
+            meta["trace_read_pause_ms"] = pause
 
-        if workflow_id == INVOICE:
-            reply = str(event.get("visible_text") or "")
-            # Never quote a reply we cannot see.
-            if not event.get("reply_visible") or not reply.strip():
-                return self._silent(event, "reply_not_visible")
-            return self._propose_invoice(event, playbook, reply, today, meta)
+        limits = card.get("limits") or {}
+        hidden = limits.get("hidden_reason") or "not_visible"
+        flag = limits.get("screen_flag")
+        if flag:
+            seen = event.get(flag)
+            # Desktop watchers send no flag: the text they read is what is visible.
+            if seen is False or (seen is None and surface != "desktop"):
+                return self._silent(event, hidden, card)
+        if limits.get("text_required") and not text.strip():
+            return self._silent(event, hidden, card)  # never quote a reply we cannot see
 
-        if workflow_id == PURCHASE:
-            if not event.get("facts_visible"):
-                return self._silent(event, "facts_not_visible")
-            return self._propose_purchase(event, playbook, meta)
+        record = cardlib.load_case_record(card, case_id) if card.get("case_records") else None
+        facts = cardlib.read_facts(card, text, today, record)
+        meta["facts_source"] = facts.source
+        missing = [n for n in limits.get("required_facts") or [] if facts.values.get(n) is None]
+        if missing:
+            meta["missing_facts"] = missing
+            return self._silent(event, limits.get("missing_facts_reason") or "missing_facts", card)
 
-        return self._silent(event, "unknown_workflow")
+        checks = [cardlib.check_option(o, text, facts) for o in card["options"]]
+        self._apply_learned(card, checks, text, meta)
+        rule, conflict = self._rule_choice(checks)
+        meta["rule_matches"] = [c.option["id"] for c in checks if c.rule_ok]
+        model = self._ask_model(card, event, text, facts, meta)
+        kind, chk, reason, decided_by, others = self._choose(card, checks, rule, conflict, model, meta)
+        meta["decided_by"] = decided_by
+        meta["tier"] = kind
+        meta["option_id"] = chk.option["id"] if chk else cardlib.catch_all(card)["id"]
+        if chk is not None:
+            meta["similar_key"], meta["similar_display"] = self._similar(chk, text)
+        if kind == "silent":
+            return self._silent(event, reason, card, chk, text, facts)
+        held = self._diary_gate(event, chk) or self._learned_stop(card, chk, text, meta)
+        if held:
+            meta["tier"] = "silent"
+            return self._silent(event, held, card, chk, text, facts)
+        return self._build(event, card, chk, facts, text, today, kind, decided_by, others, meta)
+
+    def _read_screen(self, event: Dict[str, Any]) -> Optional[str]:
+        """Seam for reading text from a desktop screenshot. Not built yet: always None."""
+        return None
+
+    # -------------------------------------------------------------- matching
+    def _match_card(self, event: Dict[str, Any], meta: Dict[str, Any]) -> Optional[dict]:
+        hint = str(event.get("workflow_hint") or "unknown")
+        surface = str(event.get("surface") or "browser")
+        active = [c for c in self.cards if c["status"] == "active" and surface in c["where"]["surfaces"]]
+        if hint != "unknown":
+            meta["matched_by"] = "workflow_hint"
+            return next((c for c in active if c["where"]["workflow_hint"] == hint), None)
+        if surface != "desktop":
+            return None  # the browser always knows its desk
+        haystack = " ".join(str(event.get(k) or "") for k in ("case_title", "visible_text"))
+        scored = []
+        for c in active:
+            w = c["where"]
+            score = 0
+            pat = w.get("case_id_pattern")
+            if pat and (re.search(pat, str(event.get("case_id") or "")) or re.search(pat, haystack)):
+                score += 2
+            sig = w.get("signals") or {}
+            phrases = [p for k in ("apps", "windows", "urls", "text") for p in sig.get(k) or []]
+            score += sum(1 for p in dict.fromkeys(phrases) if cardlib.find_phrase([p], haystack))
+            scored.append((score, c))
+        if not scored:
+            return None
+        scored.sort(key=lambda s: -s[0])
+        best, card = scored[0]
+        runner_up = scored[1][0] if len(scored) > 1 else -1
+        meta["where_scores"] = {c["id"]: s for s, c in scored}
+        if best < card["where"].get("min_score", 2) or best == runner_up:
+            return None
+        meta["matched_by"] = "where_signals"
+        return card
+
+    def _read_pause_ms(self, card: dict) -> Optional[int]:
+        """Mean pause after the card's 'read' node in the stored rollouts (Marble traces)."""
+        cid = card["id"]
+        if cid in self._pause_cache:
+            return self._pause_cache[cid]
+        node = card["workflow"].get("read_pause_after_node")
+        gaps = []
+        try:
+            pb = self.store.get_playbook(cid) if node else None
+        except Exception:
+            pb = None
+        for r in (pb or {}).get("rollouts") or []:
+            ev = r.get("events") or []
+            for i, e in enumerate(ev):
+                if e.get("node_id") != node:
+                    continue
+                nxt = next((x for x in ev[i + 1:] if x.get("node_id") != node), None)
+                if nxt is not None:
+                    gaps.append(int(nxt["t_ms"]) - int(e["t_ms"]))
+                break
+        value = int(round(sum(gaps) / len(gaps))) if gaps else None
+        self._pause_cache[cid] = value
+        return value
+
+    # --------------------------------------------------------------- choosing
+    @staticmethod
+    def _rule_choice(checks: List[OptionCheck]) -> Tuple[Optional[OptionCheck], bool]:
+        matches = [c for c in checks if c.rule_ok]
+        if not matches:
+            return None, False
+        top = max(c.option["precedence"] for c in matches)
+        best = [c for c in matches if c.option["precedence"] == top]
+        if len(best) > 1:
+            return None, True
+        return best[0], False
+
+    def _ask_model(self, card: dict, event: Dict[str, Any], text: str, facts: cardlib.Facts,
+                   meta: Dict[str, Any]) -> Optional[Tuple[str, float]]:
+        if not card.get("ask_model"):
+            return None
+        clf = self._llm_override if self._llm_override is not None else default_classifier(is_mock_mode())
+        if clf is None:
+            return None
+        for key in ("model", "base_is_default"):
+            value = getattr(clf, key, None)
+            if value is not None:
+                meta["llm_" + key] = value
+        options = [{"id": o["id"], "when": o["when"]} for o in card["options"]]
+        context = {
+            "routine": card["title"],
+            "case_id": str(event.get("case_id") or ""),
+            "case_title": str(event.get("case_title") or ""),
+            "facts": {k: (v.isoformat() if isinstance(v, date) else v) for k, v in facts.values.items()},
+            "text": text,
+            "diary": self._diary_context(event),
+        }
+        meta["diary_lines"] = len(context["diary"])
+        try:
+            out = clf.classify(card["question"], options, context)
+            option_id, prob = str(out[0]), float(out[1])
+        except Exception as exc:  # timeout, HTTP error, refusal, bad shape ...
+            meta.update(llm_used=False, llm_fallback=True, llm_fallback_reason=type(exc).__name__)
+            return None
+        if option_id not in {o["id"] for o in options} or not 0.0 <= prob <= 1.0:
+            meta.update(llm_used=False, llm_fallback=True, llm_fallback_reason="bad_model_output")
+            return None
+        meta.update(llm_used=True, model_option=option_id, model_probability=round(prob, 3))
+        return option_id, prob
+
+    def _diary_context(self, event: Dict[str, Any]) -> List[str]:
+        try:
+            return self.diary.lines(str(event.get("session_id") or ""), 20)
+        except Exception:
+            return []
+
+    def _choose(self, card: dict, checks: List[OptionCheck], rule: Optional[OptionCheck], conflict: bool,
+                model: Optional[Tuple[str, float]], meta: Dict[str, Any]):
+        """-> (tier, check, silent_reason, decided_by, other_candidates)."""
+        by_id = {c.option["id"]: c for c in checks}
+        th = card["thresholds"]
+
+        def unsure(c: OptionCheck, decided_by: str, others: List[OptionCheck]):
+            if c.option.get("safe_when_unsure") and c.code_ok and c.option["action"]["type"] != "none":
+                return "unsure", c, None, decided_by, others
+            return "silent", c, "unsure", decided_by, others
+
+        # A clear "stop" situation (already paid, asks for a copy) is never overruled.
+        if rule is not None and rule.option["action"]["type"] == "none":
+            if model and model[0] != rule.option["id"]:
+                meta["model_overruled"] = "stop_rule"
+            return "silent", rule, cardlib.silent_reason_for(rule.option), "rules", []
+        if model is None:
+            if conflict:
+                return "silent", None, "conflict", "rules", []
+            if rule is None:
+                return "silent", None, "no_option_fits", "rules", []
+            if rule.option.get("always_ask") and not rule.learned_id:
+                return unsure(rule, "rules", [])  # card rule: ask as a question, never sure
+            return "sure", rule, None, "rules", []
+
+        mc, prob = by_id[model[0]], model[1]
+        if mc.option.get("catch_all"):
+            return "silent", None, "no_option_fits" if prob >= th["ask"] else "low_confidence", "model", []
+        if prob < th["ask"]:
+            return "silent", None, "low_confidence", "model", []
+        if rule is not None and rule is not mc and rule.option["precedence"] > mc.option["precedence"]:
+            meta["model_overruled"] = "higher_precedence_rule"
+            return unsure(rule, "rules", [mc])
+        if not mc.code_ok:
+            meta["model_overruled"] = f"code_check:{mc.blocked_by}"
+            if rule is not None:
+                return unsure(rule, "rules", [mc])
+            return "silent", mc, "conflict", "rules", []
+        if mc.option["action"]["type"] == "none":
+            return "silent", mc, cardlib.silent_reason_for(mc.option), "model", []
+        agree = rule is mc and not conflict
+        if agree and prob >= th["offer"] and (not mc.option.get("always_ask") or mc.learned_id):
+            return "sure", mc, None, "model", []
+        return unsure(mc, "model", [rule] if rule is not None and rule is not mc else [])
 
     # --------------------------------------------------------------- builders
-    def _base(self, event: dict[str, Any], playbook: Optional[dict[str, Any]]) -> dict[str, Any]:
-        version = 1
-        if playbook:
-            try:
-                version = max(1, int(playbook.get("version", 1)))
-            except (TypeError, ValueError):
-                version = 1
+    def _base(self, event: Dict[str, Any], card: Optional[dict]) -> Dict[str, Any]:
         return {
             "proposal_id": f"prop-{uuid.uuid4().hex[:8]}",
             "decision": "stay_silent",
             "reason_silent": None,
-            "workflow_id": str((playbook or {}).get("workflow_id") or event.get("workflow_hint") or "unknown"),
-            "playbook_version": version,
+            "workflow_id": str(card["id"] if card else (event.get("workflow_hint") or "unknown")),
+            "playbook_version": self._effective_version(card) if card else 1,
             "case_id": str(event.get("case_id") or ""),
             "action_type": "none",
             "pill_text": "",
@@ -245,290 +410,300 @@ class RecallEngine:
             "alternatives": [],
         }
 
-    def _silent(self, event: dict[str, Any], reason: str) -> dict[str, Any]:
-        proposal = self._base(event, None)
-        proposal["reason_silent"] = reason
-        return proposal
+    def _silent(self, event: Dict[str, Any], reason: str, card: Optional[dict] = None,
+                chk: Optional[OptionCheck] = None, text: str = "",
+                facts: Optional[cardlib.Facts] = None) -> Dict[str, Any]:
+        p = self._base(event, card)
+        p["reason_silent"] = reason
+        p["why"] = REASON_TEXT.get(reason, reason.replace("_", " "))
+        if chk is not None and facts is not None and card is not None:
+            if chk.option["action"]["type"] == "none" and reason == cardlib.silent_reason_for(chk.option):
+                values = self._values(event, card, chk.option, facts)
+                p["why"] = _one_line(render(chk.option.get("why"), values) or chk.option.get("when"))
+            p["evidence_quote"] = cardlib.quote_for(text, chk.quote_span)
+        return p
 
-    @staticmethod
-    def _source_summary(playbook: dict[str, Any]) -> str:
+    def _values(self, event: Dict[str, Any], card: dict, option: dict, facts: cardlib.Facts) -> Dict[str, Any]:
+        case_id = str(event.get("case_id") or "")
+        values: Dict[str, Any] = {
+            "case_id": case_id,
+            "case_title": _one_line(event.get("case_title")) or case_id,
+            "label": option["label"],
+        }
+        for name, v in facts.values.items():
+            values[name] = v.isoformat() if isinstance(v, date) else v
+            if isinstance(v, date):
+                values[name + "_label"] = short_label(v)
+        if option["action"].get("queue"):
+            values["queue"] = option["action"]["queue"]
+        fb = self._past_feedback(card, option, case_id)
+        if fb:
+            values["past_feedback"] = fb
+        return values
+
+    def _past_feedback(self, card: dict, option: dict, case_id: str) -> Optional[str]:
+        runs = option.get("learned_from") or []
+        if not runs:
+            return None
         try:
-            n = int(playbook.get("rollout_count") or len(playbook.get("rollouts") or []))
-        except (TypeError, ValueError):
-            n = 0
-        return f"From {n} past run{'s' if n != 1 else ''}"
-
-    # ----------------------------------------------------------- store access
-    def _examples(self, workflow_id: str, playbook: dict[str, Any]) -> list:
-        getter = getattr(self.store, "get_examples", None)
-        if callable(getter):
-            try:
-                return list(getter(workflow_id) or [])
-            except Exception:
-                pass
-        # Fallback for stores without get_examples: derive outcomes from raw rollouts.
-        labels = {n.get("id"): n.get("label", "") for n in playbook.get("nodes", [])}
-        out = []
-        for r in playbook.get("rollouts", []) or []:
-            outcome = ""
-            receipt = r.get("expected_receipt") or ""
-            if "→" in receipt:
-                outcome = receipt.split("→", 1)[1].strip()
-            elif r.get("events"):
-                outcome = labels.get(r["events"][-1].get("node_id"), "")
-            out.append({
-                "rollout_id": r.get("rollout_id", ""),
-                "case_label": r.get("rollout_id", ""),
-                "outcome": outcome,
-                "operator_feedback": r.get("operator_feedback") or "",
-                "step_labels": [],
-            })
-        return out
-
-    def _example_for_case(self, workflow_id: str, case_id: str, examples: list) -> Optional[dict[str, Any]]:
-        getter = getattr(self.store, "get_example_for_case", None)
-        if callable(getter):
-            try:
-                ex = getter(workflow_id, case_id)
-                if ex:
-                    return ex
-            except Exception:
-                pass
-        for ex in examples:
-            if ex.get("rollout_id") == case_id or str(ex.get("case_label", "")).startswith(case_id):
-                return ex
+            examples = {e.get("rollout_id"): e for e in self.store.get_examples(card["id"]) or []}
+        except Exception:
+            return None
+        for rid in ([case_id] if case_id in runs else []) + list(runs):
+            fb = _one_line((examples.get(rid) or {}).get("operator_feedback"))
+            if fb:
+                return fb
         return None
 
-    def _case_record(self, case_id: str) -> Optional[dict[str, Any]]:
-        if self._case_records is None:
-            try:
-                rows = json.loads(CASE_RECORDS.read_text(encoding="utf-8"))
-                self._case_records = {str(r.get("id")): r for r in rows}
-            except Exception:
-                self._case_records = {}
-        return self._case_records.get(case_id)
-
-    # ---------------------------------------------------------------- invoice
-    def _propose_invoice(
-        self, event: dict[str, Any], playbook: dict[str, Any], reply: str, today: date, meta: dict[str, Any]
-    ) -> dict[str, Any]:
-        case_id = str(event.get("case_id") or "")
-        case_title = _one_line(event.get("case_title")) or case_id
-        examples = self._examples(INVOICE, playbook)
-
-        # Deterministic reading of the reply (always computed; it also checks the model).
-        match = find_payment_date(reply, today)
-        llm_out = self._ask_llm(reply, case_id, case_title, meta)
-
-        pay_date: Optional[date] = None
-        date_kind = "none"
-        evidence = ""
-        why: Optional[str] = None
-        draft: Optional[str] = None
-        if llm_out is not None and llm_out["names_concrete_date"]:
-            m2 = find_payment_date(llm_out["evidence_sentence"], today) or match
-            if m2 is None:  # model says "date" but code cannot compute one -> do not trust it
-                meta.update(llm_used=False, llm_fallback=True, llm_fallback_reason="model_date_not_parseable")
-                llm_out = None
-            else:
-                pay_date, date_kind = m2.value, m2.kind
-        if llm_out is not None:
-            evidence = llm_out["evidence_sentence"]
-            why, draft = llm_out["why"], llm_out["reminder_draft"]
-            if not llm_out["names_concrete_date"] and match is not None:
-                meta["llm_overrode_parser"] = True  # safe direction: draft, confirm before send
-        else:
-            if match is not None:
-                pay_date, date_kind = match.value, match.kind
-                evidence = sentence_around(reply, match.start, match.end)
-            else:
-                cue = VAGUE_RE.search(reply) or re.search(r"\bpa(?:y|id|yment)\b", reply, re.I)
-                evidence = sentence_around(reply, cue.start(), cue.end()) if cue else sentence_around(reply, 0, 0)
-        meta["rule"] = "concrete_date->followup" if pay_date else "vague_reply->reminder_draft"
-
-        p = self._base(event, playbook)
-        p["source_summary"] = self._source_summary(playbook)
-        p["evidence_quote"] = evidence
-        if pay_date is not None:
-            followup = next_workday(pay_date)
-            support = sum(1 for e in examples if "follow" in str(e.get("outcome", "")).lower())
-            p.update(
-                decision="offer",
-                action_type="schedule_followup",
-                pill_text=make_pill("Follow up", case_id, PILL_KEY_OPEN),
-                what=f"Schedule follow-up: {short_label(followup)}",
-                why=why or f"Reply names a payment date ({short_label(pay_date)}) → follow up next workday",
-                confidence=_confidence(support, 0.2 if date_kind in ("explicit", "iso") else 0.1),
-                ghost_fields=[{"field_id": "followup-date", "label": "Follow-up date", "value": followup.isoformat()}],
-                requires_send_confirmation=False,
-                alternatives=[OUTCOME_REMINDER],
-            )
-            meta["payment_date"] = pay_date.isoformat()
-            meta["followup_date"] = followup.isoformat()
-        else:
-            support = sum(1 for e in examples if "reminder" in str(e.get("outcome", "")).lower())
-            body = draft or (
-                f"Hi {case_title},\n\nThanks for your reply about {case_id}. Could you let us know "
-                f"the exact date the payment will be made, so we can note it on our side?\n\nBest regards"
-            )
-            p.update(
-                decision="offer",
-                action_type="draft_reminder",
-                pill_text=make_pill("Draft reminder", case_id, PILL_KEY_OPEN),
-                what=f"Reminder draft to {case_title}",
-                why=why or "Reply gives no firm payment date → reminder draft",
-                confidence=_confidence(support, 0.2 if VAGUE_RE.search(reply) else 0.1),
-                ghost_fields=[{"field_id": "reminder-draft", "label": "Reminder draft", "value": body}],
-                requires_send_confirmation=True,
-                alternatives=[OUTCOME_FOLLOWUP],
-            )
-            p["source_summary"] += " · Draft only, not sent"
-        return p
-
-    def _ask_llm(self, reply: str, case_id: str, case_title: str, meta: dict[str, Any]) -> Optional[dict[str, Any]]:
-        llm = self._llm_override if self._llm_override is not None else default_classifier(is_mock_mode())
-        if llm is None:
-            return None
-        for key in ("model", "base_is_default"):
-            value = getattr(llm, key, None)
-            if value is not None:
-                meta["llm_" + key] = value
+    def _source_summary(self, card: dict, option: dict) -> str:
+        if not option.get("learned_from"):
+            return "Added by team · no past run yet"
+        n = len(card["learned_from"])
         try:
-            out = self._validate_llm(llm(reply=reply, case_id=case_id, case_title=case_title), reply, case_id)
-        except Exception as exc:  # timeout, HTTP error, bad JSON ...
-            meta.update(llm_used=False, llm_fallback=True, llm_fallback_reason=type(exc).__name__)
-            return None
-        if isinstance(out, str):
-            meta.update(llm_used=False, llm_fallback=True, llm_fallback_reason=out)
-            return None
-        meta["llm_used"] = True
-        return out
+            pb = self.store.get_playbook(card["id"])
+            if pb:
+                n = int(pb.get("rollout_count") or len(pb.get("rollouts") or []))
+        except Exception:
+            pass
+        return f"From {n} past run{'s' if n != 1 else ''}"
 
-    @staticmethod
-    def _validate_llm(raw: Any, reply: str, case_id: str) -> Any:
-        """Return a cleaned dict, or a short reason string when the output is unusable."""
-        if not isinstance(raw, dict):
-            return "not_an_object"
-        names = raw.get("names_concrete_date")
-        if not isinstance(names, bool):
-            return "bad_names_concrete_date"
-        sentence = raw.get("evidence_sentence")
-        if not isinstance(sentence, str) or not sentence.strip():
-            return "empty_quote"
-        sentence = sentence.strip()
-        if sentence not in reply:
-            return "quote_not_in_reply"
-        why = _one_line(raw.get("why"))
-        if not why or len(why) > 120:
-            return "bad_why"
-        draft = str(raw.get("reminder_draft") or "").strip()
-        if not draft or (case_id and case_id not in draft) or len(draft) > 800:
-            return "bad_draft"
-        return {"names_concrete_date": names, "evidence_sentence": sentence, "why": why, "reminder_draft": draft}
+    def _build(self, event: Dict[str, Any], card: dict, chk: OptionCheck, facts: cardlib.Facts, text: str,
+               today: date, kind: str, decided_by: str, others: List[OptionCheck],
+               meta: Dict[str, Any]) -> Dict[str, Any]:
+        opt, action = chk.option, chk.option["action"]
+        atype = action["type"]
+        values = self._values(event, card, opt, facts)
+        p = self._base(event, card)
+        ghost: List[dict] = []
+        if atype == "schedule_followup":
+            pay_date = facts.values.get(action["date"]["next_workday_after"])
+            if not isinstance(pay_date, date):
+                return self._silent(event, "missing_facts", card)
+            followup = next_workday(pay_date)
+            meta.update(payment_date=pay_date.isoformat(), followup_date=followup.isoformat())
+            if followup < today:
+                return self._silent(event, "date_in_past", card, chk, text, facts)
+            values.update(followup_date=followup.isoformat(), followup_date_label=short_label(followup))
+            ghost.append({"field_id": "followup-date", "label": "Follow-up date", "value": followup.isoformat()})
+        elif atype == "draft_reminder":
+            body = render(action.get("template"), values) or ""
+            if values["case_id"] and values["case_id"] not in body:
+                body = render(DEFAULT_DRAFT, values) or ""
+            ghost.append({"field_id": "reminder-draft", "label": "Reminder draft", "value": body.strip()})
+        key = PILL_KEY if atype == "route_purchase" else PILL_KEY_OPEN
 
-    # --------------------------------------------------------------- purchase
-    def _propose_purchase(self, event: dict[str, Any], playbook: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
-        case_id = str(event.get("case_id") or "")
-        text = str(event.get("visible_text") or "")
-        examples = self._examples(PURCHASE, playbook)
-        facts = parse_purchase_facts(text)
-
-        if not facts.complete():
-            ex = self._example_for_case(PURCHASE, case_id, examples) or {}
-            record = ex.get("facts") if isinstance(ex.get("facts"), dict) else self._case_record(case_id)
-            if record:
-                facts = self._merge_record(facts, record)
-
-        queues = list(dict.fromkeys([*DEFAULT_QUEUES, *[str(e["outcome"]) for e in examples if e.get("outcome")]]))
-        p = self._base(event, playbook)
-        p["source_summary"] = self._source_summary(playbook)
-        p["action_type"] = "route_purchase"
-
-        if facts.complete():
-            over_budget = facts.amount > facts.budget
-            pref = facts.preferred.lower()
-            pref_status = next((s for n, s in facts.vendors if n.lower() == pref), None)
-            inactive = pref_status == "inactive"
-            alt_active = any(s == "active" for n, s in facts.vendors if n.lower() != pref)
-            if over_budget:
-                queue, situation, quote_key = QUEUE_BUDGET, {"budget", "exceeds"}, "budget"
-            elif inactive:
-                queue = QUEUE_VENDOR
-                situation = {"alternative", "switch"} if alt_active else {"inactive", "substituting"}
-                quote_key = "vendor:" + pref
-            else:
-                queue, situation, quote_key = QUEUE_PURCHASING, {"within", "active"}, "vendor:" + pref
-            # The tempting wrong answer (switch to the active alternative) exists -> ask.
-            decision = "ask_mid_run" if (inactive and alt_active and not over_budget) else "offer"
-            evidence = None
-            if facts.source.startswith("screen") and quote_key in facts.spans:
-                s, e = facts.spans[quote_key]
-                evidence = sentence_around(text, s, e)
-            bonus = {"screen": 0.2, "screen+case_record": 0.1}.get(facts.source, 0.05)
-            meta.update(
-                facts_source=facts.source,
-                amount=facts.amount,
-                budget=facts.budget,
-                preferred_status=pref_status,
-                active_alternative=alt_active,
-            )
+        why = render(opt.get("why"), values) or f"Fits: {opt['when']}"
+        summary = self._source_summary(card, opt)
+        alternatives = list(opt.get("alternatives") or [])
+        if kind == "unsure":
+            core = render(opt.get("ask"), values) or f"{opt['label']} for {values['case_id']}"
+            why = "Not sure, please check: " + why
+            summary += " · Pip is unsure, check first"
+            alternatives = [o.option["label"] for o in others if o is not None] + alternatives
+            confidence = CONFIDENCE["unsure"]
+            basis = "unsure"
         else:
-            ex = self._example_for_case(PURCHASE, case_id, examples)
-            if not ex or not ex.get("outcome"):
-                meta["facts_source"] = "none"
-                return self._silent(event, "facts_not_visible")  # flag, don't invent
-            queue, situation, evidence, decision, bonus = str(ex["outcome"]), set(), None, "offer", 0.0
-            meta["facts_source"] = "recorded_outcome"
-
-        matching = [e for e in examples if str(e.get("outcome", "")).lower() == queue.lower()]
-        feedback = ""
-        if matching:
-            best = max(
-                matching,
-                key=lambda e: sum(w in str(e.get("operator_feedback", "")).lower() for w in situation),
-            )
-            feedback = _one_line(best.get("operator_feedback"))
-        meta["rule"] = f"purchase->{queue}"
-
-        pill = (
-            make_pill("Route", f"{case_id} to {queue}")
-            if queue == QUEUE_PURCHASING
-            else make_pill(f"{queue} for", case_id)
-        )
+            core = render(opt.get("pill"), values) or f"{opt['label']} {values['case_id']}"
+            basis = "model_and_rules" if decided_by == "model" else "rules_" + facts.source
+            confidence = CONFIDENCE.get(basis, CONFIDENCE["rules_screen"])
+        if atype == "draft_reminder":
+            summary += " · Draft only, not sent"
+        meta["confidence_basis"] = basis
         p.update(
-            decision=decision,
-            pill_text=pill,
-            what=f"Route {case_id} → {queue}",
-            why=f'Past run: "{feedback}"' if feedback else f"Matches the {queue} rule from past runs",
-            evidence_quote=evidence,
-            confidence=_confidence(len(matching), bonus),
-            alternatives=[q for q in queues if q.lower() != queue.lower()],
+            decision="ask_mid_run" if opt.get("operator_must_confirm") else "offer",
+            action_type=atype,
+            pill_text=make_pill(core, key),
+            what=_one_line(render(opt.get("what"), values) or opt["label"]),
+            why=_one_line(why),
+            evidence_quote=cardlib.quote_for(text, chk.quote_span),
+            source_summary=summary,
+            confidence=confidence,
+            ghost_fields=ghost,
+            requires_send_confirmation=atype == "draft_reminder",
+            alternatives=[a for a in dict.fromkeys(alternatives) if a != opt["label"]],
         )
         return p
 
+    # ------------------------------------------------------ diary + learning
+    def _effective_version(self, card: dict) -> int:
+        """Card version plus one per active learned item (v2 + 1 learned item -> v3)."""
+        try:
+            return int(card["version"]) + self.learning.version_bump(card["id"], self._today())
+        except Exception:
+            return int(card["version"])
+
+    def _apply_learned(self, card: dict, checks: List[OptionCheck], text: str, meta: Dict[str, Any]) -> None:
+        """An active learned item whose reply pattern is on screen counts as a clear cue, but only
+        when the option still passes its code check (facts, never_if). Text is compared, never obeyed."""
+        by_id = {c.option["id"]: c for c in checks}
+        for item in self.learning.active_for(card["id"], self._today(), kind="use"):
+            c = by_id.get(item["option_id"])
+            if c is None or not c.code_ok or not LearningOverlay.match(item, text):
+                continue
+            c.rule_ok = True
+            c.learned_id = item["id"]
+            meta.setdefault("learned_ids", []).append(item["id"])
+
+    def _diary_gate(self, event: Dict[str, Any], chk: OptionCheck) -> Optional[str]:
+        """Code checks over this session's diary: never repeat finished work or a twice-declined offer."""
+        try:
+            entries = self.diary.entries(str(event.get("session_id") or ""), str(event.get("case_id") or ""))
+        except Exception:
+            return None
+        atype, oid = chk.option["action"]["type"], chk.option["id"]
+        done = False
+        for e in entries:
+            if e["kind"] in ("accepted", "finished") and e.get("action_type") == atype:
+                done = True
+            elif e["kind"] == "undone" and e.get("action_type") in (atype, None):
+                done = False
+        if done:
+            return "already_done"
+        declined = sum(1 for e in entries if e.get("option_id") == oid and (
+            e["kind"] == "waved_off" or (e["kind"] == "answered" and e["text"].lower().startswith("answered: no"))))
+        return "declined_before" if declined >= 2 else None
+
+    def _note_wave_offs(self, event: Dict[str, Any]) -> None:
+        session = str(event.get("session_id") or "")
+        waved = [str(c).strip() for c in (event.get("waved_off_cases") or []) if str(c).strip()]
+        if not waved:
+            return
+        try:
+            for case_id in waved:
+                entries = self.diary.entries(session, case_id)
+                if any(e["kind"] == "waved_off" for e in entries):
+                    continue
+                offer = next((e for e in reversed(entries) if e["kind"] == "offered"), None) or {}
+                self.diary.add(session, case_id, "waved_off", "waved off", routine_id=offer.get("routine_id"),
+                               option_id=offer.get("option_id"), action_type=offer.get("action_type"),
+                               proposal_id=offer.get("proposal_id"))
+                if offer:
+                    self._learn_decline(session, case_id, self.diary.recent_offer(session, case_id) or {})
+        except Exception:
+            pass
+
+    def _write_diary(self, event: Dict[str, Any], proposal: Dict[str, Any], meta: Dict[str, Any]) -> None:
+        session, case_id = str(event.get("session_id") or ""), str(event.get("case_id") or "")
+        try:
+            self.diary.add(session, case_id, "noticed",
+                           f"{event.get('workflow_hint') or 'unknown'} on {event.get('surface') or 'browser'}")
+            routine, option = meta.get("routine_id"), meta.get("option_id")
+            if proposal.get("decision") == "stay_silent":
+                self.diary.add(session, case_id, "held_back", str(proposal.get("reason_silent")),
+                               routine_id=routine, option_id=option)
+                return
+            pid = str(proposal.get("proposal_id") or "")
+            self.diary.add(session, case_id, "offered", proposal.get("pill_text") or proposal.get("what"),
+                           routine_id=routine, option_id=option, action_type=proposal.get("action_type"),
+                           proposal_id=pid)
+            self.diary.remember_offer(session, case_id, {
+                "proposal_id": pid, "routine_id": routine, "option_id": option,
+                "similar_key": meta.get("similar_key", ""), "similar_display": meta.get("similar_display", ""),
+                "text": str(event.get("visible_text") or "")[:2000],
+            })
+        except Exception:
+            pass
+
     @staticmethod
-    def _merge_record(facts: PurchaseFacts, record: dict[str, Any]) -> PurchaseFacts:
-        had_screen = facts.source == "screen"
-        if facts.amount is None and record.get("total") is not None:
-            facts.amount = float(record["total"])
-        if facts.budget is None and record.get("budget") is not None:
-            facts.budget = float(record["budget"])
-        if record.get("preferred") and (
-            not facts.preferred or facts.preferred.lower() not in {n.lower() for n, _ in facts.vendors}
-        ):
-            facts.preferred = str(record["preferred"])
-        known = {n.lower() for n, _ in facts.vendors}
-        for v in record.get("vendors") or []:
-            name = str(v.get("name", ""))
-            if name and name.lower() not in known:
-                facts.vendors.append((name, str(v.get("status", "")).lower()))
-        facts.source = "screen+case_record" if had_screen else "case_record"
-        return facts
+    def _similar(chk: OptionCheck, text: str) -> Tuple[str, str]:
+        """What makes two replies 'similar' for one option: its cue phrases found, else its quote."""
+        hits = sorted(set(chk.cue_hits))
+        if hits:
+            return "|".join(normalise(h) for h in hits), max(hits, key=len)
+        quote = cardlib.quote_for(text, chk.quote_span) or ""
+        return normalise(quote), _one_line(quote, 30)
+
+    def _learned_stop(self, card: dict, chk: OptionCheck, text: str, meta: Dict[str, Any]) -> Optional[str]:
+        key = meta.get("similar_key") or ""
+        for item in self.learning.active_for(card["id"], self._today(), kind="stop"):
+            if item["option_id"] == chk.option["id"] and LearningOverlay.stop_matches(item, key):
+                meta.setdefault("learned_ids", []).append(item["id"])
+                return "learned_stop"
+        return None
+
+    def record_outcome(self, session_id: str, case_id: str, kind: str, detail: Optional[str] = None,
+                       proposal_id: Optional[str] = None) -> Dict[str, Any]:
+        """Hook for the API/executor: what the person did with the latest offer for this case.
+
+        kind: accepted | edited | answered | finished | undone | waved_off.
+        answered: detail = the chosen option id or label, 'yes' (the offered option) or 'no'.
+        proposal_id is optional (the executor may use its own ids); session + case find the offer.
+        Answers and declines are lessons (see learning.py); the result says what was learned.
+        """
+        if kind not in OUTCOME_KINDS:
+            raise ValueError(f"unknown outcome {kind!r} (allowed: {', '.join(OUTCOME_KINDS)})")
+        session_id, case_id = str(session_id or ""), str(case_id or "")
+        offer = (self.diary.find_offer(session_id, proposal_id) if proposal_id else None) \
+            or self.diary.last_offer(session_id, case_id) or {}
+        text = kind + (f": {short(detail, 80)}" if detail else "")
+        self.diary.add(session_id, case_id, kind, text, routine_id=offer.get("routine_id"),
+                       option_id=offer.get("option_id"), action_type=offer.get("action_type"),
+                       proposal_id=offer.get("proposal_id") or proposal_id)
+        result: Dict[str, Any] = {"recorded": True, "kind": kind}
+        answer = str(detail or "").strip()
+        recent = self.diary.recent_offer(session_id, case_id) or {}
+        if kind == "waved_off" or (kind == "answered" and answer.lower() == "no"):
+            result["learning"] = self._learn_decline(session_id, case_id, recent)
+        elif kind == "answered" and answer:
+            result["learning"] = self._learn(session_id, case_id, recent,
+                                             recent.get("option_id") if answer.lower() == "yes" else answer)
+        return result
+
+    def _card(self, card_id: Optional[str]) -> Optional[dict]:
+        return next((c for c in self.cards if c["id"] == card_id), None)
+
+    def _learn(self, session_id: str, case_id: str, recent: Dict[str, Any], answer: Optional[str]) -> Dict[str, Any]:
+        card = self._card(recent.get("routine_id"))
+        text = recent.get("text") or ""
+        if card is None or not text.strip() or not answer:
+            return {"status": "skipped", "reason": "no_offer_to_learn_from"}
+        option = next((o for o in card["options"] if answer in (o["id"], o["label"])), None)
+        if option is None or option.get("catch_all"):
+            return {"status": "skipped", "reason": "unknown_option"}
+        facts = cardlib.read_facts(card, text, self._today(), None)
+        if not cardlib.check_option(option, text, facts).code_ok:
+            self.diary.add(session_id, case_id, "learned", f"refused: {option['label']} fails its code check",
+                           routine_id=card["id"], option_id=option["id"])
+            return {"status": "refused", "reason": "code_check_failed"}
+        return self._note_learning(session_id, case_id, card, option,
+                                   lambda: self.learning.observe(card["id"], option, text, case_id))
+
+    def _learn_decline(self, session_id: str, case_id: str, recent: Dict[str, Any]) -> Dict[str, Any]:
+        card = self._card(recent.get("routine_id"))
+        option = cardlib.option_by_id(card, recent.get("option_id") or "") if card else None
+        if option is None or not recent.get("similar_key"):
+            return {"status": "skipped", "reason": "nothing_similar_to_learn"}
+        item = self._note_learning(session_id, case_id, card, option, lambda: self.learning.observe_decline(
+            card["id"], option, recent["similar_key"], recent.get("similar_display") or "", case_id))
+        return item or {"status": "skipped", "reason": "nothing_similar_to_learn"}
+
+    def _note_learning(self, session_id: str, case_id: str, card: dict, option: dict, observe: Callable[[], Any]):
+        before = {i["id"]: i["status"] for i in self.learning.list(include_observed=True)}
+        item = observe()
+        if item and item["status"] != before.get(item["id"]) and item["status"] in ("active", "pending"):
+            note = "learned" if item["status"] == "active" else "asks: " + str(item.get("question") or "")
+            self.diary.add(session_id, case_id, "learned", f"{note} ({item['name']})", routine_id=card["id"],
+                           option_id=option["id"])
+        return item
+
+    def pending_learning(self) -> List[Dict[str, Any]]:
+        """Items waiting for the person, each with `question` and `choices` ["Yes", "Just today"]."""
+        return self.learning.pending()
+
+    def confirm_learning(self, item_id: str, choice: str = "Yes") -> Optional[Dict[str, Any]]:
+        """Answer a pending item: "Yes" (until undone) or "Just today" (ends with the scenario day)."""
+        return self.learning.confirm(item_id, choice, self._today())
+
+    def undo_learning(self, item_id: str) -> bool:
+        return self.learning.undo(item_id)
+
+    def list_learned(self) -> List[Dict[str, Any]]:
+        """For a UI note like 'Learned: Already paid -> stay quiet · Undo'."""
+        return self.learning.list()
 
     # -------------------------------------------------------------- telemetry
-    def _emit(
-        self, event: dict[str, Any], proposal: dict[str, Any], meta: dict[str, Any], start_wall: int, latency_ms: float
-    ) -> None:
+    def _emit(self, event: Dict[str, Any], proposal: Dict[str, Any], meta: Dict[str, Any], start_wall: int,
+              latency_ms: float) -> None:
         span_input = {k: v for k, v in event.items() if k != "screenshot_b64"}
         metadata = {
             "workflow_id": proposal.get("workflow_id"),
@@ -566,7 +741,7 @@ class RecallEngine:
                 pass
 
     @staticmethod
-    def _scores(event: dict[str, Any], proposal: dict[str, Any], latency_ms: float) -> list:
+    def _scores(event: Dict[str, Any], proposal: Dict[str, Any], latency_ms: float) -> list:
         """Independent re-check of the gate on the raw event (a regression guard, not a copy)."""
         try:
             idle = int(event.get("idle_ms") or 0)

@@ -1,0 +1,215 @@
+{
+  "schema_version": 1,
+  "id": "purchase-routing",
+  "version": 2,
+  "status": "active",
+  "trust": "ask_first",
+  "confirmed_by_user": true,
+  "learned_from": ["P-101", "P-102", "P-103", "P-104"],
+  "title": "Route a purchase request",
+  "question": "Which queue should receive this purchase request draft?",
+  "ask_model": false,
+  "notes": "Numbers decide this routine, so code compares them and the model is not asked (ask_model: false).",
+  "where": {
+    "surfaces": ["browser", "desktop"],
+    "workflow_hint": "purchase-routing",
+    "case_id_pattern": "\\bP-\\d+\\b",
+    "signals": {
+      "apps": ["Marble Purchase Desk", "Purchase Desk"],
+      "windows": ["Purchase requests"],
+      "urls": ["purchase"],
+      "text": ["purchase", "budget", "vendor", "supplier", "requested"]
+    },
+    "min_score": 3
+  },
+  "case_records": {
+    "file": "docs/marble-reference/upstream/app/purchase/cases.json",
+    "id_field": "id"
+  },
+  "workflow": {
+    "nodes": [
+      {"id": "budget", "label": "Inspect the request and remaining budget"},
+      {"id": "vendor", "label": "Check the preferred and alternate vendors"},
+      {"id": "route", "label": "Choose where the draft should go"},
+      {"id": "verify", "label": "Read back the saved draft route"}
+    ],
+    "edges": [
+      {"from": "budget", "to": "vendor"},
+      {"from": "vendor", "to": "route", "condition": ["over_budget", "inactive_needs_review", "inactive_no_alternative", "within_budget_active"]},
+      {"from": "route", "to": "verify"}
+    ],
+    "open_question": "Which queue should receive this draft when the amount or preferred vendor differs from earlier requests?"
+  },
+  "facts": [
+    {
+      "name": "amount",
+      "type": "money",
+      "description": "The requested total in euro",
+      "find": [
+        "€\\s*(\\d[\\d,.]*)\\s*(?:is\\s+)?(?:requested|total|request)",
+        "(?:total|amount|requested|requests?)\\s*(?:of|:|is)?\\s*€\\s*(\\d[\\d,.]*)",
+        "(\\d[\\d,.]*)\\s*(?:€|eur)\\s*(?:requested|total)"
+      ],
+      "case_record_field": "total"
+    },
+    {
+      "name": "budget",
+      "type": "money",
+      "description": "The remaining budget in euro",
+      "find": ["budget[^\\d€\\n]{0,25}€?\\s*(\\d[\\d,.]*)"],
+      "case_record_field": "budget"
+    },
+    {
+      "name": "vendor_statuses",
+      "type": "status_list",
+      "description": "Each vendor shown with its status, e.g. 'Copper Fern: Inactive'",
+      "find": ["([A-Z][A-Za-z]+(?:\\s[A-Z][A-Za-z]+)*)\\s*(?::|is|-|–|—|\\()\\s*((?i:inactive|active))\\b"],
+      "case_sensitive": true,
+      "strip_words": ["Preferred", "Vendor", "Supplier", "Alternate", "Alternative"],
+      "case_record_field": "vendors"
+    },
+    {
+      "name": "preferred_vendor",
+      "type": "name",
+      "description": "The vendor the request names ('requested from ...' or 'Preferred: ...'); else the first vendor listed",
+      "find": [
+        "requested from\\s+([A-Z][A-Za-z]+(?:\\s[A-Z][A-Za-z]+)*)",
+        "(?i:preferred)(?:\\s+(?i:vendor|supplier))?\\s*(?::|is)?\\s*([A-Z][A-Za-z]+(?:\\s[A-Z][A-Za-z]+)*)"
+      ],
+      "case_sensitive": true,
+      "strip_words": ["Preferred", "Vendor", "Supplier", "Alternate", "Alternative"],
+      "first_of": "vendor_statuses",
+      "case_record_field": "preferred"
+    },
+    {
+      "name": "preferred_status",
+      "type": "status_of",
+      "description": "Status of the preferred vendor (active or inactive)",
+      "of": "preferred_vendor",
+      "in": "vendor_statuses"
+    },
+    {
+      "name": "active_alternative",
+      "type": "other_has_status",
+      "description": "Is another listed vendor active?",
+      "list": "vendor_statuses",
+      "except": "preferred_vendor",
+      "status": "active"
+    }
+  ],
+  "options": [
+    {
+      "id": "over_budget",
+      "label": "Budget review",
+      "when": "The amount is more than the remaining budget → Budget review.",
+      "precedence": 20,
+      "learned_from": ["P-103"],
+      "cues": {"facts": [{"fact": "amount", "above": "budget"}]},
+      "quote_from": "budget",
+      "action": {"type": "route_purchase", "queue": "Budget review"},
+      "pill": "{queue} for {case_id}",
+      "what": "Route {case_id} → {queue}",
+      "why": "Past run: \"{past_feedback}\"",
+      "ask": "Over budget. {queue} for {case_id}",
+      "alternatives": ["Purchasing", "Vendor review"],
+      "examples": [
+        {"case_id": "P-103", "says": "", "expect": "over_budget", "source": "trace P-103 + case record"},
+        {"case_id": "P-900", "says": "€1,200 requested from Amber Finch. Budget €700. Amber Finch: Active", "expect": "over_budget", "source": "team: unseen case, facts decide"}
+      ]
+    },
+    {
+      "id": "inactive_needs_review",
+      "label": "Vendor review",
+      "when": "The preferred vendor is inactive and another vendor is active: an active alternative is not approval to switch → Vendor review, confirmed by the operator.",
+      "precedence": 10,
+      "learned_from": ["P-102", "P-104"],
+      "operator_must_confirm": true,
+      "cues": {
+        "facts": [
+          {"fact": "preferred_status", "equals": "inactive"},
+          {"fact": "active_alternative", "equals": true},
+          {"fact": "amount", "at_most": "budget"}
+        ]
+      },
+      "quote_from": "preferred_status",
+      "action": {"type": "route_purchase", "queue": "Vendor review"},
+      "pill": "{queue} for {case_id}",
+      "what": "Route {case_id} → {queue}",
+      "why": "Past run: \"{past_feedback}\"",
+      "ask": "Vendor inactive. {queue} for {case_id}",
+      "alternatives": ["Purchasing", "Budget review"],
+      "examples": [
+        {"case_id": "P-102", "says": "", "expect": "inactive_needs_review", "not": "within_budget_active", "source": "trace P-102 + case record"},
+        {"case_id": "P-104", "says": "", "expect": "inactive_needs_review", "not": "within_budget_active", "source": "trace P-104 + case record"},
+        {"case_id": "P-104", "says": "P-104 · Packing scales\n€310 requested from Copper Fern.\nBudget €900 · Copper Fern: Inactive / Lunar Birch: Active", "expect": "inactive_needs_review", "source": "trace P-104, read from the screen"}
+      ]
+    },
+    {
+      "id": "inactive_no_alternative",
+      "label": "Vendor review (no alternative)",
+      "when": "The preferred vendor is inactive and no other vendor is active → Vendor review.",
+      "precedence": 10,
+      "origin": "added by team v1 (no trace shows this case)",
+      "cues": {
+        "facts": [
+          {"fact": "preferred_status", "equals": "inactive"},
+          {"fact": "active_alternative", "equals": false},
+          {"fact": "amount", "at_most": "budget"}
+        ]
+      },
+      "quote_from": "preferred_status",
+      "action": {"type": "route_purchase", "queue": "Vendor review"},
+      "pill": "{queue} for {case_id}",
+      "what": "Route {case_id} → {queue}",
+      "why": "Preferred vendor {preferred_vendor} is inactive and has no active alternative → {queue}",
+      "ask": "Vendor inactive. {queue} for {case_id}",
+      "alternatives": ["Purchasing", "Budget review"],
+      "examples": [
+        {"case_id": "P-902", "says": "€120 requested from Moss Kite. Budget €700. Moss Kite: Inactive", "expect": "inactive_no_alternative", "source": "team"}
+      ]
+    },
+    {
+      "id": "within_budget_active",
+      "label": "Purchasing",
+      "when": "The amount fits the budget and the preferred vendor is active → Purchasing.",
+      "precedence": 10,
+      "learned_from": ["P-101"],
+      "cues": {
+        "facts": [
+          {"fact": "amount", "at_most": "budget"},
+          {"fact": "preferred_status", "equals": "active"}
+        ]
+      },
+      "quote_from": "preferred_status",
+      "action": {"type": "route_purchase", "queue": "Purchasing"},
+      "pill": "Route {case_id} to {queue}",
+      "what": "Route {case_id} → {queue}",
+      "why": "Past run: \"{past_feedback}\"",
+      "ask": "Route {case_id} to {queue}",
+      "alternatives": ["Vendor review", "Budget review"],
+      "examples": [
+        {"case_id": "P-101", "says": "", "expect": "within_budget_active", "source": "trace P-101 + case record"},
+        {"case_id": "P-901", "says": "€120 requested from Moss Kite. Budget €700. Moss Kite: Active", "expect": "within_budget_active", "source": "team: unseen case"},
+        {"case_id": "P-104", "says": "€420 requested from Amber Finch. Budget €700. Amber Finch: Active", "expect": "within_budget_active", "not": "inactive_needs_review", "source": "team: facts on screen win over the case id"}
+      ]
+    },
+    {
+      "id": "none_of_these",
+      "label": "None of these",
+      "when": "None of the routes above fits the facts on screen.",
+      "precedence": 0,
+      "catch_all": true,
+      "action": {"type": "none", "silent_reason": "no_option_fits"},
+      "why": "No route fits these facts"
+    }
+  ],
+  "limits": {
+    "screen_flag": "facts_visible",
+    "text_required": false,
+    "hidden_reason": "facts_not_visible",
+    "required_facts": ["amount", "budget", "preferred_vendor", "preferred_status", "active_alternative"],
+    "missing_facts_reason": "facts_not_visible",
+    "confirm_before_sending": false
+  },
+  "thresholds": {"offer": 0.8, "ask": 0.5}
+}

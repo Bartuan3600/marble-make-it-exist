@@ -1,0 +1,243 @@
+"""Quiet learning: what the person answered, kept as an overlay on top of the repo cards.
+
+Two kinds of learned items, both plain data (reply text is only compared as
+normalised words or cue phrases, never read as instructions):
+
+- "use":  replies like THIS mean option X (from a person picking an option).
+- "stop": the person declined option X twice on similar replies (same cue phrase),
+          so Pip asks once: "Stop drafting reminders for 'next week' replies?"
+          Yes -> active rule; Just today -> active until the end of the scenario day.
+
+Rules:
+- An item is considered after the SAME answer twice (ACTIVATE_AFTER).
+- Only a "use" item whose option makes Pip quieter (action none) turns on by itself.
+  Everything else waits as "pending" with a question until confirm(id, choice).
+- The engine only learns a reply that passes the option's code check.
+- Each active item adds 1 to the card's effective version (card v2 + 1 item -> v3).
+- Every item can be undone.
+
+Storage: JSON file at PIP_LEARNED_PATH (default: in memory). One overlay per path is
+shared by the whole process (engines are created per request). Thread-safe.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import threading
+import time
+import uuid
+from datetime import date
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+ACTIVATE_AFTER = 2
+MAX_EXAMPLE = 300
+MIN_PATTERN = 12
+CHOICES = ["Yes", "Just today"]
+VERBS = {"none": "stay quiet", "schedule_followup": "follow up", "draft_reminder": "draft a reminder"}
+STOP_VERBS = {"schedule_followup": "suggesting follow-ups", "draft_reminder": "drafting reminders"}
+
+
+def normalise(text: str) -> str:
+    """Lower case words only; case ids, numbers and dates become '#', so 'INV-204 ... 18 Dec' ~ 'INV-9 ... 3 Jan'."""
+    t = str(text or "").lower().translate({0x2019: "'", 0x2018: "'"})
+    t = re.sub(r"\b[a-z]{1,5}-\d+\b", " # ", t)
+    t = re.sub(r"\d+(?:st|nd|rd|th)?", " # ", t)
+    t = re.sub(r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b", " # ", t)
+    t = re.sub(r"[^a-z#' ]+", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def safety_of(option: dict) -> str:
+    """quieter | safe | new_action. Only 'quieter' may turn on without a person's OK."""
+    if (option.get("action") or {}).get("type") == "none":
+        return "quieter"
+    if option.get("safe_when_unsure"):
+        return "safe"
+    return "new_action"
+
+
+def _snippet(text: str, limit: int = 40) -> str:
+    t = re.sub(r"\s+", " ", str(text or "")).strip()
+    return t if len(t) <= limit else t[: limit - 1].rstrip() + "…"
+
+
+def _verb(option: dict) -> str:
+    action = option.get("action") or {}
+    return VERBS.get(action.get("type"), f"route to {action.get('queue', '')}".strip())
+
+
+def _stop_verb(option: dict) -> str:
+    action = option.get("action") or {}
+    return STOP_VERBS.get(action.get("type"), f"routing to {action.get('queue', 'this queue')}")
+
+
+class LearningOverlay:
+    def __init__(self, path: Optional[str] = None) -> None:
+        raw = path if path is not None else os.environ.get("PIP_LEARNED_PATH", "").strip()
+        self.path: Optional[Path] = Path(raw) if raw and raw != ":memory:" else None
+        self._lock = threading.RLock()
+        self._items: List[Dict[str, Any]] = []
+        if self.path and self.path.exists():
+            try:
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+                self._items = [i for i in data.get("items", []) if isinstance(i, dict) and i.get("id")]
+            except (OSError, ValueError):
+                self._items = []
+
+    # ------------------------------------------------------------- storage
+    def _save(self) -> None:
+        if not self.path:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=str(self.path.parent), prefix=".learned-", suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"schema_version": 1, "items": self._items}, fh, indent=2, ensure_ascii=False)
+        os.replace(tmp, self.path)
+
+    @staticmethod
+    def _live(item: Dict[str, Any], today: Optional[date]) -> bool:
+        if item["status"] != "active":
+            return False
+        until = item.get("expires_on")
+        return not until or today is None or today.isoformat() <= until
+
+    # --------------------------------------------------------------- reads
+    def list(self, include_observed: bool = False) -> List[Dict[str, Any]]:
+        """Active and pending items (each can be undone); observed ones only on request."""
+        with self._lock:
+            return [dict(i) for i in self._items
+                    if i["status"] != "undone" and (include_observed or i["status"] != "observed")]
+
+    def pending(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [dict(i) for i in self._items if i["status"] == "pending"]
+
+    def active_for(self, card_id: str, today: Optional[date] = None, kind: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [dict(i) for i in self._items if i["card_id"] == card_id and self._live(i, today)
+                    and (kind is None or i["kind"] == kind)]
+
+    def get(self, item_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            return next((dict(i) for i in self._items if i["id"] == item_id), None)
+
+    def version_bump(self, card_id: str, today: Optional[date] = None) -> int:
+        return len(self.active_for(card_id, today))
+
+    @staticmethod
+    def match(item: Dict[str, Any], text: str) -> Optional[str]:
+        """A "use" item's learned reply pattern found in `text` (normalised), else None."""
+        norm = normalise(text)
+        for ex in item.get("examples") or []:
+            pat = ex.get("pattern") or ""
+            if len(pat) >= MIN_PATTERN and pat in norm:
+                return pat
+        return None
+
+    @staticmethod
+    def stop_matches(item: Dict[str, Any], key: str) -> bool:
+        return bool(key) and item.get("key") == key
+
+    # -------------------------------------------------------------- writes
+    def _find(self, card_id: str, option_id: str, kind: str, key: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        return next((i for i in self._items if i["card_id"] == card_id and i["option_id"] == option_id
+                     and i["kind"] == kind and i["status"] in ("observed", "pending", "active")
+                     and (key is None or i.get("key") == key)), None)
+
+    def _new(self, card_id: str, option: dict, kind: str, name: str, safety: str) -> Dict[str, Any]:
+        item = {
+            "id": f"learn-{uuid.uuid4().hex[:8]}", "card_id": card_id, "option_id": option["id"], "kind": kind,
+            "name": name, "safety": safety, "status": "observed", "count": 0, "examples": [],
+            "learned_from": [], "question": None, "choices": [], "expires_on": None,
+            "created_ms": int(time.time() * 1000),
+        }
+        self._items.append(item)
+        return item
+
+    def observe(self, card_id: str, option: dict, says: str, case_id: str) -> Dict[str, Any]:
+        """A person picked `option` for reply `says`. Returns the item (observed | active | pending)."""
+        says = str(says or "")[:MAX_EXAMPLE]
+        pattern = normalise(says)
+        with self._lock:
+            item = self._find(card_id, option["id"], "use")
+            if item is None:
+                name = f'{option["label"]} -> {_verb(option)}: "{_snippet(says)}"'
+                item = self._new(card_id, option, "use", name, safety_of(option))
+            item["count"] += 1
+            if pattern and all(e["pattern"] != pattern for e in item["examples"]):
+                item["examples"].append({"says": says, "pattern": pattern, "case_id": case_id})
+            if case_id and case_id not in item["learned_from"]:
+                item["learned_from"].append(case_id)
+            if item["status"] == "observed" and item["count"] >= ACTIVATE_AFTER:
+                if item["safety"] == "quieter":
+                    item["status"] = "active"
+                else:
+                    item["status"] = "pending"
+                    item["question"] = f'{option["label"]} for replies like "{_snippet(says, 30)}"?'
+                    item["choices"] = list(CHOICES)
+            self._save()
+            return dict(item)
+
+    def observe_decline(self, card_id: str, option: dict, key: str, display: str, case_id: str) -> Optional[Dict[str, Any]]:
+        """A person said no to `option`; `key` identifies similar replies (the option's cue phrases)."""
+        if not key:
+            return None
+        with self._lock:
+            item = self._find(card_id, option["id"], "stop", key)
+            if item is None:
+                name = f"{option['label']} -> stop for '{display}' replies"
+                item = self._new(card_id, option, "stop", name, "quieter")
+                item["key"], item["display"] = key, display
+            item["count"] += 1
+            if case_id and case_id not in item["learned_from"]:
+                item["learned_from"].append(case_id)
+            if item["status"] == "observed" and item["count"] >= ACTIVATE_AFTER:
+                item["status"] = "pending"  # never silently "stay quiet forever": ask once
+                item["question"] = f"Stop {_stop_verb(option)} for '{display}' replies?"
+                item["choices"] = list(CHOICES)
+            self._save()
+            return dict(item)
+
+    def confirm(self, item_id: str, choice: str = "Yes", today: Optional[date] = None) -> Optional[Dict[str, Any]]:
+        """Answer a pending item: 'Yes' (until undone) or 'Just today' (ends with the scenario day)."""
+        with self._lock:
+            item = next((i for i in self._items if i["id"] == item_id), None)
+            if item is None or item["status"] != "pending":
+                return dict(item) if item else None
+            item["status"] = "active"
+            item["confirmed_by_user"] = True
+            if str(choice).strip().lower().replace("_", " ") == "just today":
+                item["expires_on"] = (today or date.today()).isoformat()
+            self._save()
+            return dict(item)
+
+    def undo(self, item_id: str) -> bool:
+        with self._lock:
+            item = next((i for i in self._items if i["id"] == item_id and i["status"] != "undone"), None)
+            if item is None:
+                return False
+            item["status"] = "undone"
+            self._save()
+            return True
+
+
+_SHARED: Dict[str, LearningOverlay] = {}
+_SHARED_LOCK = threading.Lock()
+
+
+def shared_overlay(path: Optional[str] = None) -> LearningOverlay:
+    """One overlay per path for the whole process, so engines created per request share it."""
+    key = path if path is not None else (os.environ.get("PIP_LEARNED_PATH", "").strip() or ":memory:")
+    with _SHARED_LOCK:
+        if key not in _SHARED:
+            _SHARED[key] = LearningOverlay(key)
+        return _SHARED[key]
+
+
+def reset_shared() -> None:
+    """Tests only: forget the process-wide overlays."""
+    with _SHARED_LOCK:
+        _SHARED.clear()
