@@ -78,9 +78,7 @@ def presenter(browser):
     files = {"/desktop/" + name + ".mjs": ROOT / "desktop" / (name + ".mjs")
              for name in ("keys", "pip-ui", "pill-state")}
     shell = ROOT / "desktop-shell"
-    use_overlay = (shell / "overlay.mjs").is_file()
-    if use_overlay:
-        files["/desktop-shell/overlay.mjs"] = shell / "overlay.mjs"
+    files["/desktop-shell/overlay.mjs"] = shell / "overlay.mjs"
 
     def local(route, request=None):
         path = route.request.url.removeprefix(base)
@@ -95,45 +93,23 @@ def presenter(browser):
     panel.route("**/*", local)
     panel.goto(base)
     panel.add_style_tag(path=ROOT / "desktop/pip.css")
-    if use_overlay:
-        # On main with #35, exercise the actual overlay module. Substitute its preload only.
-        panel.add_style_tag(path=shell / "overlay.css")
-        panel.evaluate("""async () => {
-            let paintOverlay, sequence = 0, current
-            window.pipOverlay = {
-                windows: true, layout() {}, onPaint(fn) { paintOverlay = fn },
-                action(action, seq) {
-                    if (seq === sequence) window.clickMessage = {action, ...current}
-                }
-            }
-            await import('/desktop-shell/overlay.mjs')
-            document.querySelector('.pip-watch').hidden = true
-            window.paint = view => {
-                current = view
-                window.clickMessage = null
-                paintOverlay({revision: ++sequence, state: view.state, settings: {}})
-                const button = document.querySelector('[data-action="accept"]')
-                if (button) button.textContent = view.state.detailsOpen ? "Approve" : "Review"
-            }
-        }""")
-        print("Using desktop-shell/overlay.mjs with a TEST preload", flush=True)
-        return panel
+    panel.add_style_tag(path=shell / "overlay.css")
+    # #61 renders the controls and handles pointer input. Keep bindings out of the renderer.
     panel.evaluate("""async () => {
-        const {mountPip} = await import('/desktop/pip-ui.mjs')
-        window.paint = view => {
-            window.ui?.destroy()
+        let paintOverlay, sequence = 0
+        window.pipOverlay = {
+            windows: true, layout() {}, onPaint(fn) { paintOverlay = fn },
+            action(action, seq) {
+                if (seq === sequence) window.clickMessage = action
+            }
+        }
+        await import('/desktop-shell/overlay.mjs')
+        window.paint = state => {
             window.clickMessage = null
-            const send = action => () => { window.clickMessage = {action, ...view} }
-            window.ui = mountPip({
-                getState: () => view.state, subscribe: () => () => {},
-                accept: send("accept"), waveOff: send("waveOff"),
-                openDetails: () => {}, toggleDetails: send("toggleDetails")
-            }, {listenKeys:false})
-            ui.watch.remove()
-            const button = ui.pill.querySelector('[data-action="accept"]')
-            if (button) button.textContent = view.state.detailsOpen ? "Approve" : "Review"
+            paintOverlay({revision: ++sequence, state, chrome: true, settings: {}})
         }
     }""")
+    print("Using desktop-shell/overlay.mjs in Chrome mode with a TEST preload", flush=True)
     return panel
 
 
@@ -167,13 +143,18 @@ def connected():
                         (not date or state["proposal"]["ghost_fields"][0]["value"] == date))
             return wait(matches)["view"]
 
-        def click(current, label):
-            panel.evaluate("v => paint(v)", current)
+        def paint(current):
+            panel.evaluate("s => paint(s)", current["state"])
+            expect(panel.locator(".pip-watch")).to_be_hidden()
             expect(panel.locator(".pip-pill")).to_have_count(1)
             expect(panel.locator(".pip-pill")).to_contain_text("Simulated")
+            expect(panel.locator(".pip-card blockquote")).to_have_count(0)
+
+        def click(current, label):
+            paint(current)
             panel.get_by_role("button", name=label, exact=True).click()
-            msg = panel.evaluate("window.clickMessage")
-            assert command(msg["action"], msg)
+            action = panel.evaluate("window.clickMessage")
+            assert action and command(action, current)
 
         def review():
             read()
@@ -226,6 +207,8 @@ def connected():
                    and not e["view"]["state"]["detailsOpen"]) == 3
         date.fill("")
         empty = view(details=True)
+        paint(empty)
+        expect(panel.get_by_role("button", name="Approve", exact=True)).to_be_disabled()
         assert not empty["state"]["canApprove"] and not command("accept", empty) and not saves()
         date.fill("2026-12-17")
         edited = view(details=True, date="2026-12-17")

@@ -10,10 +10,11 @@
   --pip-spring: cubic-bezier(.34, 1.56, .64, 1);
   font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
-.pip-dock { position: fixed; left: 50%; bottom: 0; transform: translateX(-50%); z-index: 2147483000; width: max-content; max-width: calc(100vw - 16px);
+.pip-dock { position: fixed; left: 50%; bottom: 0; transform: translateX(-50%); z-index: 2147483000; box-sizing: border-box; width: max-content; max-width: calc(100vw - 16px); /* 8 px gutter each side: mascot, pill and badge never leave the window (#60) */
   display: flex; flex-direction: column; align-items: center; gap: 12px; pointer-events: none; color: var(--pip-text); }
 .pip-dock > * { pointer-events: auto; }
-.pip-row { position: relative; isolation: isolate; display: flex; align-items: flex-end; }
+.pip-row { position: relative; isolation: isolate; display: flex; align-items: flex-end; max-width: 100%; min-width: 0; }
+.pip-mascot { flex: 0 0 auto; }
 /* ambient honey-gold glow behind Pip, sits under pill + mascot */
 .pip-row::before { content: ""; position: absolute; z-index: 0; left: -36px; bottom: -72px; width: 128px; height: 128px; border-radius: 50%; pointer-events: none;
   background: radial-gradient(circle, rgba(244,211,107,.70) 0%, rgba(244,211,107,.30) 42%, rgba(244,211,107,0) 70%); opacity: 0; transition: opacity .5s; }
@@ -110,21 +111,25 @@
 .pip-gear .brille .glint { animation: pip-glint 2.4s ease-in-out infinite; }
 
 /* ---------- Pill ---------- */
-.pip-pill { position: relative; z-index: 2; display: flex; align-items: center; gap: 8px; max-width: 720px; min-height: 48px; box-sizing: border-box; padding: 0 8px 0 18px;
-  margin-bottom: 12px; background: var(--pip-surface); color: var(--pip-text); border: 1px solid var(--pip-line); border-radius: 999px; font-size: 14.5px; white-space: nowrap;
+/* Wide windows: one compact line. Narrow windows: the pill shrinks to the space beside Pip and its parts wrap onto a second line
+   (label first, then buttons, hint and the Simulated badge) instead of running off the screen (#60). */
+.pip-pill { position: relative; z-index: 2; display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; max-width: 720px; min-height: 48px; box-sizing: border-box; padding: 6px 8px 6px 18px;
+  margin-bottom: 12px; background: var(--pip-surface); color: var(--pip-text); border: 1px solid var(--pip-line); border-radius: 24px; font-size: 14.5px; white-space: normal; overflow-wrap: anywhere;
   box-shadow: 0 16px 36px rgba(59,45,3,.16), 0 2px 6px rgba(59,45,3,.06), 0 0 0 5px rgba(244,211,107,.28); transform-origin: 30% 100%;
   animation: pip-spring-up .5s var(--pip-spring) both; }
 .pip-pill[hidden] { display: none; }
 .pip-pill.fading { animation: pip-fade 2.2s ease-in forwards; }
 .pip-dock[data-mascot=peek] .pip-pill, .pip-dock[data-mascot=working] .pip-pill { box-shadow: 0 16px 36px rgba(59,45,3,.16), 0 2px 6px rgba(59,45,3,.06), 0 0 0 5px rgba(244,211,107,.28); }
-.pip-text { font-weight: 700; margin-right: 4px; }
-.pip-sub { color: var(--pip-muted); max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
-.pip-hint { font-family: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; color: var(--pip-muted); padding: 3px 8px; border-radius: 8px; background: var(--pip-soft); }
-.pip-badge { padding: 2px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 700; background: var(--pip-warn-bg); color: var(--pip-warn-text); }
-.pip-progress { width: 84px; height: 5px; border-radius: 5px; background: #f3ead0; overflow: hidden; }
+.pip-text { font-weight: 700; margin-right: 4px; min-width: 0; max-width: 24em; overflow-wrap: anywhere; line-height: 1.3; }
+.pip-sub { color: var(--pip-muted); flex: 1 1 140px; max-width: 320px; min-width: 0; line-height: 1.3; overflow-wrap: anywhere; }
+/* Narrow / split-screen windows: the label gets its own line so Run + Not now (+ hint + badge) always wrap together as one row. */
+@media (max-width: 760px) { .pip-text, .pip-sub { flex: 1 1 100%; max-width: none; margin-right: 0; } }
+.pip-hint { flex: 0 0 auto; white-space: nowrap; font-family: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; color: var(--pip-muted); padding: 3px 8px; border-radius: 8px; background: var(--pip-soft); }
+.pip-badge { flex: 0 0 auto; white-space: nowrap; padding: 2px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 700; background: var(--pip-warn-bg); color: var(--pip-warn-text); }
+.pip-progress { flex: 0 0 auto; width: 84px; height: 5px; border-radius: 5px; background: #f3ead0; overflow: hidden; }
 .pip-progress i { display: block; height: 100%; border-radius: 5px; background: linear-gradient(90deg, var(--pip-honey), var(--pip-bronze)); transition: width .3s; }
 .pip-progress.indeterminate i { width: 35%; animation: pip-indet 1.1s ease-in-out infinite; }
-.pip-btn { all: unset; box-sizing: border-box; cursor: pointer; padding: 7px 14px; border-radius: 999px; font-size: 13px; font-weight: 650; white-space: nowrap;
+.pip-btn { all: unset; flex: 0 0 auto; box-sizing: border-box; cursor: pointer; padding: 7px 14px; border-radius: 999px; font-size: 13px; font-weight: 650; white-space: nowrap;
   background: var(--pip-soft); color: var(--pip-text); transition: transform .2s var(--pip-spring), box-shadow .2s, background .2s; }
 .pip-btn:hover { background: var(--pip-butter); transform: translateY(-1px); }
 .pip-btn:active { transform: translateY(0) scale(.97); }
@@ -134,7 +139,7 @@
 
 /* ---------- Trust Card: three bands ---------- */
 .pip-card { width: 330px; max-width: calc(100vw - 24px); box-sizing: border-box; background: var(--pip-surface); color: var(--pip-text); border: 1px solid #eae1bf; border-radius: 22px;
-  overflow: hidden; font-size: 13px; line-height: 1.4; box-shadow: 0 22px 50px rgba(59,45,3,.16), 0 0 0 6px rgba(244,211,107,.22);
+  overflow-x: hidden; overflow-y: auto; max-height: calc(100vh - 150px); overflow-wrap: anywhere; font-size: 13px; line-height: 1.4; box-shadow: 0 22px 50px rgba(59,45,3,.16), 0 0 0 6px rgba(244,211,107,.22);
   transform-origin: 50% 100%; animation: pip-spring-up .5s var(--pip-spring) both; }
 .pip-card[hidden] { display: none; }
 .pip-card .band { padding: 11px 18px 12px; border-bottom: 1px solid rgba(107,78,8,.16); }

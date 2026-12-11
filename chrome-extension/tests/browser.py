@@ -147,6 +147,14 @@ def run():
             date.fill("2026-12-22")
             expect(page.locator(".pip-card")).to_contain_text("2026-12-22")
             expect(pill).to_contain_text("2026-12-22")
+            # Test the shared narrow layout with the extension's own shadow styles applied.
+            original_size = page.viewport_size
+            for width in (320, 580, 760, 1080, original_size["width"]):
+                page.set_viewport_size({**original_size, "width": width})
+                for control in (pill, approve, page.locator('[data-action="wave_off"]'),
+                                page.locator(".pip-badge"), page.locator(".pip-card")):
+                    expect(control).to_be_in_viewport(ratio=1)
+            print("PASS review controls, trust card and Simulated badge fit 320–1360px", flush=True)
             shot("custom-reply")
             approve.dblclick()
             expect(page.locator("#status")).to_have_text("Status: Follow-up on 2026-12-22")

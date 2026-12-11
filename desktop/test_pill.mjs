@@ -472,3 +472,53 @@ test("live: full flows against backend/api/server.py honour the contract", { ski
   assert.equal(h.pip.getState().apiSource, "live");
   assert.ok(calls.length >= 8);
 });
+
+// ---- Issue #60: narrow-window pill layout (static guards; the pixel boxes are checked in headless Chrome) ----
+const LONG_REF = "INV-2026-SUPERLONGUNBROKENREFERENCE0000123456789";
+const PILL_CSS = readFileSync(path.join(HERE, "pip.css"), "utf8");
+const PREVIEW_HTML = readFileSync(path.join(HERE, "pill-preview.html"), "utf8");
+const cssRule = (sel) => (PILL_CSS.match(new RegExp("(?:^|\\n)" + sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + " \\{([^}]*)\\}")) || [])[1] || "";
+
+test("pill (#60): shrinks beside Pip and wraps instead of overflowing the window", () => {
+  const pill = cssRule(".pip-pill");
+  assert.match(pill, /flex-wrap:\s*wrap/);
+  assert.match(pill, /min-width:\s*0/);
+  assert.match(pill, /white-space:\s*normal/);
+  assert.match(pill, /overflow-wrap:\s*anywhere/);
+  assert.doesNotMatch(pill, /white-space:\s*nowrap/);
+  assert.match(cssRule(".pip-dock"), /max-width:\s*calc\(100vw - 16px\)/); // 8 px gutter keeps mascot and badge at x >= 0
+  assert.match(cssRule(".pip-row"), /min-width:\s*0/);
+  // actions, hint and badge never shrink or break internally
+  for (const sel of [".pip-btn", ".pip-badge", ".pip-hint"]) assert.match(cssRule(sel), /flex:\s*0 0 auto/, sel);
+  assert.match(cssRule(".pip-badge"), /white-space:\s*nowrap/);
+  assert.match(PILL_CSS, /@media \(max-width: 760px\) \{[^}]*\.pip-text[^}]*flex:\s*1 1 100%/); // label on its own line so Run + Not now stay together
+});
+
+test("details card (#60): long replies and unbroken references wrap and scroll inside the card", () => {
+  const card = cssRule(".pip-card");
+  assert.match(card, /overflow-wrap:\s*anywhere/);
+  assert.match(card, /overflow-x:\s*hidden/);
+  assert.match(card, /overflow-y:\s*auto/);
+  assert.match(card, /max-width:\s*calc\(100vw - 24px\)/);
+  assert.match(card, /max-height:\s*calc\(100vh/);
+});
+
+test("preview (#60): has a long-synthetic-quote case, starts with Watch off and keeps the warm Soft Ambient palette (no teal)", async () => {
+  assert.match(PREVIEW_HTML, /data-case="LONG"/);
+  assert.ok(PREVIEW_HTML.includes(LONG_REF));
+  assert.doesNotMatch(PREVIEW_HTML + PILL_CSS, /#3dd6b5|teal/i);
+  for (const hex of ["#f4d36b", "#b08734", "#6b4e08", "#f5efa6", "#3b2d03"]) assert.ok(PILL_CSS.toLowerCase().includes(hex), hex);
+  // no contract validator here: pill_text of a 48-char reference exceeds the 48-char schema cap, which only a synthetic stress case can hit
+  const h = harness({ api: createApiClient({ mode: "mock" }) });
+  assert.equal(h.pip.getState().watching, false); // Watch starts off
+  h.pip.setWatching(true);
+  await h.pip.notice({ ...CASES["INV-118"], case_id: LONG_REF, visible_text: "Finance is reviewing this with the framework agreement and the credit note, so we cannot commit to a payment date. " + LONG_REF + "-ACCRUAL-ADJUSTMENT" });
+  const s = h.pip.getState();
+  const v = pillView(s);
+  assert.equal(s.mode, MODES.OFFER);
+  assert.ok(v.text.includes(LONG_REF), "full unbroken reference stays in the label");
+  assert.equal(v.badge, "Simulated");
+  assert.deepEqual(v.buttons.map((b) => b.label), ["Run", "Not now"]);
+  h.key("ArrowUp", { altKey: true });
+  assert.ok(cardView(h.pip.getState()).quote.includes(LONG_REF));
+});

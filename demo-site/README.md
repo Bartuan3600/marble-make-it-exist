@@ -55,7 +55,7 @@ Use the restore line only in this fresh checkout before the site merges. Once me
 
 ## Scope and future hosting
 
-- The build allowlists shared browser notice and ghost modules, the desktop mock and pill view, two synthetic case records and selected Pip pixel sprites. It checks the reference desk, trace provenance and shared schemas. No live client is bundled. The path strings used by the mock are in-process dispatch keys.
+- The build allowlists shared browser notice and ghost modules, the desktop mock and pill view, two synthetic case records and the inline German Shepherd Pip drawing (Soft Ambient palette, generated at build time). It checks the reference desk, trace provenance and shared schemas. No live client is bundled. The path strings used by the mock are in-process dispatch keys.
 - The desk date is fixed to 7 December 2026. Amounts and due dates are invented display details. The shared desktop mock supplies the proposals. Only the two supported examples are exercised. Receipt verification reads the local rendered record and checks the case, run and edited value. This does not verify a real payment, email or computer-use run.
 - For a separately approved release, run the tests and copy **only** `demo-site/dist/index.html` into an empty static site directory. Serve as UTF-8 HTML at the root or any subdirectory. Keep the file bytes intact so its script hash matches. Disable HTML rewriting, script injection and analytics. No build-time secrets, runtime environment variables, API proxy or router are needed.
 - Smoke-test Watch, both edited receipts, Undo and draft confirmation on the hosted copy after authorization. Check the network log contains only the document. Until approval keep the file local. The noindex tag is not access control.

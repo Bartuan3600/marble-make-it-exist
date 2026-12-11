@@ -7,6 +7,7 @@ let finished = false;
 let lastMode;
 let warnTimer;
 const activity = [];
+bridge.onChromeActivity?.(({ caseId, title, detail }) => logActivity(caseId + " · " + title, detail));
 
 function save() {
   bridge.save(preferences).catch(() => warn("Couldn’t save preferences on this device."));
@@ -43,9 +44,11 @@ function record(s) {
   lastMode = s.mode;
   const title = { done: "Run simulated", undone: "Simulation undone", waved_off: "Waved off", error: "Run failed" }[s.mode];
   if (!title) return;
+  logActivity(s.proposal.case_id + " · " + title, s.mode === "done" ? s.receipt.receipt_text : s.note);
+}
+function logActivity(title, detail) {
   activity.unshift({
-    title: s.proposal.case_id + " · " + title,
-    detail: s.mode === "done" ? s.receipt.receipt_text : s.note,
+    title, detail,
     time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
   });
   activity.length = Math.min(20, activity.length);
@@ -71,7 +74,7 @@ function coach() {
   if (state.mode === "confirm_send") return lesson(5, "Keep the draft", "Choose Keep draft to get a simulated receipt. Pip cannot send mail.");
   if (state.mode === "running") return lesson(5, "Running…", "Pip is waiting for the local simulation.");
   if (state.mode === "offer") {
-    if (!state.detailsOpen) return lesson(4, "Inspect the offer", "Click the little green face below. Check the evidence and suggested value.");
+    if (!state.detailsOpen) return lesson(4, "Inspect the offer", "Click the little Pip face below. Check the evidence and suggested value.");
     return lesson(5, "Make it yours", "Edit the highlighted field if you like. Choose Run in the floating pill to simulate the result.");
   }
   const available = [...document.querySelectorAll("#queue button")].reverse()

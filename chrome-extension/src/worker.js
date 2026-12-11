@@ -25,7 +25,7 @@ async function activate(tab) {
   await Promise.all([
     chrome.action.setBadgeText({ tabId: tab.id, text }),
     chrome.action.setTitle({ tabId: tab.id, title }),
-    chrome.action.setBadgeBackgroundColor({ tabId: tab.id, color: "#136451" })
+    chrome.action.setBadgeBackgroundColor({ tabId: tab.id, color: "#6b4e08" })
   ]);
 }
 

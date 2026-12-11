@@ -18,10 +18,10 @@ def pixel(x, y):
     if radius > 15.8:
         return (0, 0, 0, 0)
     if radius > 14 or math.hypot(abs(x - 16) - 5, y - 16) < 2:
-        return (12, 38, 32, 255)
+        return (59, 45, 3, 255)
     if math.hypot(x - 11, y - 9) < 5:
-        return (168, 242, 224, 255)
-    return (61, 214, 181, 255)
+        return (244, 211, 107, 255)
+    return (176, 135, 52, 255)
 
 
 def icon(n):

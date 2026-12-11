@@ -1,18 +1,15 @@
 :host { line-height: 1.4; }
 * { box-sizing: border-box; }
 .pip-watch { font-family: inherit; line-height: 1.5; padding: 6px 11px; }
-.pip-watch:focus-visible { outline: 3px solid var(--pip-bronze); outline-offset: 3px; }
-.pip-pill { max-width: calc(100vw - 80px); }
-.pip-mascot { flex-shrink: 0; }
+.pip-watch:focus-visible { outline: 3px solid var(--pip-bronze, #6b4e08); outline-offset: 3px; }
 .pip-dock[data-mode="offer"] .pip-text { cursor: pointer; }
-.pip-card { width: min(285px, calc(100vw - 32px)); max-height: 45vh; overflow-y: auto; overflow-wrap: anywhere; }
+.pip-card { width: min(285px, calc(100vw - 32px)); max-height: min(45vh, calc(100vh - 150px)); }
+.pip-card .why { line-height: 1.45; }
 .pip-card .what { white-space: pre-line; }
 .pip-card .band.what .main + .main { color: var(--pip-bronze); font-weight: 650; }
 .pip-hint { font-variant-numeric: tabular-nums; }
 .pip-dock[data-mode="off"], .pip-dock[data-mode="watching"] { visibility: hidden; }
 @media (max-width: 580px) {
-  .pip-pill { gap: 5px; flex-wrap: wrap; border-radius: 17px; white-space: normal; }
-  .pip-hint { display: none; }
   .pip-watch { top: 5px; right: 6px; font-size: 11px; }
 }
 @media (min-width: 1080px) {

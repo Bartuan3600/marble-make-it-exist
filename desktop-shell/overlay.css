@@ -2,35 +2,37 @@ html, body { margin: 0; overflow: hidden; background: transparent; user-select: 
 .still * { transition: none !important; animation: none !important; }
 .pip-watch {
   top: auto; right: 14px; bottom: 10px; height: 36px; padding: 5px 12px;
-  font: 600 12px/1.2 "Segoe UI", system-ui; box-shadow: 0 3px 12px #11282230;
+  font: 650 12px/1.2 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; box-shadow: 0 8px 22px rgba(107,78,8,.16);
 }
 .pip-watch::before {
-  content: "MOCK"; color: #b7c1ca; border-right: 1px solid #49515b;
+  content: "DESK"; color: var(--pip-bronze, #6b4e08); font-weight: 800; border-right: 1px solid var(--pip-line, #eae1bf);
   padding-right: 8px; font-size: 10px; letter-spacing: 0.06em;
 }
 .pip-watch .track { flex: none; }
-.pip-watch[aria-checked=true]::before { color: #85decf; }
+.pip-watch[hidden] { display: none; }
+.pip-watch[aria-checked=true]::before { color: var(--pip-ink, #3b2d03); }
 .pip-dock { left: 0; width: 100%; transform: none; }
 .pip-row { pointer-events: none; }
 .pip-row > * { pointer-events: auto; }
 .pip-pill { gap: 9px; padding: 6px 9px 6px 15px; margin-bottom: 7px; max-width: 482px; }
 .pip-sub { max-width: 270px; white-space: normal; line-height: 1.35; }
 .pip-btn { padding: 6px 12px; }
-.pip-pill .pip-hint { color: #c3ccda; }
 .pip-text { letter-spacing: .01em; }
 .pip-card {
   position: absolute; right: 24px; bottom: 76px;
-  width: 290px; max-height: 325px; overflow-y: auto; padding: 14px 16px;
+  width: 290px; max-height: 325px; overflow-y: auto; padding: 0;
   line-height: 1.5; font-size: 13px; overflow-wrap: anywhere;
 }
-.pip-card .what div + div { color: #8fe5cd; }
-.pip-card .src { color: #adb9c7; }
-.pip-card blockquote { color: #aeb8c7; margin: 8px 0 10px; }
 .pip-dock[data-mode=offer] .pip-text { cursor: pointer; }
 .pip-dock[data-mode=confirm_send] .pip-sub,
 .pip-btn[data-action=confirm_send] { display: none; }
-.pip-dock[data-mode=confirm_send] .pip-btn { background: var(--pip-teal); color: var(--pip-ink); }
+.pip-dock[data-mode=confirm_send] .pip-btn { background: var(--pip-bronze, #6b4e08); color: #fffdf6; }
 @media (max-width: 920px) {
   .pip-row { margin-right: 190px; }
   .pip-hint { display: none; }
 }
+.chrome .pip-row { margin-right: 0; }
+.chrome .pip-pill { max-width: min(590px, calc(100vw - 90px)); }
+.chrome .pip-btn:disabled { cursor: default; opacity: .55; }
+/* Keep details at the opposite edge from the desk's left-aligned date field. */
+.chrome .pip-card { right: 12px; bottom: 66px; }

@@ -6,13 +6,15 @@
   <title>Pip — Desktop Companion & Bottom-Edge Pill</title>
   <link rel="stylesheet" href="./pip.css" />
   <style>
-    body { margin: 0; min-height: 100vh; background: #101215; color: #e7eaee; font-family: Inter, -apple-system, "Segoe UI", sans-serif; }
-    .demo { max-width: 560px; margin: 64px auto 0; padding: 18px 20px; border: 1px dashed #2e3440; border-radius: 12px; font-size: 13px; line-height: 1.5; color: #9aa3b2; }
-    .demo h1 { margin: 0 0 6px; font-size: 16px; color: #fff; }
+    body { margin: 0; min-height: 100vh; background: #f5efa6; background-image: radial-gradient(ellipse at 50% 100%, rgba(244,211,107,.55), rgba(245,239,166,0) 70%); color: #3b2d03; font-family: Inter, -apple-system, "Segoe UI", sans-serif; overflow-x: hidden; }
+    .demo { box-sizing: border-box; max-width: 560px; width: calc(100vw - 24px); margin: 64px auto 0; padding: 18px 20px; border: 1px solid #eae1bf; background: #fffdf6; border-radius: 18px; box-shadow: 0 10px 30px rgba(107,78,8,.10); font-size: 13px; line-height: 1.5; color: #6b5832; overflow-wrap: anywhere; }
+    .demo h1 { margin: 0 0 6px; font-size: 16px; color: #3b2d03; }
     .demo .row { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
-    .demo button { cursor: pointer; padding: 5px 10px; border-radius: 8px; border: 1px solid #2e3440; background: #1c2026; color: #e7eaee; font: inherit; }
-    .demo code, .demo kbd { color: #3dd6b5; }
-    .status { font-size: 12px; color: #7e8796; }
+    .demo button { cursor: pointer; padding: 5px 12px; border-radius: 999px; border: 1px solid #eae1bf; background: #f7f1d8; color: #3b2d03; font: inherit; }
+    .demo button:hover { background: #f5efa6; }
+    .demo button:focus-visible { outline: 2px solid #6b4e08; outline-offset: 2px; }
+    .demo code, .demo kbd { color: #6b4e08; }
+    .status { font-size: 12px; color: #6b5832; }
   </style>
 </head>
 <body>
@@ -23,6 +25,7 @@
       <button data-case="INV-204">INV-204 · reply names a date</button>
       <button data-case="INV-118">INV-118 · no date → draft + Confirm &amp; Send</button>
       <button data-case="P-104">P-104 · inactive vendor → mid-run ask</button>
+      <button data-case="LONG">Long reply + unbroken reference (narrow-window stress test)</button>
       <button data-case="typing">User is typing (stays silent)</button>
     </div>
     <div>Keys while Pip is visible: <kbd>⌥→</kbd> accept · <kbd>⌥←</kbd>/<kbd>Esc</kbd> wave off · <kbd>⌥↑</kbd> details · <kbd>⌥↓</kbd> other · <kbd>⌥Space</kbd> note</div>
@@ -52,6 +55,8 @@
       "INV-204": { workflow_hint: "invoice-follow-up", case_id: "INV-204", case_title: "Northwind Ltd", visible_text: "We will pay this Friday, 11 December.", reply_visible: true, idle_ms: 800, user_typing: false },
       "INV-118": { workflow_hint: "invoice-follow-up", case_id: "INV-118", case_title: "Alder Studio", visible_text: "We are looking into this and expect to pay soon.", reply_visible: true, idle_ms: 800, user_typing: false },
       "P-104": { workflow_hint: "purchase-routing", case_id: "P-104", case_title: "Standing desks", visible_text: "Preferred vendor Copper Fern is Inactive; Lunar Birch is Active.", facts_visible: true, idle_ms: 800, user_typing: false },
+      // Stress test for narrow / split-screen windows (issue #60): unbroken reference + long unfamiliar reply.
+      LONG: { workflow_hint: "invoice-follow-up", case_id: "INV-2026-SUPERLONGUNBROKENREFERENCE0000123456789", case_title: "Northwind Ltd", visible_text: "Thanks for chasing. Finance is reviewing this together with the framework agreement, the Q4 purchase order amendments and the pending credit note from our Rotterdam subsidiary, so we cannot commit to a payment date before the audit committee has signed off on the consolidated accrual schedule INV-2026-SUPERLONGUNBROKENREFERENCE0000123456789-ACCRUAL-ADJUSTMENT.", reply_visible: true, idle_ms: 800, user_typing: false },
       typing: { workflow_hint: "invoice-follow-up", case_id: "INV-204", reply_visible: true, idle_ms: 0, user_typing: true },
     };
     for (const b of document.querySelectorAll("[data-case]")) {

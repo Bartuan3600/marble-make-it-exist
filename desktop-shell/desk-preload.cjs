@@ -6,4 +6,5 @@ contextBridge.exposeInMainWorld("pipDesk", {
   windowAction: action => ipcRenderer.send("pip:window", action),
   mac: process.platform === "darwin",
   onAction: fn => ipcRenderer.on("pip:action", (_, action, revision) => fn(action, revision)),
+  onChromeActivity: fn => { ipcRenderer.on("pip:chrome-activity", (_, item) => fn(item)); },
 });
