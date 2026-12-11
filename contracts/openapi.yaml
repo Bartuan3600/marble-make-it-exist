@@ -34,6 +34,64 @@ paths:
             application/json:
               schema:
                 $ref: "./schemas.json#/$defs/Proposal"
+  /api/v1/observe:
+    post:
+      summary: Record observed user steps (metadata only, no screenshots); body is one StepEvent or {events:[StepEvent]}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "./schemas.json#/$defs/StepEvent"
+                - $ref: "./schemas.json#/$defs/StepBatch"
+      responses:
+        "200":
+          description: Number of accepted steps
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas.json#/$defs/ObserveResponse"
+  /api/v1/outcome:
+    post:
+      summary: Report what the user did with a proposal or a learned item (accepted, waved off, edited, answered, undone, confirm or undo learning)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./schemas.json#/$defs/OutcomeEvent"
+      responses:
+        "200":
+          description: Outcome recorded
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas.json#/$defs/OutcomeResponse"
+  /api/v1/routines:
+    get:
+      summary: List routine cards (id, title, version, status, trust, options count)
+      responses:
+        "200":
+          description: Array of routine cards
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "./schemas.json#/$defs/RoutineCard"
+  /api/v1/learned:
+    get:
+      summary: List items Pip learned from the user's answers
+      responses:
+        "200":
+          description: Array of learned items
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "./schemas.json#/$defs/LearnedItem"
   /api/v1/execute:
     post:
       summary: Execute an approved (optionally edited) proposal via CUA, browser, or mock runner
