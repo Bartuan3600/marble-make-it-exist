@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Pip — Bottom-Edge Mascot Pill Preview</title>
+  <style>
+    :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { margin: 0; min-height: 100vh; background: #14161a; color: #f4f5f7; display: flex; align-items: center; justify-content: center; }
+    .hint { max-width: 460px; color: #9aa3b2; font-size: 14px; line-height: 1.5; text-align: center; }
+    .dock { position: fixed; left: 50%; bottom: 0; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; }
+    .card { width: 280px; background: #1c2026; border: 1px solid #2e3440; border-radius: 12px; padding: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.45); display: none; }
+    .card.open { display: block; }
+    .card h4 { margin: 0 0 4px; font-size: 13px; color: #fff; }
+    .card p { margin: 0 0 6px; font-size: 12px; color: #b7c0ce; }
+    .card .src { font-size: 11px; color: #7e8796; }
+    .pill-row { display: flex; align-items: flex-end; gap: 8px; }
+    .mascot { width: 42px; height: 26px; border-radius: 26px 26px 0 0; background: #f59e0b; border: 0; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; }
+    .eye { width: 4px; height: 4px; border-radius: 50%; background: #14161a; }
+    .pill { background: #1c2026; border: 1px solid #2e3440; border-bottom: 0; border-radius: 14px 14px 0 0; padding: 7px 12px; font-size: 13px; display: flex; align-items: center; gap: 10px; }
+    button.act { background: #2b313c; color: #fff; border: 0; border-radius: 6px; padding: 4px 8px; font-size: 12px; cursor: pointer; }
+    button.act.primary { background: #f59e0b; color: #14161a; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="hint">
+    <strong>Pip Desktop Shell (Stub)</strong><br />
+    Click the bottom mascot to toggle <strong>Watching</strong> (starts OFF), then test live calls against <code>/api/v1/notice</code> and <code>/api/v1/execute</code>.
+  </div>
+
+  <div class="dock">
+    <div id="card" class="card">
+      <h4 id="card-what"></h4>
+      <p id="card-why"></p>
+      <div id="card-src" class="src"></div>
+      <div id="card-actions" style="margin-top:10px; display:flex; gap:6px;"></div>
+    </div>
+    <div class="pill-row">
+      <button id="mascot" class="mascot" title="Toggle Pip Watching">
+        <span class="eye"></span><span class="eye"></span>
+      </button>
+      <div class="pill">
+        <span id="pill-label">Watching: OFF</span>
+        <button id="demo-trigger" class="act" style="display:none;">Simulate INV-118</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const API = "http://127.0.0.1:8000";
+    let watching = false;
+    let activeProposal = null;
+    let activeRun = null;
+
+    const mascot = document.getElementById("mascot");
+    const pillLabel = document.getElementById("pill-label");
+    const demoTrigger = document.getElementById("demo-trigger");
+    const card = document.getElementById("card");
+    const cardWhat = document.getElementById("card-what");
+    const cardWhy = document.getElementById("card-why");
+    const cardSrc = document.getElementById("card-src");
+    const cardActions = document.getElementById("card-actions");
+
+    mascot.addEventListener("click", () => {
+      watching = !watching;
+      pillLabel.textContent = watching ? "Watching: ON (quiet)" : "Watching: OFF";
+      demoTrigger.style.display = watching ? "inline-block" : "none";
+      if (!watching) card.classList.remove("open");
+    });
+
+    demoTrigger.addEventListener("click", async () => {
+      const res = await fetch(`${API}/api/v1/notice`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: "desktop-preview",
+          surface: "desktop",
+          workflow_hint: "invoice-follow-up",
+          case_id: "INV-118",
+          case_title: "Alder Studio",
+          visible_text: "We are looking into this and expect to pay soon.",
+          reply_visible: true,
+          idle_ms: 800,
+          user_typing: false,
+        }),
+      });
+      activeProposal = await res.json();
+      pillLabel.textContent = activeProposal.pill_text || "Quiet";
+      cardWhat.textContent = activeProposal.what;
+      cardWhy.textContent = `"${activeProposal.evidence_quote}" — ${activeProposal.why}`;
+      cardSrc.textContent = activeProposal.source_summary;
+      cardActions.innerHTML = "";
+      const runBtn = document.createElement("button");
+      runBtn.className = "act primary";
+      runBtn.textContent = "Run";
+      runBtn.onclick = runProposal;
+      const escBtn = document.createElement("button");
+      escBtn.className = "act";
+      escBtn.textContent = "Wave off (Esc)";
+      escBtn.onclick = () => { card.classList.remove("open"); pillLabel.textContent = "OK, won't ask again"; };
+      cardActions.append(runBtn, escBtn);
+      card.classList.add("open");
+    });
+
+    async function runProposal() {
+      const res = await fetch(`${API}/api/v1/execute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          proposal_id: activeProposal.proposal_id,
+          workflow_id: activeProposal.workflow_id,
+          case_id: activeProposal.case_id,
+          action_type: activeProposal.action_type,
+        }),
+      });
+      activeRun = await res.json();
+      pillLabel.textContent = activeRun.receipt_text;
+      cardActions.innerHTML = "";
+      if (activeRun.status === "awaiting_send_confirmation") {
+        const confirmBtn = document.createElement("button");
+        confirmBtn.className = "act primary";
+        confirmBtn.textContent = "Confirm & Send";
+        confirmBtn.onclick = async () => {
+          const r = await fetch(`${API}/api/v1/confirm-send`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ run_id: activeRun.run_id, confirmed: true }),
+          });
+          const done = await r.json();
+          pillLabel.textContent = done.receipt_text;
+          card.classList.remove("open");
+        };
+        cardActions.append(confirmBtn);
+      }
+    }
+  </script>
+</body>
+</html>

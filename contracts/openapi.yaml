@@ -1,0 +1,84 @@
+openapi: 3.1.0
+info:
+  title: Pip Task Autocomplete API
+  version: 0.1.0
+  description: Shared local HTTP API connecting Pip desktop mascot, browser overlay, Recall store, and CUA executor.
+servers:
+  - url: http://127.0.0.1:8000
+paths:
+  /api/v1/health:
+    get:
+      summary: Service health and active mode (MOCK_MODE / executor / telemetry)
+      responses:
+        "200":
+          description: Service status JSON
+  /api/v1/playbooks:
+    get:
+      summary: List seeded and versioned workflow playbooks
+      responses:
+        "200":
+          description: Array of playbooks
+  /api/v1/notice:
+    post:
+      summary: Evaluate a NoticeEvent and return either stay_silent or a Proposal with ghost fields
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./schemas.json#/$defs/NoticeEvent"
+      responses:
+        "200":
+          description: Proposal response
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas.json#/$defs/Proposal"
+  /api/v1/execute:
+    post:
+      summary: Execute an approved (optionally edited) proposal via CUA, browser, or mock runner
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./schemas.json#/$defs/ExecutionRequest"
+      responses:
+        "200":
+          description: Execution receipt (done, awaiting_send_confirmation, or needs_user_input)
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas.json#/$defs/ExecutionReceipt"
+  /api/v1/confirm-send:
+    post:
+      summary: Confirm or cancel sending a prepared email draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./schemas.json#/$defs/ConfirmSendRequest"
+      responses:
+        "200":
+          description: Updated execution receipt
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas.json#/$defs/ExecutionReceipt"
+  /api/v1/undo:
+    post:
+      summary: Revert the last reversible form action using an undo token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./schemas.json#/$defs/UndoRequest"
+      responses:
+        "200":
+          description: Undo confirmation receipt
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas.json#/$defs/ExecutionReceipt"
