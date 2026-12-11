@@ -6,6 +6,7 @@ Only short lines are stored (MAX_TEXT chars); never screenshots or full page tex
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
@@ -15,7 +16,10 @@ from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
 KINDS = ("noticed", "offered", "held_back", "accepted", "waved_off", "edited", "answered", "finished", "undone",
-         "learned")
+         "learned", "note", "step")
+STEP_KINDS = ("open", "read", "click", "type", "save", "switch")  # StepEvent.kind (contract PR #48)
+MAX_ROWS = int(os.environ.get("PIP_DIARY_MAX_ROWS", "") or 20000)  # cap for the in-memory diary
+MAX_SCREENS = 500
 OUTCOME_KINDS = ("accepted", "edited", "answered", "finished", "undone", "waved_off")
 MAX_TEXT = 160
 
@@ -30,7 +34,8 @@ CREATE TABLE IF NOT EXISTS diary (
     routine_id  TEXT,
     option_id   TEXT,
     action_type TEXT,
-    proposal_id TEXT
+    proposal_id TEXT,
+    detail      TEXT
 );
 CREATE INDEX IF NOT EXISTS diary_session ON diary(session_id, id);
 """
@@ -41,28 +46,48 @@ def short(text: Any, limit: int = MAX_TEXT) -> str:
     return t if len(t) <= limit else t[: limit - 1].rstrip() + "…"
 
 
+def _detail_json(detail: Optional[dict]) -> Optional[str]:
+    """Short JSON: every value clipped to 120 chars; None when still too long."""
+    if not detail:
+        return None
+    clipped = {str(k)[:40]: (short(v, 120) if isinstance(v, str) else v) for k, v in detail.items()
+               if isinstance(v, (str, int, float, bool)) or v is None}
+    raw = json.dumps(clipped, ensure_ascii=False)
+    return raw if len(raw) <= 600 else None
+
+
 class SessionDiary:
     def __init__(self, path: Optional[str] = None) -> None:
         self.path = path or os.environ.get("PIP_DIARY_PATH", "").strip() or ":memory:"
         self._lock = threading.RLock()
         # Latest offers with their reply text, for learning. Memory only, never written to disk.
         self._recent: "OrderedDict[Tuple[str, str], dict]" = OrderedDict()
+        # Last readable screen text per session + case (for suggested routines). Memory only.
+        self._screens: "OrderedDict[Tuple[str, str], dict]" = OrderedDict()
+        self.max_rows = MAX_ROWS if self.path == ":memory:" else 0
+        self._inserts = 0
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(_SCHEMA)
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(diary)").fetchall()}
+            if "detail" not in cols:  # diaries written before #41
+                self._conn.execute("ALTER TABLE diary ADD COLUMN detail TEXT")
             self._conn.commit()
 
     def add(self, session_id: str, case_id: str, kind: str, text: str = "", *, routine_id: Optional[str] = None,
             option_id: Optional[str] = None, action_type: Optional[str] = None,
-            proposal_id: Optional[str] = None) -> Optional[dict]:
-        """Append one line. An exact repeat of the session's previous line is skipped."""
+            proposal_id: Optional[str] = None, detail: Optional[dict] = None,
+            ts_ms: Optional[int] = None) -> Optional[dict]:
+        """Append one line. An exact repeat of the session's previous line is skipped.
+        `detail`: small structured data (step metadata), stored as JSON, max 600 chars."""
         if kind not in KINDS:
             raise ValueError(f"unknown diary kind {kind!r} (allowed: {', '.join(KINDS)})")
         row = {
-            "session_id": str(session_id or ""), "ts_ms": int(time.time() * 1000), "case_id": str(case_id or ""),
+            "session_id": str(session_id or ""), "ts_ms": int(ts_ms if ts_ms is not None else time.time() * 1000), "case_id": str(case_id or ""),
             "kind": kind, "text": short(text), "routine_id": routine_id, "option_id": option_id,
             "action_type": action_type, "proposal_id": proposal_id,
+            "detail": _detail_json(detail),
         }
         with self._lock:
             last = self._conn.execute(
@@ -75,9 +100,21 @@ class SessionDiary:
             with self._conn:
                 self._conn.execute(
                     "INSERT INTO diary (session_id, ts_ms, case_id, kind, text, routine_id, option_id, action_type,"
-                    " proposal_id) VALUES (:session_id, :ts_ms, :case_id, :kind, :text, :routine_id, :option_id,"
-                    " :action_type, :proposal_id)", row)
+                    " proposal_id, detail) VALUES (:session_id, :ts_ms, :case_id, :kind, :text, :routine_id,"
+                    " :option_id, :action_type, :proposal_id, :detail)", row)
+                self._inserts += 1
+                if self.max_rows and self._inserts % 100 == 0:
+                    self._trim()
         return row
+
+    def _trim(self) -> None:
+        """Keep only the newest `max_rows` lines (in-memory diary only)."""
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM diary WHERE id <= (SELECT MAX(id) FROM diary) - ?", (self.max_rows,))
+
+    def count(self) -> int:
+        with self._lock:
+            return int(self._conn.execute("SELECT COUNT(*) FROM diary").fetchone()[0])
 
     def entries(self, session_id: str, case_id: Optional[str] = None, limit: Optional[int] = None) -> List[Dict[str, Any]]:
         """Oldest first; with `limit`, the most recent `limit` entries."""
@@ -90,6 +127,12 @@ class SessionDiary:
             sql += f" LIMIT {int(limit)}"
         with self._lock:
             rows = [dict(r) for r in self._conn.execute(sql, args).fetchall()]
+        for r in rows:
+            raw = r.get("detail")
+            try:
+                r["detail"] = json.loads(raw) if raw else None
+            except ValueError:
+                r["detail"] = None
         return list(reversed(rows))
 
     def lines(self, session_id: str, limit: int = 20) -> List[str]:
@@ -122,6 +165,26 @@ class SessionDiary:
     def recent_offer(self, session_id: str, case_id: str) -> Optional[dict]:
         with self._lock:
             info = self._recent.get((str(session_id or ""), str(case_id or "")))
+            return dict(info) if info else None
+
+    def update_offer(self, session_id: str, case_id: str, **changes: Any) -> None:
+        with self._lock:
+            info = self._recent.get((str(session_id or ""), str(case_id or "")))
+            if info is not None:
+                info.update(changes)
+
+    def remember_screen(self, session_id: str, case_id: str, info: dict) -> None:
+        """Latest screen text (max 2000 chars) + app/window for one case. Memory only."""
+        with self._lock:
+            key = (str(session_id or ""), str(case_id or ""))
+            self._screens.pop(key, None)
+            self._screens[key] = dict(info, text=str(info.get("text") or "")[:2000])
+            while len(self._screens) > MAX_SCREENS:
+                self._screens.popitem(last=False)
+
+    def screen(self, session_id: str, case_id: str) -> Optional[dict]:
+        with self._lock:
+            info = self._screens.get((str(session_id or ""), str(case_id or "")))
             return dict(info) if info else None
 
 

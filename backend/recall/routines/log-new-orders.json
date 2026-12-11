@@ -1,0 +1,131 @@
+{
+  "schema_version": 1,
+  "id": "log-new-orders",
+  "version": 1,
+  "status": "active",
+  "trust": "ask_first",
+  "confirmed_by_user": true,
+  "learned_from": [],
+  "title": "Log new orders",
+  "question": "What should happen with this order row in the order log?",
+  "ask_model": false,
+  "notes": "Third card (#41): a Numbers/CSV order log on the Mac, synthetic data only. Fields on screen decide, so the model is not asked. Marking a row 'logged' uses route_purchase with queue 'Logged' (an order is a purchase; the row moves to the Logged state), because the contract's action_type enum has no generic set_field yet.",
+  "where": {
+    "surfaces": ["desktop"],
+    "workflow_hint": "unknown",
+    "case_id_pattern": "\\bO-\\d{3,6}\\b",
+    "signals": {
+      "apps": ["Numbers"],
+      "windows": ["Orders", "order log"],
+      "text": ["order", "status", "qty", "customer"]
+    },
+    "min_score": 3
+  },
+  "workflow": {
+    "nodes": [
+      {"id": "read", "label": "Read the order row"},
+      {"id": "log", "label": "Mark the row logged"},
+      {"id": "ask", "label": "Ask for the missing details"}
+    ],
+    "edges": [
+      {"from": "read", "to": "log", "condition": "log_order"},
+      {"from": "read", "to": "ask", "condition": "ask_missing"}
+    ]
+  },
+  "facts": [
+    {"name": "status", "type": "text", "description": "The row's status (new, logged, ...)", "find": ["(?i:status)\\s*[:=]\\s*([A-Za-z]+)"]},
+    {"name": "customer", "type": "text", "description": "Customer name in the row", "find": ["(?i:customer)\\s*[:=]\\s*([^|\\n]+?)\\s*(?:\\||\\n|$)"]},
+    {"name": "item", "type": "text", "description": "Ordered item", "find": ["(?i:item)\\s*[:=]\\s*([^|\\n]+?)\\s*(?:\\||\\n|$)"]},
+    {"name": "amount", "type": "money", "description": "Order total in euro", "find": ["(?i:amount)\\s*[:=]\\s*€?\\s*(\\d[\\d,.]*)"]}
+  ],
+  "options": [
+    {
+      "id": "already_logged",
+      "label": "Already logged",
+      "when": "The row's status is already logged.",
+      "precedence": 30,
+      "origin": "added by team (synthetic order log)",
+      "cues": {"facts": [{"fact": "status", "equals": "logged"}]},
+      "quote_from": "status",
+      "action": {"type": "none", "silent_reason": "already_logged"},
+      "why": "already logged",
+      "examples": [
+        {"case_id": "O-1040", "says": "Order O-1040 | Customer: Fern Workshop | Item: Oak shelf | Qty: 2 | Amount: €240 | Status: logged", "expect": "already_logged", "not": "log_order", "source": "team: synthetic"}
+      ]
+    },
+    {
+      "id": "ask_missing",
+      "label": "Ask for missing details",
+      "when": "The row is new but a field (customer, item, qty or amount) is empty.",
+      "precedence": 20,
+      "origin": "added by team (synthetic order log)",
+      "always_ask": true,
+      "safe_when_unsure": true,
+      "cues": {
+        "facts": [{"fact": "status", "equals": "new"}],
+        "any": ["re:(?i:customer|item|qty|amount)\\s*[:=]\\s*(?=\\||\\n|$)"]
+      },
+      "quote_from": "cue",
+      "action": {
+        "type": "draft_reminder",
+        "template": "Hello,\n\nOrder {case_id} in our order log is missing some details. Could you send them so we can log the order?\n\nThanks"
+      },
+      "pill": "Ask about missing details {case_id}",
+      "what": "Draft a note asking for the missing details of {case_id}",
+      "why": "A field in the row is empty → ask before logging",
+      "ask": "Field missing. Ask about {case_id}",
+      "alternatives": ["Mark logged"],
+      "examples": [
+        {"case_id": "O-1043", "says": "Order O-1043 | Customer: Heron Print | Item: Desk lamp | Qty: 1 | Amount: | Status: new", "expect": "ask_missing", "not": "log_order", "source": "team: synthetic"},
+        {"case_id": "O-1044", "says": "Order O-1044 | Customer: | Item: Birch stool | Qty: 4 | Amount: €180 | Status: new", "expect": "ask_missing", "source": "team: synthetic"}
+      ]
+    },
+    {
+      "id": "log_order",
+      "label": "Mark logged",
+      "when": "The row is new and customer, item and amount are all filled in.",
+      "precedence": 10,
+      "origin": "added by team (synthetic order log)",
+      "cues": {
+        "facts": [
+          {"fact": "status", "equals": "new"},
+          {"fact": "customer", "is": "present"},
+          {"fact": "item", "is": "present"},
+          {"fact": "amount", "is": "present"}
+        ],
+        "never_if": ["re:(?i:customer|item|qty|amount)\\s*[:=]\\s*(?=\\||\\n|$)"]
+      },
+      "quote_from": "status",
+      "action": {"type": "route_purchase", "queue": "Logged"},
+      "pill": "Mark {case_id} logged",
+      "what": "Mark {case_id} → {queue}",
+      "why": "Status is new and every field is filled → mark logged",
+      "ask": "Mark {case_id} logged",
+      "alternatives": ["Ask for missing details"],
+      "examples": [
+        {"case_id": "O-1042", "says": "Order O-1042 | Customer: Fern Workshop | Item: Oak shelf | Qty: 2 | Amount: €240 | Status: new", "expect": "log_order", "source": "team: synthetic"},
+        {"case_id": "O-1045", "says": "Orders.numbers\nOrder O-1045 | Customer: Alder Studio | Item: Linen curtains | Qty: 3 | Amount: €96.50 | Status: New", "expect": "log_order", "source": "team: synthetic, other wording"}
+      ]
+    },
+    {
+      "id": "none_of_these",
+      "label": "None of these",
+      "when": "The row is neither new nor logged, or cannot be read.",
+      "precedence": 0,
+      "catch_all": true,
+      "action": {"type": "none", "silent_reason": "no_option_fits"},
+      "why": "no option fits this row",
+      "examples": [
+        {"case_id": "O-1046", "says": "Order O-1046 | Customer: Moss Kite | Item: Pine bench | Qty: 1 | Amount: €310 | Status: cancelled", "expect": "none_of_these", "source": "team: synthetic"}
+      ]
+    }
+  ],
+  "limits": {
+    "text_required": true,
+    "hidden_reason": "no_readable_text",
+    "required_facts": ["status"],
+    "missing_facts_reason": "no_option_fits",
+    "confirm_before_sending": true
+  },
+  "thresholds": {"offer": 0.8, "ask": 0.5}
+}
