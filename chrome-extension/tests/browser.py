@@ -11,6 +11,7 @@ from zipfile import ZipFile
 
 from playwright.sync_api import sync_playwright, expect
 from toolbar import invoke, pin
+from replies import exercise_replies
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
@@ -119,6 +120,33 @@ def run():
         body = page.locator("#body")
 
         with serve(create_server(HOST, API_PORT)):
+            fresh()
+            expect(page.locator("#pip-try-reply")).to_have_count(0)
+            watch.click()
+
+            def inspect_offer(field, value, quote):
+                expect(review).to_be_visible()
+                review.click()
+                expect(approve).to_be_visible()
+                expect(page.locator(".pip-card blockquote")).to_contain_text(quote)
+                return approve.element_handle()
+
+            def cancelled(stale):
+                expect(pill).to_be_hidden()
+                assert not stale.evaluate("el => el.isConnected")
+                assert not saves()
+
+            exercise_replies(page, notices=notices, waiting=waiting, resume=resume,
+                             inspect_offer=inspect_offer, cancelled=cancelled, saves=saves)
+            date.fill("2026-12-22")
+            expect(page.locator(".pip-card")).to_contain_text("2026-12-22")
+            expect(pill).to_contain_text("2026-12-22")
+            shot("custom-reply")
+            approve.dblclick()
+            expect(page.locator("#status")).to_have_text("Status: Follow-up on 2026-12-22")
+            assert saves() == ["saveDate"]
+            print("PASS custom reply · edited 22 Dec, exactly one verified Save", flush=True)
+            events.clear()
             fresh(False)
             shot("01-original")
             toolbar()
@@ -270,6 +298,15 @@ def run():
         before = len(events)
         fresh()
         watch.click()
+        page.locator("#queue button", has_text="INV-204").click()
+        page.locator("#pip-try-reply").click()
+        page.locator("#pip-practice-reply").fill("We'll pay on 16 December.")
+        page.locator("#pip-check-reply").click()
+        expect(page.locator("#pip-reply-status")).to_contain_text("Local check unavailable")
+        expect(pill).to_be_hidden()
+        assert not saves()
+        page.locator("#pip-original-reply").click()
+        page.wait_for_timeout(1100)
         preview()
         expect(watch).to_contain_text("Offline mock")
         date.fill("2026-12-18")

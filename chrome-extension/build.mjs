@@ -31,7 +31,7 @@ const shared = [
 ];
 const allowed = new Set([...shared.map(p => "../" + p),
   "src/worker.js", "src/inject.js", "src/config.js", "src/desk.js", "src/notice.js", "src/surface.css",
-  "src/relay.js", "src/paired.js", "bridge/protocol.mjs", "bridge/channel.mjs"
+  "src/relay.js", "src/paired.js", "src/reply.js", "bridge/protocol.mjs", "bridge/channel.mjs"
 ].map(p => resolve(p)));
 const mode = process.argv[2] || "standalone";
 const transport = { standalone: "off", "--paired": "native", "--loopback-test": "loopback" }[mode];

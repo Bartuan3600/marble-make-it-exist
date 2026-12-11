@@ -1,4 +1,4 @@
-import { createNoticeDetector, MIN_IDLE_MS } from "../../browser/notice.js";
+import { createNoticeDetector, MIN_IDLE_MS, TYPING_HOLD_MS } from "../../browser/notice.js";
 import { GHOST_CSS } from "../../browser/ghost-overlay.js";
 import { mountPip } from "../../desktop/pip-ui.mjs";
 import { initialState } from "../../desktop/pill-state.mjs";
@@ -29,7 +29,8 @@ function mount() {
   css.textContent = desktopCss.replace(":root", ":host") + surfaceCss;
   root.append(css);
   const ghosts = document.createElement("style");
-  ghosts.textContent = GHOST_CSS;
+  ghosts.textContent = GHOST_CSS +
+    "#case:has(> #pip-reply-editor[data-editing]) > :is(#read,#msg){display:none}";
   document.head.append(ghosts);
   document.body.append(host);
 
@@ -40,7 +41,13 @@ function mount() {
   let paint, desktop;
   const detector = createNoticeDetector({
     sessionId: "extension-" + crypto.randomUUID(), getSnapshot: desk.snapshot, send: notice,
-    setTimer: (fn, delay) => setTimeout(fn, Math.max(delay, MIN_IDLE_MS) + 16)
+    setTimer: (fn, delay) => setTimeout(fn, Math.max(delay,
+      desk.submission && detector.isTyping() ? TYPING_HOLD_MS : MIN_IDLE_MS) + 16),
+    onSuppressed(reason) {
+      if (reason === "case_waved_off") desk.feedback("Pip is muted for this invoice in this tab.");
+      else if (reason === "case_cooldown") desk.feedback("Pip is taking a short break on this invoice.", true);
+      else if (reason === "user_typing") desk.feedback("Paused while you type.", true);
+    }
   });
   const get = selector => root.querySelector(selector);
   const current = id => state.watching && mine() && desk.snapshot()?.caseId === id;
@@ -76,6 +83,7 @@ function mount() {
     what.firstElementChild.textContent = label + " · " + state.proposal.case_id;
     const value = preview.value().trim();
     what.lastElementChild.textContent = value.length > 95 ? value.slice(0, 94) + "…" : value || "Enter a value in the form";
+    if (preview.input.type === "date") get(".pip-text").textContent = value ? "Save " + value + "?" : "Choose a date";
     get('[data-action="accept"]').disabled = !value || !preview.input.validity.valid;
   }
 
@@ -122,7 +130,9 @@ function mount() {
     reset();
     if (state.watching) {
       listening = new AbortController();
-      desk.listen(listening.signal, { read, reset, manualSave, key, typing, activity: () => detector.noteActivity() });
+      desk.listen(listening.signal, { read, reset, manualSave, key, typing,
+        enabled: () => mine() && state.watching && (!desktop || desktop.connected),
+        activity: () => detector.noteActivity() });
       if (desktop) {
         const stop = () => { if (state.watching && mine()) toggle(); };
         window.addEventListener("pagehide", stop, { signal: listening.signal });
@@ -140,27 +150,45 @@ function mount() {
   async function notice(event) {
     if (!current(event.case_id)) return;
     const version = ++epoch;
+    const submitted = desk.submission;
+    const fresh = () => version === epoch && current(event.case_id) && desk.submission === submitted;
     pending = event.case_id;
     // The local API permits the desk's origin. Use the isolated world's fetch,
     // never a page bridge or a worker with host permissions.
-    const response = await recall(event, fetch, PIP_API_ORIGIN,
-      () => version === epoch && current(event.case_id));
+    const response = await recall(event, fetch, PIP_API_ORIGIN, fresh, submitted);
     if (version !== epoch) return;
     pending = null;
+    if (!fresh()) return;
+    if (response?.unavailable) {
+      desk.feedback("Local check unavailable. Start the practice API and try again.", true);
+      return;
+    }
     const proposal = response?.proposal;
-    if (!proposal || !current(event.case_id) || proposal.case_id !== event.case_id ||
-        detector.isTyping() || !desk.supports(proposal)) return;
+    if (!proposal || proposal.case_id !== event.case_id || detector.isTyping() || !desk.supports(proposal)) {
+      desk.feedback("No suggestion for this reply.", true);
+      return;
+    }
+    if (submitted && desk.hasInput(proposal)) {
+      desk.feedback("Keep your existing entry or clear the field and check again.", true);
+      return;
+    }
+    desk.feedback(desktop ? "Review the suggestion in desktop Pip." : "Review the suggestion in Pip.");
     detector.setOfferActive(event.case_id);
     render({ mode: "offer", apiSource: response.source,
       proposal: { ...proposal, alternatives: [], source_summary: [proposal.source_summary, response.source].filter(Boolean).join(" · ") }
     });
-    timer = setTimeout(() => { detector.startCooldown(event.case_id); reset(); }, 15000);
+    timer = setTimeout(() => {
+      detector.startCooldown(event.case_id);
+      reset();
+      desk.feedback("Suggestion expired.", true);
+    }, 15000);
   }
 
   function review() {
     if (state.mode !== "offer" || !current(state.proposal.case_id)) return;
     clearTimeout(timer);
     preview ??= desk.preview(state.proposal);
+    desk.feedback("Edit the suggested field below. Approve once in Pip to save locally.");
     render({ detailsOpen: true });
   }
 
@@ -201,6 +229,7 @@ function mount() {
     if (!id) return;
     detector.waveOff(id);
     reset(id);
+    desk.feedback("Pip is muted for this invoice in this tab.");
     timer = setTimeout(reset, 2200);
   }
 

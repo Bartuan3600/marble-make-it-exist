@@ -10,8 +10,9 @@ from threading import Thread
 from time import monotonic
 from unittest.mock import patch
 
-from browser import (browser, demo, DESK_PATH, events, expect, HERE, invoke, observe, OUT,
-                     pin, PipApp, ROOT, URL)
+from browser import (browser, demo, DESK_PATH, events, expect, HERE, invoke, notices, observe, OUT,
+                     pin, PipApp, resume, ROOT, URL, waiting)
+from replies import exercise_replies
 
 
 @contextmanager
@@ -203,7 +204,26 @@ def connected():
         print("PASS demo-site × 2, repeated toolbar, Watch off · 0 requests/saves", flush=True)
         panel = presenter(ctx.browser)
         connect()
-        previous = review()
+
+        def inspect_offer(field, value, quote):
+            incoming = view()
+            proposal = incoming["state"]["proposal"]
+            assert "evidence_quote" not in proposal
+            assert proposal["ghost_fields"][0]["field_id"] == field
+            if value:
+                assert proposal["ghost_fields"][0]["value"] == value
+            click(incoming, "Review")
+            return view(details=True, date=value)
+
+        def cancelled(stale):
+            wait(lambda e: e.get("view", 1) is None)
+            assert not command("accept", stale)
+
+        token, previous = exercise_replies(page, notices=notices, waiting=waiting, resume=resume,
+                                           inspect_offer=inspect_offer, cancelled=cancelled, saves=saves)
+        assert token not in json.dumps(history)
+        assert sum(1 for e in history if e.get("view") and e["view"]["state"]["mode"] == "offer"
+                   and not e["view"]["state"]["detailsOpen"]) == 3
         date.fill("2026-12-17")
         edited = view(details=True, date="2026-12-17")
         assert not command("accept", previous)

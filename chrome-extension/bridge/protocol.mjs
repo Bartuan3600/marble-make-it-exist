@@ -38,8 +38,7 @@ export function present(v) {
       proposal: {
         case_id: v.caseId, pill_text: v.caseId + " · " + label + " in Chrome",
         what: label + " · " + v.caseId, ghost_fields: [{ field_id: v.field, label, value }],
-        evidence_quote: FIXTURES.find(f => f.id === v.caseId).reply,
-        why: "From the open practice reply", source_summary: "Chrome · " + v.source,
+        why: "Check the current customer reply in Chrome", source_summary: "Chrome · " + v.source,
         requires_send_confirmation: !followup, alternatives: []
       },
       receipt: v.mode === "done" ? { case_id: v.caseId, receipt_text: saved } : null,

@@ -21,7 +21,8 @@ test("only typed synthetic views and known desktop actions cross the boundary", 
   const view = { ...offer, session: randomUUID() };
   assert.ok(validView(view));
   for (const patch of [{ session: "old" }, { caseId: "unknown" }, { field: "email" },
-    { date: "text" }, { draft: "private" }, { url: "https://pip-desk.pages.dev/" }, { revision: -1 },
+    { date: "text" }, { draft: "private" }, { reply: "private" }, { evidence_quote: "private" },
+    { url: "https://pip-desk.pages.dev/" }, { revision: -1 },
     { source: "real" }, { mode: "confirm_send" }, { field: "reminder-draft" }]) {
     assert.equal(validView({ ...view, ...patch }), false);
   }
@@ -81,6 +82,7 @@ test("real stdio host, one link, desktop review, reconnect replay, edited receip
       return result;
     };
     const first = await send({});
+    assert.equal("evidence_quote" in first.state.proposal, false);
     assert.equal(pillView(first.state).badge, "Simulated");
     assert.equal(bridge.act("accept", 1), false);
     assert.equal(bridge.act("accept", 1, first.binding.replace("204", "118")), false);

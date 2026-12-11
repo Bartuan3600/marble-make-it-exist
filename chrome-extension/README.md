@@ -15,13 +15,16 @@ npm --prefix chrome-extension test
 python -B chrome-extension/demo.py
 ```
 
-The launcher binds only 127.0.0.1. It serves the original desk bytes and starts the repo's mock API with telemetry keys removed and an in-memory store. Stop with Ctrl+C. For another port pair, set `PIP_DESK_PORT` and `PIP_API_PORT` to two unused local ports before **both** build and launch. Reload the extension after rebuilding.
+The launcher binds only 127.0.0.1. It serves the original desk bytes and starts the repo's keyless recall engine in mock mode. The practice clock is Monday, December 7, 2026, as shown on the desk. The store and diary are in memory. The launcher removes model and telemetry keys. Stop with Ctrl+C. For another port pair, set `PIP_DESK_PORT` and `PIP_API_PORT` to two unused local ports before **both** build and launch. Reload the extension after rebuilding.
 
 1. In a disposable Chromium profile, open `chrome://extensions`, turn on Developer mode, click **Load unpacked** and select `chrome-extension/dist/unpacked`. Pin Pip. The equivalent local archive is `chrome-extension/dist/pip.zip`. Extract it before loading.
 2. Open [the practice desk](http://127.0.0.1:43170/docs/marble-reference/upstream/app/index.html). It starts without Pip. Click the toolbar icon. **Watch starts OFF**. Repeating the click keeps the existing switch. On unsupported pages, check the toolbar tooltip.
-3. Switch Watch on. Open **INV-204** and **Read latest reply**, then pause for at least 600 ms. **Review** or Alt+↑ opens the real date field. Change it to December 17, 2026. **Approve** once. Check the desk shows `Follow-up on 2026-12-17` and `Saved locally.`
-4. Pause for a second after typing. Open **INV-118**, read the reply and press **Esc** or **Not now**. Reopen this case and read again. It stays quiet for this document. Reload, activate again and review INV-118 to try editing a draft instead. Approval only saves a draft.
-5. Turn Watch off to cancel. Unedited suggestions disappear, your own text stays. Reloading clears desk state, activation and dismissals.
+3. Switch Watch on. Open **INV-204** and choose **Try another reply**. Enter a made-up customer reply of up to 500 characters. **Check reply** sends just that submitted reply and the practice notice metadata to the local API after the typing pause. Nothing is submitted as you type. Keep real customer information out of this demo.
+4. Try “Our finance team will pay on 15 December.” Choose **Review**. The desk should preview December 16. Before approving, change the reply to “The transfer is booked for Saturday, 19 December.” The old review disappears immediately. Check and review again. The new date is Monday, December 21. Change the field to December 22, then **Approve** once. Verify `Follow-up on 2026-12-22` and `Saved locally.`
+5. On **INV-118**, try “Please confirm whether you received our payment on Friday.” No pill should appear. Then try “We expect to pay soon.” This can offer a local draft. Press **Esc** or **Not now** to mute this case in the tab.
+6. **Back to original** returns to the built-in reply. **Read latest reply** still works without the editor. Turn Watch off to cancel. Unedited suggestions disappear, your own form entries stay. Reloading clears desk state, activation and dismissals.
+
+The shared engine chooses the action and computes the next workday. A typed reply needs a fresh, grounded `kind: offer` response. A conservative English evidence check also withholds ambiguous timing, questions, multiple candidate dates and replies without clear payment context. It may decline valid wording. Questions and repeat offers cannot become approvals. Changing the reply invalidates the previous result even if the new check stays silent.
 
 ## Browser verification for agents
 
@@ -35,9 +38,12 @@ python -m playwright install chromium
 # $env:PIP_CHROMIUM = 'C:\path\to\playwright-chromium\chrome.exe'
 npm --prefix chrome-extension ci --prefer-offline
 npm --prefix chrome-extension run verify
+npm --prefix chrome-extension run verify:paired
 ```
 
-The test checks ZIP parity, original HTML, actual toolbar activation twice, no work with Watch off, one notice, double-clicking Review without approval, a double-click plus keyboard retry yielding exactly one save, inline editing, wave-off, typing, switching, stale replies after dismissal or disabling, draft-only approval, unsupported URLs and an unreachable API. Screenshots stay in ignored `chrome-extension/artifacts/`.
+Both flows start with new synthetic wording generated at test time. On one invoice they exercise two payment dates, a weekend, a draft, six withheld replies, a delayed notice and a changed reply after preview. They verify the edited save count. The paired test uses a disposable loopback presenter harness. The [receiver notes](bridge/README.md) distinguish this from native registration and Electron testing.
+
+Standalone also checks ZIP parity, original HTML, toolbar activation twice, no work with Watch off, a double-click plus keyboard retry yielding exactly one save, wave-off, typing, case switching, dismissal, draft-only approval, unsupported URLs and an unreachable API. Screenshots stay in ignored `chrome-extension/artifacts/`.
 
 Two separate coexistence checks exercise the synthetic `demo-site` marker and a late mount of the team's real `mountPipBrowser()` from #26. The latter uses the current checkout's modules served only to the fixture via Playwright. Neither check requires the demo-site branch.
 
@@ -46,7 +52,7 @@ To try the team's #20 launcher instead, use a clean checkout containing both cha
 ## Integration boundary
 
 - The standalone build uses only `activeTab` and `scripting`. The desktop companion adds `nativeMessaging`. Both workers check the exact URL before injection. Their CSP prohibits network requests. The isolated tab script checks the URL and top frame again and uses the desk origin allowed by #20. The build fixes the loopback destination. Requests omit credentials and reject redirects.
-- The isolated script checks `GET /api/v1/health` for mock mode with telemetry disabled. Only then can it POST the allowlisted synthetic notice to `/api/v1/notice`. A missing service uses the shared **Offline mock**. An incompatible health response uses **Local fallback**. A silent, wrong-case or mismatched proposal is discarded. Every offer carries the shared **Simulated** badge.
+- The isolated script checks `GET /api/v1/health` for mock mode with telemetry disabled before posting the synthetic notice to `/api/v1/notice`. Typed input always requires the local engine. An unavailable or incompatible service leaves it without an action, even if the user typed a built-in reply verbatim. Only the original desk replies can use the shared **Offline mock** or **Local fallback**. Every offer carries the **Simulated** badge.
 - The extension never calls execute, confirm-send or undo. It saves in the current tab only, without retry. A simulated executor receipt cannot prove a browser save. The desk has no undo endpoint. Its Reset button resets all local records.
 - `src/desk.js` isolates the app's selectors, reply snapshots, preview, commit and receipt checks. A future adapter needs its own explicit URL and data allowlist in `src/config.js` and approval tests. Keep decision logic in the shared API or shared mock.
 - The build allows only named local imports from `browser/`, `desktop/` and `contracts/`. It bundles the detector, ghost edits, schema validation and desktop renderer into local JS. The extension claims `data-pip-surface="extension"` and yields to existing owners or late team UI. The dedicated launcher serves the original fixture even if another launcher later loads Pip itself.

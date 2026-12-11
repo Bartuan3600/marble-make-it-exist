@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { buildNoticeEvent } from "../../browser/notice.js";
 import { mockNotice } from "../../browser/api-client.js";
-import { DESK_PATH, FIXTURES, supported } from "../src/config.js";
+import { DESK_PATH, FIXTURES, MAX_REPLY, supported } from "../src/config.js";
 import { recall, validNotice } from "../src/notice.js";
 
 const origin = "http://127.0.0.1:43171";
@@ -89,5 +89,53 @@ test("malformed, wrong-case, mismatched evidence or stay-silent responses never 
     { decision: "ask_mid_run" }, { workflow_id: "purchase-routing" }, { ghost_fields: [123] }]) {
     assert.equal(await recall(event, async url => json(url.endsWith("health") ? health :
       { ...mockNotice(event), ...patch }), origin), null);
+  }
+});
+
+const words = "Our finance team will pay on 16 December.";
+const custom = { ...event, visible_text: words };
+const submitted = { caseId: event.case_id, text: words };
+const answer = { ...mockNotice(event), kind: "offer", evidence_quote: words,
+  ghost_fields: [{ field_id: "followup-date", label: "Follow-up date", value: "2026-12-17" }] };
+
+test("custom notices require the exact bounded editor submission for the approved case", () => {
+  assert.ok(validNotice(custom, submitted));
+  assert.equal(validNotice(custom), false);
+  assert.equal(validNotice(custom, { ...submitted, caseId: "INV-118" }), false);
+  assert.equal(validNotice(custom, { ...submitted, text: words + "!" }), false);
+  assert.equal(validNotice({ ...custom, user_note: "extra" }, submitted), false);
+  for (const text of [" ", "x".repeat(MAX_REPLY + 1)]) {
+    assert.equal(validNotice({ ...custom, visible_text: text }, { ...submitted, text }), false);
+  }
+});
+
+test("only a current offer with evidence from the submitted text can reach review", async () => {
+  const check = (patch, e = custom) => recall(e, async url => json(url.endsWith("health")
+    ? health : { ...answer, ...patch }), origin, () => true, submitted);
+  assert.equal((await check({})).proposal.ghost_fields[0].value, "2026-12-17");
+  for (const patch of [{ kind: "repeat_offer" }, { kind: "question" }, { kind: "held_back" },
+    { kind: undefined }, { evidence_quote: FIXTURES[1].reply }, { case_id: "INV-118" }]) {
+    assert.equal(await check(patch), null);
+  }
+  let live = true;
+  assert.equal(await recall(custom, async url => {
+    if (url.endsWith("health")) return json(health);
+    live = false;
+    return json(answer);
+  }, origin, () => live, submitted), null);
+});
+
+test("unavailable or unsafe API cannot substitute a canned action for typed text", async () => {
+  for (const response of [{}, { ...health, mock_mode: false }, { ...health, langfuse_enabled: true }]) {
+    const calls = [];
+    const result = await recall(custom, async url => { calls.push(url); return json(response); }, origin,
+      () => true, submitted);
+    assert.deepEqual(calls, [origin + "/api/v1/health"]);
+    assert.deepEqual(result, { unavailable: true });
+  }
+  for (const text of [words, FIXTURES[1].reply]) {
+    const result = await recall({ ...custom, visible_text: text }, async () => { throw Error("offline"); },
+      origin, () => true, { ...submitted, text });
+    assert.deepEqual(result, { unavailable: true });
   }
 });
