@@ -160,6 +160,7 @@ export function mountPipBrowser(opts = {}) {
   let session = null;
   let ttlTimer = null;
   let destroyed = false;
+  let noticeVersion = 0;
   const log = [];
   const record = (kind, detail = {}) => log.push({ kind, ...detail });
 
@@ -197,6 +198,12 @@ export function mountPipBrowser(opts = {}) {
   }
   /** Offer withdrawn without the user rejecting it (typing, case switch, fade): quiet cooldown for that invoice. */
   function cancelOffer(reason) {
+    // Invalidate pending replies even if the same invoice is reopened before they arrive.
+    noticeVersion++;
+    if (state === "executing" || state === "done") {
+      resetOffer();
+      return;
+    }
     if (state !== "offered" && state !== "open") return;
     const caseId = proposal.case_id;
     if (session && session.isOpen) session.dismiss();
@@ -206,6 +213,7 @@ export function mountPipBrowser(opts = {}) {
   }
 
   async function sendNotice(event) {
+    const version = ++noticeVersion;
     record("notice_sent", { case_id: event.case_id, idle_ms: event.idle_ms });
     const { proposal: p, source, error } = await client.postNotice(event);
     record("proposal", { case_id: event.case_id, decision: p.decision, source, error });
@@ -214,7 +222,10 @@ export function mountPipBrowser(opts = {}) {
       return p;
     }
     // Re-check the world after the round trip: never pop up late over typing or another invoice.
-    if (detector.isTyping() || snapshot().caseId !== p.case_id) {
+    const current = snapshot();
+    if (version !== noticeVersion || !detector.isWatching() || detector.isTyping() ||
+        !current.replyVisible || current.visibleText !== event.visible_text ||
+        current.caseId !== event.case_id || p.case_id !== event.case_id) {
       record("stay_silent", { case_id: event.case_id, reason: "stale_after_response" });
       return p;
     }
@@ -277,6 +288,10 @@ export function mountPipBrowser(opts = {}) {
       record("accepted", { case_id: p.case_id, edited_fields: edited });
       const { receipt, source } = await client.postExecute(req);
       record("executed", { case_id: p.case_id, status: receipt.status, source });
+      // The request may have completed after the user hid Pip or left this invoice.
+      if (destroyed || proposal !== p || !detector.isWatching() || snapshot().caseId !== p.case_id) {
+        return { request: req, receipt, source };
+      }
       state = "done";
       detector.startCooldown(p.case_id, cooldownMs);
       detector.setOfferActive(null);
@@ -343,12 +358,14 @@ export function mountPipBrowser(opts = {}) {
       return;
     }
     if (isTypingKey(e)) {
+      noticeVersion++;
       detector.noteActivity({ typing: true });
       // Typing in a ghost field is an inline edit (handled by the ghost session); anywhere else it withdraws a quiet offer.
       if (state === "offered") cancelOffer("user_typing");
     }
   });
   on("input", (e) => {
+    noticeVersion++;
     detector.noteActivity({ typing: true });
     if (state === "offered" && !(e.target && e.target.dataset && e.target.dataset.pipGhost)) cancelOffer("user_typing");
   });

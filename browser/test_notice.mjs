@@ -383,6 +383,45 @@ test("contract: mock notice honours the same suppression rules as the backend", 
 });
 
 // ---- 7. controller end-to-end (fake DOM + fake backend) --------------------------------------
+test("a late offer cannot outlive Watch, a case change or a new reply", async () => {
+  for (const change of ["off", "off-on", "switch-back", "reply-changed", "typing"]) {
+    let resolveNotice;
+    const pending = new Promise((resolve) => { resolveNotice = resolve; });
+    const env = mount({ fetchApi: makeFetch({ notice: () => pending }) });
+    await readReplyAndWait(env);
+    assert.equal(env.fetchApi.calls.length, 1);
+    if (change.startsWith("off")) env.ctl.setWatching(false);
+    if (change === "off-on") env.ctl.setWatching(true);
+    if (change === "switch-back") env.desk.qBtn.fire("click");
+    if (change === "reply-changed") env.desk.msg.textContent = VAGUE;
+    if (change === "typing") {
+      env.desk.body.fire("input");
+      await env.clock.advance(1500);
+    }
+    resolveNotice(followupProposal());
+    await flush();
+    assert.equal(pillVisible(env.desk), false, change);
+    assert.equal(env.ctl.getState(), "idle", change);
+    assert.equal(env.ctl.open(), false, change);
+  }
+});
+
+test("Watch off hides the preview and discards a late execution result", async () => {
+  let resolveExecution;
+  const pending = new Promise((resolve) => { resolveExecution = resolve; });
+  const env = mount({ fetchApi: makeFetch({ execute: () => pending }) });
+  await readReplyAndWait(env);
+  env.ctl.open();
+  const run = env.ctl.accept();
+  env.ctl.setWatching(false);
+  assert.equal(cardVisible(env.desk), false);
+  env.ctl.setWatching(true);
+  resolveExecution(receiptFor(env.fetchApi.calls.at(-1).body));
+  await run;
+  assert.equal(cardVisible(env.desk), false);
+  assert.equal(env.ctl.getState(), "idle");
+});
+
 test("e2e: read reply + 600 ms -> POST /api/v1/notice -> quiet pill; ghost only after open", async () => {
   const env = mount();
   await readReplyAndWait(env);
