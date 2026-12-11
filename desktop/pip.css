@@ -267,6 +267,38 @@
 /* NOTE: never set transform:none here - it would override the inline spring transform and hide the salto */
 .pip-dock.pip-live .pip-mascot.pip-salto { translate: none !important; }
 
+/* ---------- Issue #42: quiet notes, question choices, History + Routines (Soft Ambient warm palette only) ---------- */
+/* Listening (optional voice note): gentle pulse of the shepherd body + wide eyes */
+.pip-dock[data-mascot=listening] .pip-body { animation: pip-listen 1s ease-in-out infinite; }
+.pip-dock[data-mascot=listening] .pip-mascot .eye { height: 8px; width: 8px; }
+@keyframes pip-listen { 50% { scale: 1.06; } }
+/* Quiet notes ("Learned: … · Undo", "Done: … · Undo"): one muted line, never a pop-up */
+.pip-notes { display: flex; flex-direction: column; align-items: center; gap: 2px; pointer-events: auto; }
+.pip-notes[hidden] { display: none; }
+.pip-note { padding: 3px 11px; border-radius: 999px; background: var(--pip-surface); color: var(--pip-muted); border: 1px solid var(--pip-line);
+  box-shadow: 0 4px 14px rgba(107,78,8,.12); font-size: 11.5px; white-space: nowrap; }
+.pip-note-undo { all: unset; cursor: pointer; margin-left: 4px; color: var(--pip-bronze); font-size: 11.5px; font-weight: 650; }
+.pip-note-undo:hover { text-decoration: underline; }
+.pip-choice { white-space: nowrap; }
+
+/* History + Routines (top right, below the watch switch) */
+.pip-tools { position: fixed; top: 50px; right: 16px; z-index: 2147483001; display: flex; gap: 6px; }
+.pip-tool { all: unset; cursor: pointer; padding: 3px 10px; border-radius: 999px; background: var(--pip-surface); color: var(--pip-muted);
+  border: 1px solid var(--pip-line); font-size: 11.5px; font-weight: 600; box-shadow: 0 4px 14px rgba(107,78,8,.12); }
+.pip-tool:hover { color: var(--pip-text); }
+.pip-tool[aria-pressed=true] { color: var(--pip-ink); background: var(--pip-butter); border-color: var(--pip-bronze); }
+.pip-panel { position: fixed; top: 82px; right: 16px; z-index: 2147483001; width: 320px; max-height: 60vh; overflow: auto; box-sizing: border-box; padding: 10px 12px;
+  background: var(--pip-surface); color: var(--pip-text); border: 1px solid var(--pip-line); border-radius: 14px; box-shadow: 0 12px 32px rgba(107,78,8,.18); font-size: 12.5px; line-height: 1.4; }
+.pip-panel[hidden] { display: none; }
+.pip-panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.pip-empty { color: var(--pip-muted); font-size: 12px; }
+.pip-hist { padding: 4px 0; border-top: 1px solid var(--pip-line); color: var(--pip-text); }
+.pip-routine { padding: 8px 0; border-top: 1px solid var(--pip-line); }
+.pip-routine-title { font-weight: 650; margin-bottom: 4px; }
+.pip-routine-title .pip-badge { margin-left: 6px; }
+.pip-rule { color: var(--pip-text); margin-bottom: 3px; }
+.pip-learned { color: var(--pip-muted); font-size: 12px; }
+
 @media (prefers-reduced-motion: reduce) {
   .pip-dock .pip-body, .pip-dock .pip-body::before { animation: none !important; transition: none !important; }
   .pip-dock *, .pip-dock *::before, .pip-card, .pip-watch, .pip-watch * { animation: none !important; transition: none !important; }

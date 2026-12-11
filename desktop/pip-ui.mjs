@@ -1,6 +1,6 @@
 // DOM renderer for the Pip desktop pill. All behavior lives in pill-state.mjs; this only paints
 // pillView()/cardView() and forwards clicks, hover and keys to the controller.
-import { pillView, cardView } from "./pill-state.mjs";
+import { pillView, cardView, notesView, panelView } from "./pill-state.mjs";
 
 const HOVER_OPEN_MS = 300;
 
@@ -123,10 +123,25 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
   const mascot = buildMascot(doc);
   const pill = el(doc, "div", "pip-pill");
   row.append(mascot, pill);
-  dock.append(card, row);
+  const notes = el(doc, "div", "pip-notes");
+  dock.append(card, notes, row);
   watch.setAttribute("data-pip-ui", "1");
   dock.setAttribute("data-pip-ui", "1");
-  root.append(watch, dock);
+  // Quiet tools next to the watch switch: History (what Pip chose NOT to bother you with) and Routines.
+  const tools = el(doc, "div", "pip-tools");
+  const historyBtn = el(doc, "button", "pip-tool", "History");
+  historyBtn.type = "button";
+  historyBtn.dataset.panel = "history";
+  const routinesBtn = el(doc, "button", "pip-tool", "Routines");
+  routinesBtn.type = "button";
+  routinesBtn.dataset.panel = "routines";
+  historyBtn.addEventListener("click", () => controller.togglePanel && controller.togglePanel("history"));
+  routinesBtn.addEventListener("click", () => controller.togglePanel && controller.togglePanel("routines"));
+  tools.append(historyBtn, routinesBtn);
+  const panel = el(doc, "div", "pip-panel");
+  tools.setAttribute("data-pip-ui", "1");
+  panel.setAttribute("data-pip-ui", "1");
+  root.append(watch, tools, panel, dock);
 
   let hoverTimer = null;
   const startHover = () => { clearTimeout(hoverTimer); hoverTimer = setTimeout(() => controller.openDetails(), HOVER_OPEN_MS); };
@@ -144,6 +159,7 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
     keep_draft: () => controller.confirmSend(false),
     undo: () => controller.undo(),
   };
+  const clickChoice = (index) => controller.choose && controller.choose(index);
 
   const canListenPointer = typeof win.addEventListener === "function";
 
@@ -195,6 +211,14 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
         pill.append(bar);
       }
       if (v.sub) pill.append(el(doc, "span", "pip-sub", v.sub));
+      for (const ch of v.choices || []) { // medium-sure question: the safe default and its alternatives
+        const btn = el(doc, "button", "pip-btn pip-choice" + (ch.primary ? " primary" : ""), ch.label);
+        btn.type = "button";
+        btn.dataset.action = "choose";
+        btn.dataset.index = String(ch.index);
+        btn.addEventListener("click", () => clickChoice(ch.index));
+        pill.append(btn);
+      }
       for (const b of v.buttons) {
         const btn = el(doc, "button", "pip-btn" + (b.primary ? " primary" : ""), b.label);
         btn.type = "button";
@@ -209,6 +233,25 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
     pill.classList.toggle("fading", v.fading);
     if (fadeKey && fadeKey !== lastFadeKey) { pill.style.animation = "none"; void pill.offsetWidth; pill.style.animation = ""; }
     lastFadeKey = fadeKey;
+
+    // quiet notes: "Learned: … · Undo", "Done: … · Undo" (one muted line each, no pop-up, no mascot peek)
+    notes.replaceChildren();
+    for (const n of notesView(s)) {
+      const line = el(doc, "div", "pip-note");
+      line.dataset.kind = n.kind;
+      line.append(el(doc, "span", "pip-note-text", n.text));
+      if (n.undo) {
+        const u = el(doc, "button", "pip-note-undo", "· " + n.undo);
+        u.type = "button";
+        u.dataset.action = "undo_note";
+        u.addEventListener("click", () => controller.undoNote(n.id));
+        line.append(u);
+      }
+      notes.append(line);
+    }
+    notes.hidden = !notesView(s).length;
+
+    renderPanel(s);
 
     card.hidden = !c.open;
     card.replaceChildren();
@@ -229,27 +272,97 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
         card.append(why);
       }
       const src = band(doc, "last", "SOURCE");
-      if (c.note) src.append(el(doc, "div", "src", "Note: " + c.note));
+      if (c.note) src.append(el(doc, "div", "src", "Your note: " + c.note));
       src.append(el(doc, "div", "src", c.source));
       card.append(src);
       if (c.noteEditing) {
         const input = el(doc, "input");
-        input.placeholder = "Add a note, e.g. mention the 5% late fee";
+        input.placeholder = "Tell Pip what to change, e.g. set it for Wednesday";
         input.addEventListener("keydown", (e) => {
           if (e.key === "Enter") controller.addNote(input.value);
           if (e.key === "Escape") controller.addNote("");
           e.stopPropagation();
         });
         src.append(input);
-        setTimeout(() => input.focus(), 0);
-      }
+        if (controller.speechAvailable) { // optional voice input; typing always works
+          const mic = el(doc, "button", "pip-btn pip-mic", c.listening ? "Listening… stop" : "Speak");
+          mic.type = "button";
+          mic.dataset.action = "speak";
+          mic.addEventListener("click", () => (c.listening ? controller.stopListening() : controller.startListening()));
+          src.append(mic);
+        }
+        setTimeout(() => input.focus && input.focus(), 0);
+      } else if (c.listening) src.append(el(doc, "div", "src", "Listening…"));
     }
   }
+
+  function renderPanel(s) {
+    const pv = panelView(s);
+    historyBtn.setAttribute("aria-pressed", String(s.panel === "history"));
+    routinesBtn.setAttribute("aria-pressed", String(s.panel === "routines"));
+    historyBtn.textContent = "History" + ((s.history || []).length ? " (" + s.history.length + ")" : "");
+    panel.hidden = !pv.open;
+    panel.replaceChildren();
+    if (!pv.open) return;
+    const head = el(doc, "div", "pip-panel-head");
+    head.append(el(doc, "b", null, pv.tab === "history" ? "History" : "Routines"));
+    const close = el(doc, "button", "pip-note-undo", "Close");
+    close.type = "button";
+    close.dataset.action = "close_panel";
+    close.addEventListener("click", () => controller.closePanel && controller.closePanel());
+    head.append(close);
+    panel.append(head);
+    if (pv.tab === "history") {
+      if (pv.empty) panel.append(el(doc, "div", "pip-empty", "Nothing yet. Pip logs here when it chooses to stay quiet."));
+      for (const h of pv.history) {
+        const row = el(doc, "div", "pip-hist");
+        row.dataset.kind = h.kind;
+        row.append(el(doc, "span", null, h.text));
+        panel.append(row);
+      }
+      return;
+    }
+    if (pv.source === "mock") panel.append(el(doc, "div", "pip-empty", "Offline demo data (mock)."));
+    if (pv.empty) panel.append(el(doc, "div", "pip-empty", "No routines yet."));
+    for (const r of pv.routines) {
+      const rc = el(doc, "div", "pip-routine");
+      rc.dataset.routine = r.id;
+      const title = el(doc, "div", "pip-routine-title", r.title);
+      if (r.badge) title.append(el(doc, "span", "pip-badge", r.badge));
+      rc.append(title);
+      for (const rule of r.rules) rc.append(el(doc, "div", "pip-rule", rule));
+      rc.append(el(doc, "div", "src", r.summary));
+      for (const l of r.learned) {
+        const lr = el(doc, "div", "pip-learned");
+        lr.append(el(doc, "span", null, "Learned: " + l.name + (l.pending ? " (new)" : "")));
+        const act = (label, fn, id) => {
+          const b = el(doc, "button", "pip-note-undo", "· " + label);
+          b.type = "button";
+          b.dataset.action = id;
+          b.addEventListener("click", fn);
+          lr.append(b);
+        };
+        if (l.pending) act("Keep", () => controller.confirmLearning(l.id), "confirm_learning");
+        act("Undo", () => controller.undoLearning(l.id), "undo_learning");
+        rc.append(lr);
+      }
+      if (r.deletable) {
+        const del = el(doc, "button", "pip-btn", "Delete");
+        del.type = "button";
+        del.dataset.action = "delete_routine";
+        del.addEventListener("click", () => controller.deleteRoutine(r.id));
+        rc.append(del);
+      }
+      panel.append(rc);
+    }
+  }
+
+
 
   const unsub = controller.subscribe(render);
   render(controller.getState());
   return {
-    watch, dock, pill, card,
+    watch, dock, pill, card, notes, panel, tools,
     destroy() {
       unsub(); clearTimeout(hoverTimer);
       if (canListenPointer) {
@@ -258,7 +371,7 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
         win.removeEventListener("blur", onPointerReset);
         doc.removeEventListener("pointerout", onPointerOut);
       }
-      motion.stop(); if (listenKeys) win.removeEventListener("keydown", onKey, true); watch.remove(); dock.remove(); },
+      motion.stop(); if (listenKeys) win.removeEventListener("keydown", onKey, true); watch.remove(); tools.remove(); panel.remove(); dock.remove(); },
   };
 }
 

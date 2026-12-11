@@ -91,6 +91,7 @@ def run():
             if activate:
                 toolbar()
                 expect(watch).to_have_attribute("aria-checked", "false")
+                expect(page.locator("#pip-extension-root .pip-tools, #pip-extension-root .pip-panel")).to_have_count(0)
 
         def saves():
             return page.evaluate("window.saves")

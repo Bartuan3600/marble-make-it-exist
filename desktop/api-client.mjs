@@ -19,15 +19,15 @@ export function createApiClient(opts = {}) {
   let fellBack = false;
   const client = { lastSource: mode === "live" ? "live" : "mock" };
 
-  async function live(path, body) {
+  async function live(path, body, method = "POST") {
     if (!fetchImpl) throw new Error("fetch unavailable");
     const ctrl = typeof AbortController === "function" ? new AbortController() : null;
     const t = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
     try {
       const res = await fetchImpl(baseUrl + path, {
-        method: "POST",
+        method,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
         signal: ctrl ? ctrl.signal : undefined,
       });
       if (!res.ok) throw new Error("HTTP " + res.status + " on " + path);
@@ -59,7 +59,38 @@ export function createApiClient(opts = {}) {
     return out;
   }
 
+  /**
+   * Best-effort calls (outcome, routines, learned): a live backend that does not serve them yet (main only has the
+   * contract and the engine methods of PR #54, no HTTP routes) must NEVER flip the whole session to the mock, so a
+   * failure here is not sticky. In "auto" mode the labelled mock answers instead; in "live" mode it throws.
+   */
+  async function soft(path, body, method = "POST") {
+    if (validate && method === "POST") validate("request", path, body);
+    let out;
+    let source = "mock";
+    if (mode === "mock" || fellBack) out = mock.handle(path, body);
+    else {
+      try {
+        out = await live(path, body, method);
+        source = "live";
+      } catch (err) {
+        if (mode !== "auto") throw err;
+        out = mock.handle(path, body);
+      }
+    }
+    if (validate && method === "POST") validate("response", path, out);
+    return { data: out, source };
+  }
+
   client.notice = (event) => post("/api/v1/notice", event);
+  client.outcome = async (body) => (await soft("/api/v1/outcome", body)).data;
+  let routinesSource = null;
+  client.routines = async () => { const r = await soft("/api/v1/routines", null, "GET"); routinesSource = r.source; return { items: r.data, source: r.source }; };
+  client.learned = async () => { const r = await soft("/api/v1/learned", null, "GET"); return { items: r.data, source: r.source }; };
+  /** The contract has no delete endpoint yet (engine has delete_routine, PR #54): only the mock can delete. */
+  client.deleteRoutine = async (routineId) => (mode === "mock" || fellBack || routinesSource === "mock"
+    ? { ok: Boolean(mock.deleteRoutine && mock.deleteRoutine(routineId)), source: "mock" }
+    : { ok: false, reason: "no_endpoint" });
   client.execute = async (request, hooks = {}) => {
     const receipt = await post("/api/v1/execute", request);
     // In mock mode, replay the steps so the "Step x of N" pill can be demoed. Live runs report once.

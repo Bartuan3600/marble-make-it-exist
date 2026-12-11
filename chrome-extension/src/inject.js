@@ -269,6 +269,9 @@ function mount() {
     toggleDetails: review,
     openDetails() { if (state.mode === "offer" && !state.detailsOpen) render({ detailsOpen: true }); }
   }, { root, listenKeys: false, win: PIP_TRANSPORT === "off" ? window : {} });
+  // This tab has no History or Routines controller. Keep only the controls it can operate.
+  ui.tools?.remove();
+  ui.panel?.remove();
   if (PIP_TRANSPORT !== "off") ui.dock.remove();
   root.addEventListener("click", e => {
     // The Review button is replaced in place. A second click must not become consent.
