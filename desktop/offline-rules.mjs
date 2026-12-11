@@ -12,12 +12,12 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-/** The routine cards the engine needs, read from backend/recall/routines/*.json (examples, notes, workflow are left out). */
+/** Keep decision data from the routine cards. Omit examples and descriptions used only by Recall. */
 function readCards() {
   const dir = path.join(REPO, "backend", "recall", "routines");
   const cards = readdirSync(dir).filter((f) => f.endsWith(".json")).sort().map((f) => {
-    const { examples: _ex, workflow: _wf, notes: _n, ...card } = JSON.parse(readFileSync(path.join(dir, f), "utf8"));
-    card.options = card.options.map(({ examples, ...o }) => o);
+    const { examples: _ex, workflow: _wf, notes: _n, words: _words, ...card } = JSON.parse(readFileSync(path.join(dir, f), "utf8"));
+    card.options = card.options.map(({ examples, does, ...o }) => o);
     return card;
   });
   const caseRecords = {};
