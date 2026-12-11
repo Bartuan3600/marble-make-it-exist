@@ -28,37 +28,76 @@
       <button data-case="LONG">Long reply + unbroken reference (narrow-window stress test)</button>
       <button data-case="typing">User is typing (stays silent)</button>
     </div>
-    <div>Keys while Pip is visible: <kbd>⌥→</kbd> accept · <kbd>⌥←</kbd>/<kbd>Esc</kbd> wave off · <kbd>⌥↑</kbd> details · <kbd>⌥↓</kbd> other · <kbd>⌥Space</kbd> note</div>
+    <div>Trust &amp; quiet notes (issue #42):</div>
+    <div class="row">
+      <button data-case="paid">"We paid this on Tuesday" → silent, History only</button>
+      <button data-case="resend">"Please resend the invoice" → silent</button>
+      <button data-case="vague">"We will pay next week" → question pill</button>
+      <button data-demo="repeat">Repeat prompt "Same for the other 3?"</button>
+      <button data-demo="learned">Learned note · Undo</button>
+      <button data-demo="done">Done note · Undo</button>
+      <button data-demo="panels">Seed History / Routines</button>
+    </div>
+    <div>Keys while Pip is visible: <kbd>⌥→</kbd> accept (the only accept key) · <kbd>⌥←</kbd>/<kbd>Esc</kbd> wave off · <kbd>⌥↑</kbd> details · <kbd>⌥↓</kbd> other · <kbd>⌥Space</kbd> note</div>
     <div class="status" id="status"></div>
   </div>
 
   <script type="module">
     import { createApiClient } from "./api-client.mjs";
-    import { createPipController } from "./pill-state.mjs";
+    import { createMockBackend } from "./mock-backend.mjs";
+    import { createPipController, createWebSpeech } from "./pill-state.mjs";
     import { mountPip } from "./pip-ui.mjs";
 
     // ?api=mock (offline) | live | auto (default: try http://127.0.0.1:8000, fall back to labelled mock)
     const params = new URLSearchParams(location.search);
     const mode = ["mock", "live", "auto"].includes(params.get("api")) ? params.get("api") : "auto";
     const statusEl = document.getElementById("status");
+    const mock = createMockBackend();
     const api = createApiClient({
       mode,
+      mock,
       baseUrl: params.get("base") || "http://127.0.0.1:8000",
       mockStepDelayMs: 450,
       timeoutMs: 2500,
       onFallback: () => { statusEl.textContent = "Backend not reachable — using offline MOCK replay."; },
     });
-    const pip = createPipController({ api, sessionId: "desktop-preview" });
+    // reportOutcomes: this demo posts accepted / waved-off / undone to /api/v1/outcome (best effort, never flips the session to mock)
+    const pip = createPipController({ api, sessionId: "desktop-preview", reportOutcomes: true, speech: createWebSpeech(window),
+      onRepeat: (targets) => { statusEl.textContent = "Repeat accepted for " + targets.map((t) => t.case_id).join(", ") + " (asks first per case, nothing ran as a batch)."; } });
     mountPip(pip);
 
     const CASES = {
       "INV-204": { workflow_hint: "invoice-follow-up", case_id: "INV-204", case_title: "Northwind Ltd", visible_text: "We will pay this Friday, 11 December.", reply_visible: true, idle_ms: 800, user_typing: false },
       "INV-118": { workflow_hint: "invoice-follow-up", case_id: "INV-118", case_title: "Alder Studio", visible_text: "We are looking into this and expect to pay soon.", reply_visible: true, idle_ms: 800, user_typing: false },
       "P-104": { workflow_hint: "purchase-routing", case_id: "P-104", case_title: "Standing desks", visible_text: "Preferred vendor Copper Fern is Inactive; Lunar Birch is Active.", facts_visible: true, idle_ms: 800, user_typing: false },
+     paid: { workflow_hint: "invoice-follow-up", case_id: "INV-342", case_title: "Fjord & Co", visible_text: "We paid this on Tuesday, can you check?", reply_visible: true, idle_ms: 800, user_typing: false },
+      resend: { workflow_hint: "invoice-follow-up", case_id: "INV-350", case_title: "Grove GmbH", visible_text: "Can you resend the invoice? We can't find it.", reply_visible: true, idle_ms: 800, user_typing: false },
+      vague: { workflow_hint: "invoice-follow-up", case_id: "INV-118", case_title: "Alder Studio", visible_text: "We will pay next week.", reply_visible: true, idle_ms: 800, user_typing: false },
       // Stress test for narrow / split-screen windows (issue #60): unbroken reference + long unfamiliar reply.
       LONG: { workflow_hint: "invoice-follow-up", case_id: "INV-2026-SUPERLONGUNBROKENREFERENCE0000123456789", case_title: "Northwind Ltd", visible_text: "Thanks for chasing. Finance is reviewing this together with the framework agreement, the Q4 purchase order amendments and the pending credit note from our Rotterdam subsidiary, so we cannot commit to a payment date before the audit committee has signed off on the consolidated accrual schedule INV-2026-SUPERLONGUNBROKENREFERENCE0000123456789-ACCRUAL-ADJUSTMENT.", reply_visible: true, idle_ms: 800, user_typing: false },
+
       typing: { workflow_hint: "invoice-follow-up", case_id: "INV-204", reply_visible: true, idle_ms: 0, user_typing: true },
     };
+    const DEMOS = {
+      repeat: () => pip.present({ proposal_id: "demo-repeat", decision: "offer", workflow_id: "invoice-follow-up", case_id: "INV-204", action_type: "schedule_followup",
+        pill_text: "Same for the other 3? ⌥→", what: "Schedule follow-up", why: "Same as INV-204", kind: "repeat_offer", ghost_fields: [], alternatives: [],
+        repeat_targets: [{ case_id: "INV-301", label: "Acme" }, { case_id: "INV-302", label: "Birch" }, { case_id: "INV-303", label: "Cedar" }] }),
+      learned: () => pip.present({ proposal_id: "demo-learned", decision: "stay_silent", reason_silent: "learned", workflow_id: "invoice-follow-up", case_id: "INV-342",
+        action_type: "none", pill_text: "", what: "Learned: already paid -> stay quiet", why: "", kind: "learned_note", learned_id: "demo-L1" }),
+      done: () => pip.noteDone({ text: "follow-up Mon 14 Dec", case_id: "INV-204" }),
+      panels: () => {
+        mock.addSuggestedRoutine({ id: "suggested-demo", title: "Follow up when a customer names a date", summary: "New: asks first.", rules: ["When a customer names a date → set a follow-up for the next workday."] });
+        mock.addLearned({ id: "demo-L1", name: "already paid -> stay quiet", routine_id: "invoice-follow-up", learned_from: "INV-342", status: "pending" });
+        pip.togglePanel("routines");
+        return {};
+      },
+    };
+    for (const b of document.querySelectorAll("[data-demo]")) {
+      b.addEventListener("click", () => {
+        if (!pip.getState().watching) { statusEl.textContent = "Flip Pip · Watch on first."; return; }
+        DEMOS[b.dataset.demo]();
+      });
+    }
     for (const b of document.querySelectorAll("[data-case]")) {
       b.addEventListener("click", async () => {
         const res = await pip.notice(CASES[b.dataset.case]);
