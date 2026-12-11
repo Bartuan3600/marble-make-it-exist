@@ -15,7 +15,7 @@
  *   -> done (+ Undo when the receipt allows it) | Confirm & Send / Keep draft (Esc keeps the draft).
  */
 import { createNoticeDetector, DEFAULT_COOLDOWN_MS } from "./notice.js";
-import { createGhostSession, findGhostElement, fieldProblem, GHOST_CSS } from "./ghost-overlay.js";
+import { createGhostSession, findGhostElement, fieldProblem, isValidDateValue, GHOST_CSS } from "./ghost-overlay.js";
 import { createPipClient, buildExecutionRequest } from "./api-client.js";
 import { MODES, initialState, applyAlternative, createTrustLayer, createWebSpeech } from "../desktop/pill-state.mjs";
 import { keyToAction, HIDDEN_MODES } from "../desktop/keys.mjs";
@@ -33,6 +33,15 @@ const OFFER_TTL_MS = 15000; // an ignored pill fades harmlessly
 const PIP_UI = '[data-pip-ui="1"]';
 const NEW_OFFER_MODES = [MODES.WATCHING, MODES.WAVED_OFF, MODES.UNDONE, MODES.ERROR];
 const DETAIL_MODES = [MODES.OFFER, MODES.ASKING, MODES.CONFIRM_SEND, MODES.DONE, MODES.RUNNING];
+const WEEKDAY_LABEL_RE = /\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/;
+/** "2026-12-17" -> "Thu 17 Dec" (UTC date maths, so the label never shifts with the viewer's timezone). */
+function dayLabel(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const wd = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][dt.getUTCDay()];
+  const mo = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1];
+  return wd + " " + d + " " + mo;
+}
 const mounted = new WeakMap(); // doc -> controller (one Pip per page, even if the launcher injects twice)
 
 /**
@@ -140,6 +149,16 @@ export function mountPipBrowser(opts = {}) {
    */
   const display = (p, values, problems = []) => {
     if (!p) return p;
+    const liveWhat = (what) => {
+      // The heading follows the pending edit: a valid new date replaces the suggested weekday label and ISO value.
+      let out = String(what || "");
+      for (const g of p.ghost_fields || []) {
+        const v = values && values[g.field_id] !== undefined ? String(values[g.field_id]).trim() : null;
+        if (v === null || v === g.value || !/date/i.test(g.field_id) || !isValidDateValue(v)) continue;
+        out = out.split(g.value).join(v).replace(WEEKDAY_LABEL_RE, dayLabel(v));
+      }
+      return out;
+    };
     const bad = new Map((problems || []).map((x) => [x.field_id, x]));
     const out = {
       ...p,
@@ -152,6 +171,7 @@ export function mountPipBrowser(opts = {}) {
       }),
     };
     if (bad.size) out.what = [...bad.values()].map((x) => x.cue).join(" ");
+    else if (values) out.what = liveWhat(p.what);
     return out;
   };
   /** Refresh the open review card from the live field values. */
@@ -695,15 +715,27 @@ export function mountPipBrowser(opts = {}) {
       if (s.mode === MODES.OFFER && !s.detailsOpen) cancelOffer("user_typing");
     }
   });
+  // Issue #73: this document listener runs in the CAPTURE phase, i.e. before the field's own handler. The session
+  // is told about the edit first, so the card and the inline cue already show the pending value on the first
+  // input event (typing, paste, clear). The no-submit guard stays in run() (#65).
+  const liveEdit = (e) => {
+    if (within(e, PIP_UI)) return false;
+    if (session && session.isOpen) session.noteInput(e.target);
+    if (s.mode === MODES.OFFER && s.detailsOpen && session) {
+      refreshPreview();
+      return true;
+    }
+    return false;
+  };
   on("input", (e) => {
     if (within(e, PIP_UI)) return;
     noticeVersion++;
     detector.noteActivity({ typing: true });
     if (s.mode === MODES.OFFER) {
-      if (s.detailsOpen && session) refreshPreview();
-      else cancelOffer("user_typing");
+      if (!liveEdit(e)) cancelOffer("user_typing");
     }
   });
+  on("change", (e) => { if (!within(e, sel.load)) liveEdit(e); });
 
   return controller;
 }

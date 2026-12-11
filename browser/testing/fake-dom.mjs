@@ -47,7 +47,8 @@ export class FakeElement {
   constructor(tagName, doc) {
     this.tagName = tagName.toUpperCase();
     this.ownerDocument = doc;
-    this.parent = null;
+    // Browser-shaped tree: only parentNode / parentElement exist (no ad-hoc ".parent"), like a real DOM.
+    this.parentNode = null;
     this.children = [];
     this.dataset = {};
     this.classList = new FakeClassList();
@@ -63,14 +64,32 @@ export class FakeElement {
     this.type = "";
     this.title = "";
   }
-  replaceChildren(...nodes) { for (const c of this.children) c.parent = null; this.children = []; this.append(...nodes); }
-  append(...nodes) { for (const n of nodes) { n.parent = this; this.children.push(n); } }
+  get parentElement() { return this.parentNode && this.parentNode.tagName ? this.parentNode : null; }
+  get isConnected() { let n = this; while (n.parentNode) n = n.parentNode; return n === this.ownerDocument.body; }
+  get nextSibling() { const p = this.parentNode; if (!p) return null; return p.children[p.children.indexOf(this) + 1] || null; }
+  contains(n) { for (let x = n; x; x = x.parentNode) if (x === this) return true; return false; }
+  replaceChildren(...nodes) { for (const c of this.children) c.parentNode = null; this.children = []; this.append(...nodes); }
+  append(...nodes) { for (const n of nodes) { n.remove(); n.parentNode = this; this.children.push(n); } }
   appendChild(n) { this.append(n); return n; }
-  remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); this.parent = null; }
+  insertBefore(n, ref) {
+    n.remove();
+    n.parentNode = this;
+    const i = ref ? this.children.indexOf(ref) : -1;
+    if (i < 0) this.children.push(n); else this.children.splice(i, 0, n);
+    return n;
+  }
+  after(...nodes) { const p = this.parentNode; if (!p) return; let ref = this.nextSibling; for (const n of nodes) p.insertBefore(n, ref); }
+  remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this); this.parentNode = null; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return this.attrs[k] ?? null; }
-  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
-  removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn); }
+  addEventListener(type, fn, opts) {
+    const capture = typeof opts === "boolean" ? opts : Boolean(opts && opts.capture);
+    (this.listeners[type] ||= []).push({ fn, capture });
+  }
+  removeEventListener(type, fn, opts) {
+    const capture = typeof opts === "boolean" ? opts : Boolean(opts && opts.capture);
+    this.listeners[type] = (this.listeners[type] || []).filter((l) => l.fn !== fn || l.capture !== capture);
+  }
   matches(sel) {
     if (sel.startsWith("#")) return this.id === sel.slice(1);
     if (sel.startsWith(".")) return String(this.className).split(/\s+/).includes(sel.slice(1));
@@ -83,21 +102,34 @@ export class FakeElement {
     if (parts.length === 2) {
       // "<ancestor> <self>"
       if (!this.matches(parts[1])) return null;
-      for (let p = this.parent; p; p = p.parent) if (p.matches?.(parts[0])) return this;
+      for (let p = this.parentNode; p; p = p.parentNode) if (p.matches?.(parts[0])) return this;
       return null;
     }
-    for (let n = this; n; n = n.parent) if (n.matches?.(sel)) return n;
+    for (let n = this; n; n = n.parentNode) if (n.matches?.(sel)) return n;
     return null;
   }
   all() { return this.children.flatMap((c) => [c, ...c.all()]); }
   querySelector(sel) { return this.all().find((n) => n.matches(sel)) || null; }
   querySelectorAll(sel) { return this.all().filter((n) => n.matches(sel)); }
   focus() { this.ownerDocument.activeElement = this; }
-  /** Dispatch a bubbling event from this element up through the document. */
+  /**
+   * Dispatch an event with the browser's phase order: document capture -> ancestors capture -> target
+   * (registration order) -> ancestors bubble -> document bubble. stopPropagation is honoured between nodes.
+   */
   fire(type, init = {}) {
-    const e = { type, target: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {}, ...init };
-    for (let n = this; n; n = n.parent) for (const fn of [...(n.listeners[type] || [])]) fn(e);
-    for (const fn of [...(this.ownerDocument.listeners[type] || [])]) fn(e);
+    const doc = this.ownerDocument;
+    const e = { type, target: this, defaultPrevented: false, stopped: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...init };
+    const chain = [];
+    for (let n = this.parentNode; n; n = n.parentNode) chain.push(n); // nearest ancestor first
+    const run = (node, phase) => {
+      for (const l of [...(node.listeners[type] || [])]) {
+        if ((phase === "capture" && !l.capture) || (phase === "bubble" && l.capture)) continue;
+        l.fn(e);
+      }
+    };
+    for (const node of [doc, ...[...chain].reverse()]) { run(node, "capture"); if (e.stopped) return e; }
+    run(this, "target"); if (e.stopped) return e;
+    for (const node of [...chain, doc]) { run(node, "bubble"); if (e.stopped) return e; }
     return e;
   }
 }
@@ -108,8 +140,8 @@ export function createFakeDocument() {
     activeElement: null,
     createElement: (tag) => new FakeElement(tag, doc),
     createElementNS: (_ns, tag) => new FakeElement(tag, doc),
-    addEventListener(type, fn) { (doc.listeners[type] ||= []).push(fn); },
-    removeEventListener(type, fn) { doc.listeners[type] = (doc.listeners[type] || []).filter((f) => f !== fn); },
+    addEventListener(type, fn, opts) { FakeElement.prototype.addEventListener.call(doc, type, fn, opts); },
+    removeEventListener(type, fn, opts) { FakeElement.prototype.removeEventListener.call(doc, type, fn, opts); },
     querySelector: (sel) => doc.body.querySelector(sel),
     querySelectorAll: (sel) => doc.body.querySelectorAll(sel),
     getElementById: (id) => doc.body.querySelector("#" + id),
@@ -137,12 +169,17 @@ export function createDesk({ caseId = "INV-204", name = "Fern Workshop", reply =
   msg.hidden = true;
   msg.textContent = reply;
   const draftDetails = mk("details", "draft");
-  const body = mk("textarea", "body", draftDetails);
+  // Like the real practice desk: <details><label>Reminder draft <textarea id="body"></label><button>Save</button></details>
+  const bodyLabel = mk("label", "", draftDetails);
+  const body = mk("textarea", "body", bodyLabel);
+  mk("button", "saveDraft", draftDetails);
   const followDetails = mk("details", "follow");
-  const date = mk("input", "date", followDetails);
+  const dateLabel = mk("label", "", followDetails);
+  const date = mk("input", "date", dateLabel);
+  mk("button", "saveDate", followDetails);
   // The desk's own behaviour: "Read latest reply" un-hides the reply.
   read.addEventListener("click", () => { msg.hidden = false; });
-  return { doc, queue, qBtn, heading, read, msg, draftDetails, body, followDetails, date };
+  return { doc, queue, qBtn, heading, read, msg, draftDetails, body, bodyLabel, followDetails, date, dateLabel };
 }
 
 export function key(target, k, extra = {}) {
