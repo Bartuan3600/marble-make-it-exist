@@ -7,7 +7,7 @@ import mimetypes
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from backend.executor.desk import UPSTREAM, purchase_html
 from backend.executor.runner import ExecutorRunner, is_mock_mode
@@ -38,11 +38,11 @@ ASSETS = {
 }
 
 
-def practice_page(purchase):
+def practice_page(purchase, case_id="P-104"):
     """Keep the original desks intact on disk. Add a tab-local restore hook for Undo."""
     style = (ROOT / "app/invoice.css").read_text("utf-8")
     if purchase:
-        page = purchase_html("P-104")
+        page = purchase_html(case_id)
         # The original fixed kiosk layout is too wide for an embedded desk.
         page = page[: page.index("<style>")] + page[page.index("</style>") + 8 :]
         return page.replace("<header>", f'<style>{style}</style><body class="purchase"><header>')
@@ -171,13 +171,25 @@ def create_server(host="127.0.0.1", port=None, *, app=None, web=False):
         def do_GET(self):
             if not self.allowed():
                 return
-            path = urlsplit(self.path).path
+            url = urlsplit(self.path)
+            path = url.path
+            if path.startswith("/api/v1/progress/") and url.query:
+                since = parse_qs(url.query).get("since", [None])[0]
+                item = app.executor.get_progress(path.split("/")[-1], since)
+                try:
+                    self.send_data(200, item)
+                except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                    pass  # The tab closed or stopped watching while waiting for the next frame.
+                return
             if web:
                 if path == "/":
                     path = "/app/demo.html"
                 if path in {"/app/purchase.html", "/app/invoice.html"}:
+                    case = parse_qs(url.query).get("case", ["P-104"])[0]
+                    if case not in {"P-104", "P-105"}:
+                        return self.send_data(404, {"error": "Unknown practice request."})
                     return self.send_data(
-                        200, practice_page(path.endswith("purchase.html")).encode(), "text/html"
+                        200, practice_page(path.endswith("purchase.html"), case).encode(), "text/html"
                     )
                 if path in ASSETS and (ROOT / path[1:]).is_file():
                     file = ROOT / path[1:]

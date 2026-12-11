@@ -4,11 +4,24 @@ from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 from pathlib import Path
 
 UPSTREAM = Path(__file__).resolve().parents[2] / "docs/marble-reference/upstream"
 PURCHASE = UPSTREAM / "app/purchase"
 CASES = {row["id"]: row for row in json.loads((PURCHASE / "cases.json").read_text("utf-8"))}
+# Synthetic holdout. There is deliberately no P-105 rollout or recorded outcome.
+CASES["P-105"] = {
+    "id": "P-105",
+    "item": "Label printers",
+    "total": 760,
+    "budget": 600,
+    "preferred": "River Pine",
+    "vendors": [
+        {"name": "River Pine", "status": "Inactive"},
+        {"name": "North Maple", "status": "Active"},
+    ],
+}
 QUEUES = ("Purchasing", "Vendor review", "Budget review")
 FIELDS = {"schedule_followup": "followup-date", "draft_reminder": "reminder-draft"}
 
@@ -20,6 +33,35 @@ def trace(workflow, name):
 
 INVOICE_TRACES = [trace("invoice-follow-up", name) for name in ("demo-01", "demo-02")]
 INVOICE_IDS = {events[0]["target"].split()[0] for events in INVOICE_TRACES}
+PURCHASE_TRACES = {
+    path.stem: trace("purchase-routing", path.stem)
+    for path in sorted((UPSTREAM / "data/purchase-routing/rollouts").glob("*.json"))
+}
+
+
+def shared_sequence(paths, required):
+    """Use only a repeated, majority-supported order of approved controls."""
+    counts = Counter(tuple(path) for path in paths)
+    if counts:
+        order, support = counts.most_common(1)[0]
+        if (
+            support >= 2
+            and support * 2 > counts.total()
+            and len(order) == len(required)
+            and set(order) == set(required)
+        ):
+            return order, support
+    raise RuntimeError("The demonstrations disagree or are missing required steps.")
+
+
+def purchase_checks(case_id):
+    # Exclude the current example, its clicks on a queue and all past answers.
+    paths = (
+        [e["node_id"] for e in events if e["type"] == "click" and e["node_id"] != "route"]
+        for name, events in PURCHASE_TRACES.items()
+        if name != case_id
+    )
+    return shared_sequence(paths, {"budget", "vendor"})
 
 
 def purchase_html(case_id):
@@ -39,10 +81,14 @@ def desk_html(case_id, value):
 
 def question(case_id):
     case = CASES[case_id]
-    if case["total"] > case["budget"]:
-        return f"{case_id} exceeds the remaining budget. Route to Budget review?"
     preferred = case["preferred"]
-    if not any(v["name"] == preferred and v["status"] == "Active" for v in case["vendors"]):
+    inactive = not any(v["name"] == preferred and v["status"] == "Active" for v in case["vendors"])
+    if case["total"] > case["budget"]:
+        if inactive:
+            gap = case["total"] - case["budget"]
+            return f"{case_id} is €{gap} over budget and {preferred} is inactive. Which queue first?"
+        return f"{case_id} exceeds the remaining budget. Route to Budget review?"
+    if inactive:
         return f"{preferred} is inactive. Route {case_id} to Vendor review?"
     return None
 
@@ -50,10 +96,10 @@ def question(case_id):
 def actions(case_id, action, queue=None):
     """Reuse the recorded branch, substituting only this case and approved values."""
     if action == "route_purchase":
-        controls = {"budget": "budget", "vendor": "vendor"}
-        for event in trace("purchase-routing", case_id):
-            if event["type"] == "click" and event["node_id"] in controls:
-                yield event["node_id"], event["target"]
+        labels = {"budget": "Check budget", "vendor": "Inspect vendors"}
+        checks, _ = purchase_checks(case_id)
+        for name in checks:
+            yield name, labels[name]
         if queue:
             yield queue, "Route to " + queue
         return
@@ -92,6 +138,26 @@ def read_screen(desktop, ready):
     raise RuntimeError("Could not verify the next control or the exact saved result on screen.")
 
 
+def act_on_screen(desktop, state, control, label, progress, check_active, text=None):
+    """Resolve a visible target in a screenshot and check it again immediately before use."""
+    check_active()
+    frame = desktop.screenshot()
+    bounds = state["controls"][control]
+    progress(label, frame, bounds)
+    left, top, right, bottom = bounds
+    x, y = (left + right) // 2, (top + bottom) // 2
+    if desktop.agent:
+        x, y = desktop.locate(frame, label)
+        if not (left <= x < right and top <= y < bottom):
+            raise RuntimeError("The model pointed outside the approved control. Stopped.")
+    verify_screen(desktop, state)
+    check_active()
+    if text is not None:
+        desktop.fill(control, text, left, y)
+    else:
+        desktop.click(x, y)
+
+
 def run_desk(desktop, case_id, action, value, queue, progress, check_active):
     """All writes go through the UI. The probe only reads visible controls and results."""
     desktop.open(desk_html(case_id, value))
@@ -105,21 +171,10 @@ def run_desk(desktop, case_id, action, value, queue, progress, check_active):
         )
         if control in QUEUES:
             verify_facts(case_id, state)
-        frame = desktop.screenshot()
-        progress(label, frame)
-        left, top, right, bottom = state["controls"][control]
-        x, y = (left + right) // 2, (top + bottom) // 2
-        if desktop.agent:
-            x, y = desktop.locate(frame, label)
-            if not (left <= x < right and top <= y < bottom):
-                raise RuntimeError("The model pointed outside the approved control. Stopped.")
-        check_active()
-        verify_screen(desktop, state)
+        text = value if control in ("date", "body") else None
+        act_on_screen(desktop, state, control, label, progress, check_active, text)
         if control in ("date", "body"):
-            desktop.fill(control, value, left, y)
             read_screen(desktop, lambda s: s.get("filled"))
-        else:
-            desktop.click(x, y)
 
     if action == "route_purchase" and not queue:
         state = read_screen(desktop, lambda s: all(q in s["controls"] for q in QUEUES))

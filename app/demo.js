@@ -7,9 +7,10 @@ const sessionId = crypto.randomUUID();
 const frame = () => $(purchase ? "purchase" : "invoice");
 const desk = () => frame().contentDocument;
 const field = id => desk().getElementById(id);
-const caseId = () => purchase ? "P-104" : field("heading")?.textContent.split(" / ")[1];
+const purchaseId = new URLSearchParams(location.search).get("case") === "P-105" ? "P-105" : "P-104";
+const caseId = () => purchase ? field("item")?.textContent.split(" · ")[0] : field("heading")?.textContent.split(" / ")[1];
 let watching = false, purchase = false, stage = "idle", generation = 0;
-let expiry, proposal, snapshot, ghost, mode, lastFrame;
+let expiry, proposal, snapshot, ghost, mode, lastFrame, lastRevision;
 
 function sprite(id, pose) {
   const ctx = $(id).getContext("2d");
@@ -103,6 +104,7 @@ function switchDesk(next) {
   $("purchase").hidden = !purchase;
   $("invoices").setAttribute("aria-pressed", String(!purchase));
   $("purchases").setAttribute("aria-pressed", String(purchase));
+  $("next-case").hidden = !purchase;
   idle();
 }
 
@@ -162,19 +164,36 @@ function preview() {
 
 function showFrame(progress) {
   if (!progress?.label) return;
+  lastRevision = progress.revision;
   $("step").textContent = progress.label;
   $("mode").textContent = progress.driver;
+  const active = element("li", progress.label);
+  active.setAttribute("aria-current", "step");
+  $("live-steps")?.replaceChildren(...(progress.completed || []).map(label => element("li", label)), active);
   if (progress.image) {
     lastFrame = "data:image/png;base64," + progress.image;
-    $("screen").src = lastFrame;
-    $("screen").hidden = $("view").hidden = false;
+    const img = $("screen");
+    const target = $("target");
+    target.style.visibility = "hidden";
+    img.onload = () => {
+      if (!progress.bounds) return;
+      const [x, y, right, bottom] = progress.bounds;
+      target.setAttribute("viewBox", `0 0 ${img.naturalWidth} ${img.naturalHeight}`);
+      const rect = target.querySelector("rect");
+      for (const [key, value] of Object.entries({ x, y, width: right - x, height: bottom - y })) {
+        rect.setAttribute(key, value);
+      }
+      target.style.visibility = "visible";
+    };
+    img.src = lastFrame;
+    $("frame").hidden = img.hidden = $("view").hidden = false;
   }
 }
 
 async function execute(answer) {
   if (!proposal || !["preview", "ask"].includes(stage)) return;
   if (caseId() !== proposal.case_id) return reset();
-  const version = generation;
+  const version = ++generation;
   const { proposal_id, case_id } = proposal;
   const edited_values = {};
   if (ghost) {
@@ -184,16 +203,27 @@ async function execute(answer) {
   }
   stage = "running";
   panel("working", "Working on " + case_id, "You can stop at any time.");
+  const steps = element("ol", "");
+  steps.id = "live-steps";
+  $("panel").append(steps);
   $("monitor").hidden = mode === "mock";
   $("step").textContent = "Opening the practice desktop…";
-  $("screen").hidden = $("view").hidden = true;
-  let timer;
+  $("frame").hidden = $("screen").hidden = $("view").hidden = true;
+  let timer, revision = answer ? lastRevision : null;
+  $("target").style.visibility = "hidden";
+  $("target").querySelector("rect").removeAttribute("width");
+  const current = () => version === generation && stage === "running";
   async function poll() {
+    let delay = 350;
     try {
-      const progress = await api("progress/" + proposal_id);
-      if (version === generation && stage === "running") showFrame(progress);
+      const progress = await api("progress/" + proposal_id + (revision ? "?since=" + revision : ""));
+      if (current() && progress.revision) {
+        revision = progress.revision;
+        showFrame(progress);
+        delay = 60;
+      }
     } catch { /* The execute response remains authoritative. */ }
-    if (version === generation && stage === "running") timer = setTimeout(poll, 350);
+    if (current()) timer = setTimeout(poll, delay);
   }
   if (mode !== "mock") timer = setTimeout(poll, 150);
   try {
@@ -315,7 +345,7 @@ function loadDesk(id) {
       });
       resolve();
     };
-    el.src = "/app/" + id + ".html";
+    el.src = "/app/" + id + ".html" + (id === "purchase" ? "?case=" + purchaseId : "");
   });
 }
 
@@ -331,6 +361,11 @@ $("purchases").onclick = () => switchDesk(true);
 $("offer").onclick = preview;
 $("dismiss").onclick = $("stop").onclick = () => reset(true);
 $("restart").onclick = () => { reset(); location.reload(); };
+$("next-case").onclick = () => {
+  reset();
+  location.search = purchaseId === "P-104" ? "?case=P-105" : "?case=P-104";
+};
+$("next-case").textContent = purchaseId === "P-104" ? "Try unseen P-105" : "Try P-104";
 $("view").onclick = () => {
   $("viewer").querySelector("img").src = lastFrame;
   $("viewer").showModal();
@@ -348,6 +383,7 @@ sprite("peek", "curious");
 idle();
 try {
   const [health] = await Promise.all([api("health"), loadDesk("invoice"), loadDesk("purchase")]);
+  if (new URLSearchParams(location.search).has("case")) switchDesk(true);
   mode = health.capabilities.executor_mode;
   const live = health.capabilities.cua;
   if (mode === "cua" && live.openai_api_key_set) {

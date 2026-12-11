@@ -18,6 +18,7 @@ The default is an **offline replay** with no model, Docker or Python packages re
 2. Open **INV-204 · Fern Workshop**, choose **Read latest reply**, wait at least 600 ms and open the pill. Change Monday’s follow-up date if you like. Save it, check the receipt, then try **Undo**.
 3. For **INV-118 · Alder Studio**, open the suggestion and save the draft. Review it in the form. **Keep draft** leaves it unsent. **Confirm & Send** adds it once to a simulated, in-memory outbox. No email account is connected.
 4. Switch to **Purchases**, check the budget and inspect the vendors. Open Pip’s offer and choose **Check request**. P-104 is within budget but the preferred vendor is inactive. Choose the queue yourself. The agent verifies that exact queue for this request only.
+5. Choose **Try unseen P-105** and turn **Watching** back on. Check the budget and vendors again. The new request is €160 over budget and its preferred vendor is inactive. Pip should wait for you to choose which issue to review first. There is no P-105 recording or saved answer.
 
 To see the quiet behavior, dismiss an offer with Esc and read that case again. **Restart practice** starts a fresh session.
 
@@ -34,7 +35,11 @@ uv run app/start_local.py --live --open
 - **Cua + OpenAI** uses the OpenAI Agents SDK for screenshot-based targeting. Set `OPENAI_API_KEY` in the shell or in the ignored `.env` in this checkout. Only use fictional information. Live mode sends invoice replies and practice screenshots to OpenAI and may incur API charges.
 - **Chrome · trace replay** uses installed Google Chrome and Playwright without Docker or OpenAI. Run `uv run app/start_local.py --browser --open`.
 
-Watch the screenshots in the tab as the agent works. **View last screen** keeps the final image available after the isolated desktop closes. The app shows a labelled offline replay if prerequisites are missing. A failed real action stops without claiming success.
+The live viewer highlights the control for each step on a screenshot. **View last screen** keeps the final image available after the isolated desktop closes. Live mode prepares a blank desktop in the background. Use `--live --cold` to wait until approval before starting Docker. The app shows a labelled offline replay if prerequisites are missing. A failed real action stops without claiming success.
+
+## Try a third workflow
+
+Run `uv run app/check_report.py --watch --year 2025` to watch Chrome build a bestselling product report on a fictional store. This standalone experiment uses four WONDERBREAD demonstrations for 2022 and checks the result for a different year. [Reproduce the public data check](app/README.md#sales-report-experiment) with `--public`.
 
 ## How it works
 
