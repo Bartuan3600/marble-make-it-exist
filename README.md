@@ -1,3 +1,12 @@
+# 🚨 START HERE: [TEAM DESK (`TEAM-DESK.md`)](TEAM-DESK.md)
+
+> **MANDATORY FOR ALL 4 TEAMMATES (`@Bartuan3600`, `@maxihuang123-svg`, `@nkai7`, `@mert-ayv`) & ALL AI AGENTS:**
+> 1. **COMMUNICATE IMMEDIATELY:** Bei jeder Frage, Unklarheit oder Blockade sofort miteinander reden + `@handle` im Issue kommentieren (nie >10 Min still hängen!).
+> 2. **GRAB ISSUES WHEN DONE:** Fertig mit deinem Ticket? Nicht warten! Sofort `gh issue list --state open` checken und ein freies **oder** noch nicht gestartetes Issue eines anderen Teammates übernehmen (`comment` + `--add-assignee @me` + neuer Branch/PR).
+> 3. **FULL PROTOCOL & COMMANDS:** Read **[`TEAM-DESK.md`](TEAM-DESK.md)** and **[`AGENTS.md`](AGENTS.md)** (always applied by every agent).
+
+---
+
 # Hackathon Template
 
 A GitHub Issues + `git worktree` coordination harness for hackathon teams working with Claude Code. See `SPEC.md` for the full design and `CLAUDE.md` for the rules agents follow.

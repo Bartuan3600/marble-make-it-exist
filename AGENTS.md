@@ -2,6 +2,11 @@
 
 > The ONLY rules file. `CLAUDE.md` contains just `@AGENTS.md`. Project goal, architecture and tasks are added later by Sparsh; do not invent them.
 
+## 0. 🚨 MANDATORY TEAM DESK — COMMUNICATION & ISSUE-GRABBING (ALWAYS APPLY)
+> **Never skip this. Read `TEAM-DESK.md` and enforce on every task:**
+- **Communicate immediately:** On any question, ambiguity, contract mismatch, or blocker (>10 min), tell your human to ping the relevant teammate (`@Bartuan3600`, `@maxihuang123-svg`, `@nkai7`, `@mert-ayv`) in person/chat AND leave a `@handle` comment on the GitHub issue. Never guess cross-module decisions silently.
+- **Grab other people's issues when done:** As soon as a task/PR is finished, run `gh issue list --state open` and offer to **grab the next unassigned OR queued teammate issue** to keep team velocity maximal (comment `"Grabbing #<N> to speed things up — taking over from @<handle>"`, add assignee, work on a fresh branch/worktree). Never wait idle.
+
 ## Context
 CSEE × OpenAI Hackathon 2026 · Marble Cognition track ("Task Autocomplete").
 Marble challenge details, trace schemas, public datasets and starter options (Playwright vs. Cua, still TBD): see `docs/marble-reference/` (imported from https://github.com/marble-company/make-it-hackathon).
