@@ -215,6 +215,27 @@ test("Confirm & Send gate: draft only until explicit confirm; Esc keeps draft", 
   assert.match(pillView(s).sub, /not sent/);
 });
 
+test("holding the accept shortcut cannot also confirm a draft or answer a question", async () => {
+  for (const [id, mode] of [["INV-118", MODES.CONFIRM_SEND], ["P-104", MODES.ASKING]]) {
+    const h = harness();
+    h.pip.setWatching(true);
+    await h.pip.notice(CASES[id]);
+    h.key("ArrowRight", { altKey: true });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(h.pip.getState().mode, mode);
+    const before = h.calls.length;
+    h.advance(650);
+    h.key("ArrowRight", { altKey: true, repeat: true });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(h.calls.length, before);
+    assert.equal(h.pip.getState().mode, mode);
+    h.key("ArrowRight", { altKey: true, repeat: false });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(h.calls.length, before + 1);
+    assert.equal(h.pip.getState().mode, MODES.DONE);
+  }
+});
+
 test("Confirm & Send: explicit confirm sends once and hides Undo afterwards", async () => {
   const h = harness();
   h.pip.setWatching(true);

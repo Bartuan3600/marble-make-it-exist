@@ -335,6 +335,8 @@ export function createPipController(opts = {}) {
     const action = keyToAction(e, s);
     if (!action) return null;
     if (typeof e.preventDefault === "function") e.preventDefault();
+    // Holding Run must never approve a subsequent send or answer a new question.
+    if (e.repeat && action === "accept") return null;
     dispatch(action);
     return action;
   }
