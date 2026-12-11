@@ -34,6 +34,9 @@ export function isValidDateValue(v) {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
 }
 
+/** Browser DOM parent (parentElement / parentNode); the old fake-only ".parent" stays as last resort. */
+const parentOf = (n) => n?.parentElement || n?.parentNode || n?.parent || null;
+
 const isDateField = (fieldId) => /date/i.test(String(fieldId));
 
 /** Short inline cue for a user-edited field that cannot be approved yet (null = approvable). */
@@ -126,15 +129,24 @@ export function createGhostSession(doc, proposal) {
       c.className = "pip-edit-cue";
       c.setAttribute?.("role", "status");
       c.dataset.pipCue = e.fieldId;
+      // Place the cue right below the field (or its wrapping <label>), using the real DOM parent links.
       const label = e.el.closest?.("label");
-      const anchor = label && label.parent ? label : e.el;
-      anchor.parent?.append?.(c);
+      const anchor = label && parentOf(label) ? label : e.el;
+      const host = parentOf(anchor);
+      if (typeof anchor.after === "function") anchor.after(c);
+      else if (host?.insertBefore) host.insertBefore(c, anchor.nextSibling ?? null);
+      else host?.append?.(c);
       e.cue = c;
     }
     if (e.cue) {
       e.cue.textContent = text;
       e.cue.hidden = false;
     }
+  }
+
+  function listen(e) {
+    e.el.addEventListener?.("input", e.onInput);
+    e.el.addEventListener?.("change", e.onInput);
   }
 
   function removeCue(e) {
@@ -162,7 +174,10 @@ export function createGhostSession(doc, proposal) {
   function cleanup(restore) {
     for (const e of entries) {
       if (!e.el) continue;
-      if (e.onInput) e.el.removeEventListener?.("input", e.onInput);
+      if (e.onInput) {
+        e.el.removeEventListener?.("input", e.onInput);
+        e.el.removeEventListener?.("change", e.onInput);
+      }
       e.onInput = null;
       removeCue(e);
       if (restore && !e.userEdited && isOpen) e.el.value = e.original;
@@ -198,7 +213,7 @@ export function createGhostSession(doc, proposal) {
             e.userEdited = true;
             syncCues();
           };
-          e.el.addEventListener?.("input", e.onInput);
+          listen(e);
           continue;
         }
         e.el.value = e.ghost;
@@ -209,7 +224,7 @@ export function createGhostSession(doc, proposal) {
           mute(e.el, false);
           syncCues();
         };
-        e.el.addEventListener?.("input", e.onInput);
+        listen(e);
       }
       syncCues();
       return this.shownFieldIds();
@@ -228,6 +243,20 @@ export function createGhostSession(doc, proposal) {
         mute(e.el, false);
       }
       syncCues();
+    },
+    /**
+     * A document-level capture listener sees an input / change event BEFORE the field's own handler.
+     * The owner calls this first so the edit (typing, paste, clear) is already the pending value when the
+     * review card is refreshed. Returns true when the event came from one of this session's fields.
+     */
+    noteInput(target) {
+      if (!isOpen || !target) return false;
+      const e = entries.find((x) => x.el && (x.el === target || x.el.contains?.(target)));
+      if (!e) return false;
+      e.userEdited = true;
+      mute(e.el, false);
+      syncCues();
+      return true;
     },
     shownFieldIds: () => entries.filter((e) => e.el && !e.ownValue).map((e) => e.fieldId),
     editedFieldIds: () => entries.filter((e) => e.userEdited).map((e) => e.fieldId),

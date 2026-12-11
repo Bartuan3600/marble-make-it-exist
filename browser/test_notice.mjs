@@ -980,3 +980,171 @@ test("desktop preview stays usable for P-104 (separate page, same mascot UI)", (
   assert.match(html, /data-case="P-104"/);
   assert.match(html, /mountPip\(pip\)/);
 });
+
+// ---- 11. issue #73: the card and the inline cue follow the FIRST input event (document capture runs first) ----
+/** What a user does in a browser: the value changes, then ONE bubbling input event (typing, paste, cut, clear). */
+const userSets = (el, value, inputType = "insertText") => { el.value = value; return el.fire("input", { inputType }); };
+const cueEls = (desk) => desk.doc.querySelectorAll(".pip-edit-cue");
+const cardWhat = (desk) => cardEl(desk).querySelector(".what") ? cardEl(desk).querySelector(".what").children.map((c) => c.textContent).filter((t) => t !== "WHAT") : [];
+const quoteText = (desk) => cardEl(desk).all().filter((n) => n.tagName === "BLOCKQUOTE").map((n) => n.textContent);
+
+test("#73 harness: document capture listeners run before the field handler, and the tree has browser parent links", () => {
+  const desk = createDesk();
+  const order = [];
+  desk.doc.addEventListener("input", () => order.push("doc-capture"), true);
+  desk.doc.addEventListener("input", () => order.push("doc-bubble"));
+  desk.followDetails.addEventListener("input", () => order.push("details-bubble"));
+  desk.date.addEventListener("input", () => order.push("field"));
+  desk.date.fire("input");
+  assert.deepEqual(order, ["doc-capture", "field", "details-bubble", "doc-bubble"]);
+  assert.equal(desk.date.parentElement, desk.dateLabel);
+  assert.equal(desk.dateLabel.parentNode, desk.followDetails);
+  assert.equal(desk.date.parent, undefined, "no fake-only .parent shortcut");
+  assert.equal(desk.date.closest("label"), desk.dateLabel);
+});
+
+test("#73 INV-204: clearing the date refreshes both card lines and shows the cue on the FIRST input event", async () => {
+  const env = mount();
+  await readReplyAndWait(env);
+  key(env.desk.read, "ArrowUp", { altKey: true });
+  assert.deepEqual(cardWhat(env.desk), ["Schedule follow-up: Mon 14 Dec (2026-12-14)", "Follow-up date: 2026-12-14"]);
+  const quote = quoteText(env.desk);
+  assert.deepEqual(quote, ["“" + FRIDAY + "”"]);
+
+  userSets(env.desk.date, "", "deleteContentBackward");
+  assert.doesNotMatch(cardText(env.desk), /14 Dec|2026-12-14/, "neither card line keeps the old date");
+  assert.deepEqual(cardWhat(env.desk), ["Enter a valid follow-up date before running.", "Follow-up date: (empty)"]);
+  assert.deepEqual(quoteText(env.desk), quote, "the customer's quote stays separate and unchanged");
+  assert.deepEqual(cueTexts(env.desk), ["Enter a valid follow-up date before running."]);
+  const cue = cueEls(env.desk)[0];
+  assert.ok(cue.isConnected, "the cue is really attached to the page");
+  assert.equal(cue.parentNode, env.desk.followDetails, "next to the field, inside its details block");
+  assert.equal(env.desk.dateLabel.nextSibling, cue, "directly below the labelled date field");
+  assert.ok(env.desk.date.classList.contains("pip-ghost-invalid"));
+  assert.equal(execCount(env), 0);
+
+  key(env.desk.date, "Tab");
+  await env.ctl.accept();
+  await flush();
+  assert.equal(execCount(env), 0, "#65 guard: an invalid edit makes zero execute requests");
+});
+
+test("#73 INV-204: entering 17 Dec updates heading AND field line, drops the cue, then ONE execute after approval", async () => {
+  const env = mount();
+  await readReplyAndWait(env);
+  env.ctl.openDetails();
+  userSets(env.desk.date, "");
+  userSets(env.desk.date, "2026-12-17");
+  assert.deepEqual(cardWhat(env.desk), ["Schedule follow-up: Thu 17 Dec (2026-12-17)", "Follow-up date: 2026-12-17"]);
+  assert.doesNotMatch(cardText(env.desk), /Mon 14 Dec|2026-12-14/);
+  assert.deepEqual(quoteText(env.desk), ["“" + FRIDAY + "”"]);
+  assert.deepEqual(cueTexts(env.desk), [], "cue is removed once corrected");
+  assert.ok(!env.desk.date.classList.contains("pip-ghost-invalid"));
+  assert.equal(execCount(env), 0, "nothing is sent before approval");
+  key(env.desk.date, "Tab");
+  await flush();
+  const execs = env.fetchApi.of("/api/v1/execute");
+  assert.equal(execs.length, 1);
+  assert.equal(execs[0].body.edited_values["followup-date"], "2026-12-17");
+  assertValid("ExecutionRequest", execs[0].body);
+  assert.equal(mode(env), "done");
+  assert.deepEqual(cueEls(env.desk), [], "no cue element is left on the page after approval");
+});
+
+test("#73 INV-204: pasting a date replaces the pending value (valid and invalid) on the first input event", async () => {
+  const env = mount();
+  await readReplyAndWait(env);
+  env.ctl.openDetails();
+  userSets(env.desk.date, "2026-02-31", "insertFromPaste");
+  assert.deepEqual(cardWhat(env.desk), ["Enter a valid follow-up date (YYYY-MM-DD).", "Follow-up date: 2026-02-31"]);
+  assert.deepEqual(cueTexts(env.desk), ["Enter a valid follow-up date (YYYY-MM-DD)."]);
+  userSets(env.desk.date, "2026-12-16", "insertFromPaste");
+  assert.deepEqual(cardWhat(env.desk), ["Schedule follow-up: Wed 16 Dec (2026-12-16)", "Follow-up date: 2026-12-16"]);
+  assert.deepEqual(cueTexts(env.desk), []);
+  env.desk.date.fire("change"); // a picker may also fire change: still the same pending value
+  assert.deepEqual(cardWhat(env.desk), ["Schedule follow-up: Wed 16 Dec (2026-12-16)", "Follow-up date: 2026-12-16"]);
+  assert.equal(execCount(env), 0);
+});
+
+test("#73 INV-118: clearing / blanking the draft refreshes the card and cue at once; correction -> ONE execute", async () => {
+  for (const blank of ["", "  \n "]) {
+    const env = draftEnv();
+    await readReplyAndWait(env);
+    env.ctl.openDetails();
+    assert.match(cardText(env.desk), /Reminder draft: Hi Alder Studio/);
+    const quote = quoteText(env.desk);
+    userSets(env.desk.body, blank, "deleteByCut");
+    assert.doesNotMatch(cardText(env.desk), /Hi Alder Studio/, "the old draft is gone from the card");
+    assert.deepEqual(cardWhat(env.desk), ["Enter a reminder draft before running.", "Reminder draft: (empty)"]);
+    assert.deepEqual(quoteText(env.desk), quote);
+    assert.deepEqual(cueTexts(env.desk), ["Enter a reminder draft before running."]);
+    const cue = cueEls(env.desk)[0];
+    assert.equal(cue.parentNode, env.desk.draftDetails);
+    assert.equal(env.desk.bodyLabel.nextSibling, cue, "directly below the draft field");
+    key(env.desk.body, "Enter", { ctrlKey: true });
+    await env.ctl.accept();
+    await flush();
+    assert.equal(execCount(env), 0, "#65 guard: zero execute requests for a blank draft");
+
+    userSets(env.desk.body, "Hi Alder Studio, quick nudge on INV-118.", "insertFromPaste");
+    assert.match(cardText(env.desk), /Reminder draft: Hi Alder Studio, quick nudge on INV-118\./);
+    assert.doesNotMatch(cardText(env.desk), /Enter a reminder draft/);
+    assert.deepEqual(cueTexts(env.desk), []);
+    await env.ctl.accept();
+    await flush();
+    const execs = env.fetchApi.of("/api/v1/execute");
+    assert.equal(execs.length, 1);
+    assert.equal(execs[0].body.edited_values["reminder-draft"], "Hi Alder Studio, quick nudge on INV-118.");
+    assert.equal(sendCount(env), 0, "sending still needs its own confirmation");
+  }
+});
+
+test("#73 the cue is cleared by dismissal, Esc and a case change; the cleared edit is kept for dismissal", async () => {
+  // dismissal (Esc / Not now)
+  let env = mount();
+  await readReplyAndWait(env);
+  env.ctl.openDetails();
+  userSets(env.desk.date, "");
+  assert.equal(cueTexts(env.desk).length, 1);
+  key(env.desk.date, "Escape");
+  assert.deepEqual(cueEls(env.desk), [], "dismissal removes the cue element");
+  assert.ok(!env.desk.date.classList.contains("pip-ghost-invalid"));
+  assert.equal(env.desk.date.value, "");
+  env.ctl.openDetails();
+  assert.equal(cueTexts(env.desk).length, 1, "reopening shows the cue again for the still-empty field");
+  assert.equal(cueEls(env.desk).length, 1, "never more than one cue per field");
+  env.ctl.dismiss();
+  assert.deepEqual(cueEls(env.desk), []);
+
+  // case change (INV-204 -> another invoice from the queue)
+  env = mount();
+  await readReplyAndWait(env);
+  env.ctl.openDetails();
+  userSets(env.desk.date, "not a date");
+  assert.equal(cueTexts(env.desk).length, 1);
+  env.desk.qBtn.fire("click");
+  assert.deepEqual(cueEls(env.desk), [], "switching the case removes the cue");
+  assert.ok(!env.desk.date.classList.contains("pip-ghost-invalid"));
+  assert.equal(mode(env), "watching");
+  assert.equal(execCount(env), 0);
+
+  // same for the draft (INV-118) and for Watch OFF
+  const d = draftEnv();
+  await readReplyAndWait(d);
+  d.ctl.openDetails();
+  userSets(d.desk.body, "");
+  assert.equal(cueTexts(d.desk).length, 1);
+  d.ctl.setWatching(false);
+  assert.deepEqual(cueEls(d.desk), []);
+  assert.equal(execCount(d), 0);
+});
+
+test("#73 an edit typed while the preview is closed does not leak a card refresh or a request", async () => {
+  const env = mount();
+  await readReplyAndWait(env);
+  assert.equal(env.ctl.getState().detailsOpen, false);
+  userSets(env.desk.date, "2026-12-20");
+  assert.equal(mode(env), "watching", "typing elsewhere still withdraws a quiet offer");
+  assert.deepEqual(cueEls(env.desk), []);
+  assert.equal(execCount(env), 0);
+});
