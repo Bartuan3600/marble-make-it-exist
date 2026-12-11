@@ -5,20 +5,31 @@ const bridge = window.pipOverlay;
 let state = initialState();
 let revision = 0;
 let settings = {};
+let chrome = false;
+let pressed;
 const listeners = new Set();
-const intent = name => () => bridge.action(name, revision);
+const intent = name => () => bridge.action(name, chrome ? pressed : revision);
+
+// A repaint can happen between mouse-down and click. A second click on Review
+// must never count as approval of the replacement button.
+document.addEventListener("pointerdown", () => { pressed = revision; }, true);
+document.addEventListener("click", event => {
+  if ((event.detail && pressed !== revision) || (chrome && (!event.isTrusted || event.detail !== 1))) {
+    event.stopImmediatePropagation();
+  }
+}, true);
 
 mountPip({
   getState: () => state,
   subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   toggleWatching: intent("toggleWatching"), toggleDetails: intent("toggleDetails"),
-  openDetails: () => { if (settings.hover) intent("openDetails")(); }, waveOff: intent("waveOff"),
+  openDetails: () => { if (!chrome && settings.hover) intent("openDetails")(); }, waveOff: intent("waveOff"),
   accept: intent("accept"), undo: intent("undo"),
   confirmSend: yes => { if (!yes) intent("keepDraft")(); },
 }, { listenKeys: false });
 
 const watch = document.querySelector(".pip-watch");
-watch.title = "MOCK_MODE=true · Only watches replies you open in this practice desk";
+watch.title = "Watch only checks replies you open in this practice desk.";
 const elements = ".pip-watch, .pip-mascot, .pip-pill, .pip-card";
 let hover = false;
 function hit(target) {
@@ -55,20 +66,30 @@ document.addEventListener("click", event => {
 bridge.onPaint(view => {
   if (view.revision <= revision) return;
   ({ state, revision, settings } = view);
+  chrome = view.chrome === true;
+  if (typeof view.chrome === "boolean") watch.hidden = chrome;
+  document.body.classList.toggle("chrome", chrome);
   document.body.classList.toggle("still", !settings.motion);
   for (const render of listeners) render(state);
   const pill = document.querySelector(".pip-pill");
   const hint = pill.querySelector(".pip-hint");
   if (hint && !bridge.mac) hint.textContent = hint.textContent.replaceAll("⌥", "Alt ");
-  if (hint && !settings.shortcuts) hint.hidden = true;
+  if (hint && (chrome || !settings.shortcuts)) hint.hidden = true;
+  if (chrome && state.mode === "offer") {
+    const accept = pill.querySelector('[data-action="accept"]');
+    accept.textContent = state.detailsOpen ? "Approve" : "Review";
+    accept.disabled = state.detailsOpen && !state.canApprove;
+  }
   if (state.mode === "confirm_send") {
     pill.querySelector('[data-action="confirm_send"]')?.remove();
     pill.querySelector(".pip-text").textContent = "Mock draft · Nothing sent";
     pill.querySelector(".pip-sub")?.remove();
   }
-  if (state.mode === "done") pill.querySelector(".pip-text").textContent = state.receipt.case_id;
+  if (state.mode === "done") pill.querySelector(".pip-text").textContent =
+    state.receipt.case_id + (chrome ? " · Saved in Chrome" : "");
   if (state.mode === "undone") pill.querySelector(".pip-text").textContent = "Simulation undone";
   if (!bridge.windows && !pill.matches(":hover") && !watch.matches(":hover")) hit(null);
   layout();
+  bridge.painted?.(revision);
 });
 layout();

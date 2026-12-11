@@ -7,6 +7,7 @@ let finished = false;
 let lastMode;
 let warnTimer;
 const activity = [];
+bridge.onChromeActivity?.(({ caseId, title, detail }) => logActivity(caseId + " · " + title, detail));
 
 function save() {
   bridge.save(preferences).catch(() => warn("Couldn’t save preferences on this device."));
@@ -43,9 +44,11 @@ function record(s) {
   lastMode = s.mode;
   const title = { done: "Run simulated", undone: "Simulation undone", waved_off: "Waved off", error: "Run failed" }[s.mode];
   if (!title) return;
+  logActivity(s.proposal.case_id + " · " + title, s.mode === "done" ? s.receipt.receipt_text : s.note);
+}
+function logActivity(title, detail) {
   activity.unshift({
-    title: s.proposal.case_id + " · " + title,
-    detail: s.mode === "done" ? s.receipt.receipt_text : s.note,
+    title, detail,
     time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
   });
   activity.length = Math.min(20, activity.length);
