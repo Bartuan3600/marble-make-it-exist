@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "workflow_id": "invoice-follow-up",
+  "rollout_id": "demo-02",
+  "provenance": "synthetic",
+  "viewport": {
+    "width": 1100,
+    "height": 820
+  },
+  "recording": "recordings/demo-02.mp4",
+  "events": [
+    {
+      "t_ms": 619,
+      "type": "click",
+      "node_id": "a",
+      "target": "INV-204 \u00b7 Fern Workshop",
+      "x": 416,
+      "y": 303
+    },
+    {
+      "t_ms": 1502,
+      "type": "click",
+      "node_id": "b",
+      "target": "Read latest reply",
+      "x": 184,
+      "y": 505
+    },
+    {
+      "t_ms": 4086,
+      "type": "click",
+      "node_id": "d",
+      "target": "Schedule follow-up",
+      "x": 550,
+      "y": 649
+    },
+    {
+      "t_ms": 4894,
+      "type": "select",
+      "node_id": "d",
+      "target": "Follow-up date"
+    },
+    {
+      "t_ms": 5836,
+      "type": "click",
+      "node_id": "d",
+      "target": "Save follow-up",
+      "x": 177,
+      "y": 729
+    }
+  ]
+}

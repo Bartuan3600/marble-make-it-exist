@@ -1,0 +1,24 @@
+[
+  {
+    "id": "promised-date-followup",
+    "match": "date",
+    "when": "The customer's reply names a concrete payment date",
+    "do": "follow_up",
+    "params": { "date": "the promised date" },
+    "scope": "always",
+    "learned_from": ["demo-02"],
+    "confirmed_by_user": true,
+    "times_applied": 0
+  },
+  {
+    "id": "vague-promise-reminder",
+    "match": "no_timing",
+    "when": "The reply promises payment without any date or timing",
+    "do": "reminder",
+    "params": { "draft": "polite reminder asking for a concrete date" },
+    "scope": "always",
+    "learned_from": ["demo-01"],
+    "confirmed_by_user": true,
+    "times_applied": 0
+  }
+]
