@@ -7,6 +7,7 @@
   "confirmed_by_user": true,
   "learned_from": [],
   "title": "Log new orders",
+  "words": {"item": "new order row", "items": "new order rows"},
   "question": "What should happen with this order row in the order log?",
   "ask_model": false,
   "notes": "Third card (#41): a Numbers/CSV order log on the Mac, synthetic data only. Fields on screen decide, so the model is not asked. Marking a row 'logged' uses route_purchase with queue 'Logged' (an order is a purchase; the row moves to the Logged state), because the contract's action_type enum has no generic set_field yet.",
@@ -83,6 +84,7 @@
     {
       "id": "log_order",
       "label": "Mark logged",
+      "does": "mark the row logged",
       "when": "The row is new and customer, item and amount are all filled in.",
       "precedence": 10,
       "origin": "added by team (synthetic order log)",

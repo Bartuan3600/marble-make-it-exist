@@ -7,6 +7,7 @@
   "confirmed_by_user": true,
   "learned_from": ["demo-01", "demo-02"],
   "title": "Invoice follow-up",
+  "words": {"item": "customer reply", "items": "customer replies"},
   "question": "What does the customer's latest reply mean for this overdue invoice?",
   "ask_model": true,
   "notes": "Reply types ported from spikes/pip/agent/copilot.py (paid, request, date, vague_timing, no_timing). This card is now the canonical source.",

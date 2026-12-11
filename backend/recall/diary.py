@@ -3,9 +3,16 @@ and what the person did). Used as context and for code checks ("already done", "
 
 Storage: stdlib sqlite, path from PIP_DIARY_PATH (default ":memory:"). Thread-safe.
 Only short lines are stored (MAX_TEXT chars); never screenshots or full page text.
+
+Past cases (#55, for past-case tests): one row per session + case with ids only: the scenario
+day, routine, the option Pip offered, what the person actually did (accepted / edited /
+answered X / declined / undone, or a typed + saved field) and a hash of the judged text. The
+text itself (max CASE_TEXT chars) and the typed value stay in process memory, like the recent
+offers: never on disk, never in traces. Bounded to MAX_CASES (oldest dropped).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -16,12 +23,16 @@ from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
 KINDS = ("noticed", "offered", "held_back", "accepted", "waved_off", "edited", "answered", "finished", "undone",
-         "learned", "note", "step")
+         "learned", "note", "step", "teach")
 STEP_KINDS = ("open", "read", "click", "type", "save", "switch")  # StepEvent.kind (contract PR #48)
 MAX_ROWS = int(os.environ.get("PIP_DIARY_MAX_ROWS", "") or 20000)  # cap for the in-memory diary
 MAX_SCREENS = 500
 OUTCOME_KINDS = ("accepted", "edited", "answered", "finished", "undone", "waved_off")
 MAX_TEXT = 160
+MAX_CASES = int(os.environ.get("PIP_DIARY_MAX_CASES", "") or 1000)
+CASE_TEXT = 600
+MAX_DECISIONS = 500
+DECISION_TTL_MS = 600_000
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS diary (
@@ -39,6 +50,22 @@ CREATE TABLE IF NOT EXISTS diary (
 );
 CREATE INDEX IF NOT EXISTS diary_session ON diary(session_id, id);
 CREATE INDEX IF NOT EXISTS diary_proposal ON diary(proposal_id, kind);
+CREATE TABLE IF NOT EXISTS cases (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id     TEXT NOT NULL,
+    case_id        TEXT NOT NULL,
+    ts_ms          INTEGER NOT NULL,
+    day            TEXT,
+    routine_id     TEXT,
+    app            TEXT,
+    text_fp        TEXT,
+    offered_option TEXT,
+    outcome        TEXT,
+    chosen_option  TEXT,
+    typed_target   TEXT,
+    typed_saved    INTEGER DEFAULT 0,
+    UNIQUE(session_id, case_id)
+);
 """
 
 
@@ -65,6 +92,10 @@ class SessionDiary:
         self._recent: "OrderedDict[Tuple[str, str], dict]" = OrderedDict()
         # Last readable screen text per session + case (for suggested routines). Memory only.
         self._screens: "OrderedDict[Tuple[str, str], dict]" = OrderedDict()
+        # Prepared decisions (model answers) keyed by session/case/text/card/overlay version. Memory only.
+        self._decisions: "OrderedDict[str, dict]" = OrderedDict()
+        # Past-case text and typed values (#55). Memory only, never written to disk.
+        self._case_text: "OrderedDict[Tuple[str, str], dict]" = OrderedDict()
         self.max_rows = MAX_ROWS if self.path == ":memory:" else 0
         self._inserts = 0
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
@@ -74,12 +105,14 @@ class SessionDiary:
             cols = {r[1] for r in self._conn.execute("PRAGMA table_info(diary)").fetchall()}
             if "detail" not in cols:  # diaries written before #41
                 self._conn.execute("ALTER TABLE diary ADD COLUMN detail TEXT")
+            if "day" not in cols:  # diaries written before #55: scenario day of each line
+                self._conn.execute("ALTER TABLE diary ADD COLUMN day TEXT")
             self._conn.commit()
 
     def add(self, session_id: str, case_id: str, kind: str, text: str = "", *, routine_id: Optional[str] = None,
             option_id: Optional[str] = None, action_type: Optional[str] = None,
             proposal_id: Optional[str] = None, detail: Optional[dict] = None,
-            ts_ms: Optional[int] = None) -> Optional[dict]:
+            ts_ms: Optional[int] = None, day: Optional[str] = None) -> Optional[dict]:
         """Append one line. Count each proposal's outcome once, even on a delayed retry.
         `detail`: small structured data (step metadata), stored as JSON, max 600 chars."""
         if kind not in KINDS:
@@ -88,7 +121,7 @@ class SessionDiary:
             "session_id": str(session_id or ""), "ts_ms": int(ts_ms if ts_ms is not None else time.time() * 1000), "case_id": str(case_id or ""),
             "kind": kind, "text": short(text), "routine_id": routine_id, "option_id": option_id,
             "action_type": action_type, "proposal_id": proposal_id,
-            "detail": _detail_json(detail),
+            "detail": _detail_json(detail), "day": day,
         }
         with self._lock:
             if proposal_id and kind in OUTCOME_KINDS and self._conn.execute(
@@ -106,8 +139,8 @@ class SessionDiary:
             with self._conn:
                 self._conn.execute(
                     "INSERT INTO diary (session_id, ts_ms, case_id, kind, text, routine_id, option_id, action_type,"
-                    " proposal_id, detail) VALUES (:session_id, :ts_ms, :case_id, :kind, :text, :routine_id,"
-                    " :option_id, :action_type, :proposal_id, :detail)", row)
+                    " proposal_id, detail, day) VALUES (:session_id, :ts_ms, :case_id, :kind, :text, :routine_id,"
+                    " :option_id, :action_type, :proposal_id, :detail, :day)", row)
                 self._inserts += 1
                 if self.max_rows and self._inserts % 100 == 0:
                     self._trim()
@@ -141,6 +174,129 @@ class SessionDiary:
                 r["detail"] = None
         return list(reversed(rows))
 
+    def all_entries(self, session_id: Optional[str] = None, since_day: Optional[str] = None,
+                    until_day: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Every line (one session or all), oldest first, optionally within scenario days [since, until]."""
+        sql, args = "SELECT * FROM diary WHERE 1=1", []
+        if session_id is not None:
+            sql += " AND session_id=?"
+            args.append(str(session_id))
+        if since_day:
+            sql += " AND day>=?"
+            args.append(since_day)
+        if until_day:
+            sql += " AND day<=?"
+            args.append(until_day)
+        with self._lock:
+            rows = [dict(r) for r in self._conn.execute(sql + " ORDER BY id", args).fetchall()]
+        for r in rows:
+            try:
+                r["detail"] = json.loads(r["detail"]) if r.get("detail") else None
+            except ValueError:
+                r["detail"] = None
+        return rows
+
+    # ------------------------------------------------------- past cases (#55)
+    def _mem(self, session_id: str, case_id: str, **changes: Any) -> dict:
+        key = (session_id, case_id)
+        cur = self._case_text.pop(key, None) or {}
+        cur.update(changes)
+        self._case_text[key] = cur
+        while len(self._case_text) > MAX_CASES:
+            self._case_text.popitem(last=False)
+        return cur
+
+    def record_case(self, session_id: str, case_id: str, *, text: str, day: Optional[str], ts_ms: int,
+                    routine_id: Optional[str] = None, app: str = "", offered_option: Optional[str] = None) -> None:
+        """Latest judged text for one case. A new text resets what the person did."""
+        session_id, case_id = str(session_id or ""), str(case_id or "")
+        text = str(text or "")[:CASE_TEXT]
+        if not case_id or not text.strip():
+            return
+        fp = hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+        with self._lock, self._conn:
+            old = self._conn.execute("SELECT text_fp FROM cases WHERE session_id=? AND case_id=?",
+                                     (session_id, case_id)).fetchone()
+            self._mem(session_id, case_id, text=text)
+            if old is None:
+                self._conn.execute(
+                    "INSERT INTO cases (session_id, case_id, ts_ms, day, routine_id, app, text_fp, offered_option)"
+                    " VALUES (?,?,?,?,?,?,?,?)", (session_id, case_id, int(ts_ms), day, routine_id, app[:60], fp,
+                                                  offered_option))
+                n = self._conn.execute("SELECT COUNT(*) FROM cases").fetchone()[0]
+                if n > MAX_CASES:
+                    self._conn.execute("DELETE FROM cases WHERE id IN (SELECT id FROM cases ORDER BY id LIMIT ?)",
+                                       (n - MAX_CASES,))
+            elif old["text_fp"] != fp:
+                self._conn.execute(
+                    "UPDATE cases SET ts_ms=?, day=?, routine_id=?, app=?, text_fp=?, offered_option=?, outcome=NULL,"
+                    " chosen_option=NULL WHERE session_id=? AND case_id=?",
+                    (int(ts_ms), day, routine_id, app[:60], fp, offered_option, session_id, case_id))
+            else:
+                self._conn.execute(
+                    "UPDATE cases SET routine_id=COALESCE(?, routine_id), offered_option=COALESCE(?, offered_option)"
+                    " WHERE session_id=? AND case_id=?", (routine_id, offered_option, session_id, case_id))
+
+    def case_outcome(self, session_id: str, case_id: str, outcome: str, chosen_option: Optional[str] = None) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE cases SET outcome=?, chosen_option=? WHERE session_id=? AND case_id=?",
+                               (outcome, chosen_option, str(session_id or ""), str(case_id or "")))
+
+    def case_step(self, session_id: str, case_id: str, kind: str, target: str = "", value: str = "",
+                  app: str = "") -> None:
+        """A typed value (kept until saved) or a save; only a saved value counts as what the person did."""
+        session_id, case_id = str(session_id or ""), str(case_id or "")
+        if not case_id:
+            return
+        with self._lock, self._conn:
+            if kind == "type" and value:
+                self._mem(session_id, case_id, typed_value=value[:120])
+                cur = self._conn.execute("UPDATE cases SET typed_target=?, typed_saved=0 WHERE session_id=? AND "
+                                         "case_id=?", (target[:80], session_id, case_id))
+                if cur.rowcount == 0:
+                    self._conn.execute("INSERT INTO cases (session_id, case_id, ts_ms, app, typed_target) VALUES "
+                                       "(?,?,?,?,?)", (session_id, case_id, int(time.time() * 1000), app[:60],
+                                                       target[:80]))
+            elif kind == "save":
+                self._conn.execute("UPDATE cases SET typed_saved=1 WHERE session_id=? AND case_id=? AND "
+                                   "typed_target IS NOT NULL", (session_id, case_id))
+
+    def cases(self, routine_ids: Optional[List[Optional[str]]] = None, limit: int = MAX_CASES) -> List[Dict[str, Any]]:
+        """Recorded past cases, oldest first (any session), with `text` / `typed_value` from memory when this
+        process still has them. routine_ids may include None (cases no routine handled)."""
+        with self._lock:
+            rows = [dict(r) for r in self._conn.execute(
+                "SELECT * FROM cases ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()]
+            for r in rows:
+                mem = self._case_text.get((r["session_id"], r["case_id"])) or {}
+                r["text"] = mem.get("text") or ""
+                r["typed_value"] = mem.get("typed_value")
+        if routine_ids is not None:
+            want = set(routine_ids)
+            rows = [r for r in rows if r.get("routine_id") in want or (None in want and not r.get("routine_id"))]
+        return list(reversed(rows))
+
+    def case_row(self, session_id: str, case_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM cases WHERE session_id=? AND case_id=?",
+                                   (str(session_id or ""), str(case_id or ""))).fetchone()
+            return dict(r) if r else None
+
+    # ------------------------------------------------ prepared decisions (#55)
+    def remember_decision(self, key: str, value: dict) -> None:
+        with self._lock:
+            self._decisions.pop(key, None)
+            self._decisions[key] = dict(value, cached_ms=int(time.time() * 1000))
+            while len(self._decisions) > MAX_DECISIONS:
+                self._decisions.popitem(last=False)
+
+    def decision(self, key: str) -> Optional[dict]:
+        with self._lock:
+            v = self._decisions.get(key)
+            if v is None or int(time.time() * 1000) - int(v.get("cached_ms") or 0) > DECISION_TTL_MS:
+                return None
+            return dict(v)
+
     def lines(self, session_id: str, limit: int = 20) -> List[str]:
         """Compact lines for the model's context, e.g. 'INV-204 offered: Follow up INV-204? (promises_date)'."""
         out = []
@@ -168,8 +324,15 @@ class SessionDiary:
                     (proposal_id,),
                 ).fetchone()
                 if row:
-                    return dict(row) if (row["session_id"], row["case_id"]) == (session_id, case_id) else None
-            return self.last_offer(session_id, case_id)
+                    if (row["session_id"], row["case_id"]) != (session_id, case_id):
+                        return None
+                    out = dict(row)
+                    try:  # same shape as last_offer / entries(): detail parsed
+                        out["detail"] = json.loads(out["detail"]) if out.get("detail") else None
+                    except ValueError:
+                        out["detail"] = None
+                    return out
+        return self.last_offer(session_id, case_id)
 
     # ------------------------------------------------- recent offers (memory)
     def remember_offer(self, session_id: str, case_id: str, info: dict) -> None:

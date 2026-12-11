@@ -39,7 +39,7 @@ LABEL_MAX = 40
 _KEYS = {
     "card": ({"schema_version", "id", "version", "status", "trust", "confirmed_by_user", "learned_from", "title",
               "question", "ask_model", "where", "workflow", "facts", "options", "limits", "thresholds"},
-             {"notes", "case_records", "suggested"}),
+             {"notes", "case_records", "suggested", "words", "trust_after", "manual_seconds"}),
     "where": ({"surfaces", "workflow_hint"}, {"case_id_pattern", "signals", "min_score", "notes"}),
     "signals": (set(), {"apps", "windows", "urls", "text"}),
     "workflow": ({"nodes", "edges"}, {"open_question", "read_pause_after_node", "notes"}),
@@ -51,17 +51,22 @@ _KEYS = {
     "option": ({"id", "label", "when", "precedence", "action", "why"},
                {"cues", "catch_all", "always_ask", "safe_when_unsure", "operator_must_confirm", "quote_must_have_cue",
                 "pill", "what",
-                "ask", "alternatives", "learned_from", "origin", "quote_from", "examples", "notes"}),
+                "ask", "alternatives", "learned_from", "origin", "quote_from", "examples", "notes",
+                "auto_after", "manual_seconds", "does"}),
     "cues": (set(), {"any", "unclear_if", "never_if", "facts"}),
     "fact_condition": ({"fact"}, set(FACT_OPERATORS)),
     "action": ({"type"}, {"date", "template", "queue", "silent_reason"}),
-    "date_rule": ({"next_workday_after"}, set()),
+    "date_rule": ({"next_workday_after"}, {"workdays_after"}),
+    "words": ({"item", "items"}, set()),
     "limits": (set(), {"screen_flag", "text_required", "hidden_reason", "required_facts", "missing_facts_reason",
                        "confirm_before_sending", "popups_per_hour", "notes"}),
     "thresholds": ({"offer", "ask"}, set()),
     "case_records": ({"file", "id_field"}, set()),
     "example": ({"says", "expect"}, {"not", "case_id", "case_title", "followup", "source", "today", "notes"}),
 }
+TRUST_AFTER = 3  # accepts without edits before an option may do its work on its own (card trust_after / option auto_after)
+WORKDAYS_MAX = 10
+MANUAL_SECONDS_MAX = 36000
 BASE_PLACEHOLDERS = {"case_id", "case_title", "label", "queue", "followup_date", "followup_date_label", "past_feedback"}
 
 
@@ -134,6 +139,19 @@ class _Checker:
                 self.err(path, f"unknown placeholder {{{n}}} (allowed: {', '.join(sorted(allowed))})")
 
 
+def _whole(c: "_Checker", obj: dict, key: str, path: str, lo: int, hi: int) -> None:
+    v = obj.get(key)
+    if key in obj and (not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi):
+        c.err(f"{path}.{key}", f"must be a whole number from {lo} to {hi}")
+
+
+def _seconds(c: "_Checker", obj: dict, path: str) -> None:
+    v = obj.get("manual_seconds")
+    if "manual_seconds" in obj and (not isinstance(v, (int, float)) or isinstance(v, bool)
+                                    or not 0 <= v <= MANUAL_SECONDS_MAX):
+        c.err(f"{path}.manual_seconds", f"must be a number of seconds from 0 to {MANUAL_SECONDS_MAX}")
+
+
 def validate_card(card: Any, source: str = "card") -> dict:
     """Return the card if valid, else raise CardError listing every problem."""
     c = _Checker(source)
@@ -164,6 +182,11 @@ def validate_card(card: Any, source: str = "card") -> dict:
         c.err("card.suggested", "must be an object (lifecycle of a suggested routine)")
     c.text(card, "title", "card")
     c.text(card, "question", "card")
+    if "words" in card and c.keys(card["words"], "words", "card.words"):
+        c.text(card["words"], "item", "card.words", max_len=40)
+        c.text(card["words"], "items", "card.words", max_len=40)
+    _whole(c, card, "trust_after", "card", 1, 20)
+    _seconds(c, card, "card")
 
     # where
     where = card.get("where")
@@ -262,6 +285,9 @@ def validate_card(card: Any, source: str = "card") -> dict:
             if not isinstance(o.get("origin"), str) or not o["origin"].strip():
                 c.err(p, "needs learned_from (real rollout ids) or an 'origin' saying who added it")
         c.str_list(o, "alternatives", p)
+        _whole(c, o, "auto_after", p, 1, 20)
+        _seconds(c, o, p)
+        c.text(o, "does", p, max_len=60)
         action = o.get("action")
         atype = None
         if c.keys(action, "action", f"{p}.action"):
@@ -270,8 +296,10 @@ def validate_card(card: Any, source: str = "card") -> dict:
                 c.err(f"{p}.action.type", f"{atype!r} is not one of {', '.join(ACTION_TYPES)}")
             elif atype == "schedule_followup":
                 rule = action.get("date")
-                if c.keys(rule, "date_rule", f"{p}.action.date") and fact_types.get(rule.get("next_workday_after")) != "date":
-                    c.err(f"{p}.action.date.next_workday_after", "must name a fact of type date")
+                if c.keys(rule, "date_rule", f"{p}.action.date"):
+                    if fact_types.get(rule.get("next_workday_after")) != "date":
+                        c.err(f"{p}.action.date.next_workday_after", "must name a fact of type date")
+                    _whole(c, rule, "workdays_after", f"{p}.action.date", 1, WORKDAYS_MAX)
             elif atype == "draft_reminder":
                 c.template(action.get("template"), f"{p}.action.template", placeholders)
                 if "{case_id}" not in str(action.get("template", "")):
@@ -752,6 +780,20 @@ def catch_all(card: dict) -> dict:
 
 def option_by_id(card: dict, option_id: str) -> Optional[dict]:
     return next((o for o in card["options"] if o["id"] == option_id), None)
+
+
+def followup_for(action: dict, base: date) -> date:
+    """The follow-up day: `workdays_after` (default 1) workdays after the named day (dates.py rules)."""
+    from backend.recall.dates import next_workday
+    n = int(((action or {}).get("date") or {}).get("workdays_after") or 1)
+    d = base
+    for _ in range(max(1, n)):
+        d = next_workday(d)
+    return d
+
+
+def trust_after(card: dict, option: dict) -> int:
+    return int(option.get("auto_after") or card.get("trust_after") or TRUST_AFTER)
 
 
 def silent_reason_for(option: dict) -> str:

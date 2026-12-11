@@ -95,14 +95,87 @@ def scenario_suggested(engine: RecallEngine) -> dict:
     for cid, text, typed in [("ACME-1", "Reply from Fern: we will transfer on 16 December.", "2026-12-17"),
                              ("ACME-2", "Reply from Heron: the transfer goes out 21 December.", "2026-12-22")]:
         engine.evaluate_notice({**_inv(cid, text, **base)})
-        engine.record_step("eval-s", {"session_id": "eval-s", "surface": "desktop", "app": "Sheets",
-                                      "window_title": "Replies log", "case_id": cid, "kind": "type",
-                                      "target": "Follow-up", "value": typed, "ts_ms": 1})
+        for kind, target, value in (("type", "Follow-up", typed), ("save", "Save", "")):
+            engine.record_step("eval-s", {"session_id": "eval-s", "surface": "desktop", "app": "Sheets",
+                                          "window_title": "Replies log", "case_id": cid, "kind": kind,
+                                          "target": target, "value": value, "ts_ms": 1})
     return engine.evaluate_notice(_inv("ACME-3", "Reply from Alder: transfer on 14 December.", **base))
 
 
 def scenario_budget(engine: RecallEngine) -> dict:
     out = scenario_repeat(engine)  # 4 offers already shown this hour -> the repeat waits
+    return out
+
+
+# ------------------------------------------------------ #55 scenarios
+FOLLOWUPS = [("INV-204", INV204), ("INV-317", "Payment is scheduled for 18 December."),
+             ("INV-402", "Transfer is booked for 19 Dec."), ("INV-950", "We will pay on 23 December."),
+             ("INV-610", "We will pay on 16 December.")]
+
+
+class StubModel:
+    """Keyless stand-in for the live classifier: agrees with the clear rule, counts its calls."""
+    model = "stub-agrees"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def classify(self, question: str, options: list, context: dict) -> tuple:
+        self.calls += 1
+        return "promises_date", 0.9
+
+
+def _accept(engine: RecallEngine, n: int) -> None:
+    for cid, text in FOLLOWUPS[:n]:
+        p = engine.evaluate_notice(_inv(cid, text))
+        engine.record_outcome("eval-s", cid, "accepted", proposal_id=p["proposal_id"])
+
+
+def scenario_auto_after_three(engine: RecallEngine) -> dict:
+    _accept(engine, 3)
+    return engine.evaluate_notice(_inv(*FOLLOWUPS[3]))
+
+
+def scenario_undo_drops_back(engine: RecallEngine) -> dict:
+    p = scenario_auto_after_three(engine)
+    engine.record_outcome("eval-s", "INV-950", "undone", None, p["proposal_id"])
+    return engine.evaluate_notice(_inv(*FOLLOWUPS[4]))
+
+
+def scenario_backtest_blocks_bad_rule(engine: RecallEngine) -> dict:
+    reply = "The money left our account on Monday."
+    for cid in ("INV-391", "INV-392", "INV-393"):  # the person accepted follow-ups for this reply
+        p = engine.evaluate_notice(_inv(cid, reply))
+        engine.record_outcome("eval-s", cid, "accepted", proposal_id=p["proposal_id"])
+    for cid in ("INV-401", "INV-402"):  # two "already paid" answers would turn a quiet rule on by itself
+        engine.evaluate_notice(_inv(cid, reply))
+        engine.record_outcome("eval-s", cid, "answered", "Already paid")
+    engine.set_trust("invoice-follow-up", "promises_date", "always_ask")
+    return engine.evaluate_notice(_inv("INV-403", reply))  # past cases held the rule back: still offered
+
+
+def scenario_random_clicks(engine: RecallEngine) -> dict:
+    base = {"surface": "desktop", "workflow_hint": "unknown", "app": "Sheets", "window_title": "Replies log"}
+    for cid, text, typed in [("ACME-1", "Reply from Fern: we will transfer on 16 December.", "2026-12-17"),
+                             ("ACME-2", "Reply from Heron: the transfer goes out 21 December.", "2026-12-22")]:
+        engine.evaluate_notice({**_inv(cid, text, **base)})
+        for kind, value in (("open", ""), ("click", ""), ("type", typed), ("click", ""), ("switch", "")):
+            engine.record_step("eval-s", {"session_id": "eval-s", "surface": "desktop", "app": "Sheets",
+                                          "window_title": "Replies log", "case_id": cid, "kind": kind,
+                                          "target": "Follow-up", "value": value, "ts_ms": 1})  # never saved
+    return engine.evaluate_notice(_inv("ACME-3", "Reply from Alder: transfer on 14 December.", **base))
+
+
+def scenario_edit_by_sentence(engine: RecallEngine) -> dict:
+    pv = engine.preview_edit("invoice-follow-up", "Follow up two workdays after the day")
+    engine.apply_edit("invoice-follow-up", pv["preview_token"])
+    return engine.evaluate_notice(_inv("INV-204", INV204))
+
+
+def scenario_rules_fast(engine: RecallEngine) -> dict:
+    out = engine.evaluate_notice(_inv("INV-204", INV204))
+    if engine._llm_override.calls:  # the model must not have been asked
+        out = dict(out, decision="error", reason_silent="model_called")
     return out
 
 
@@ -118,6 +191,20 @@ SCENARIOS = [
      {"decision": "offer", "action_type": "schedule_followup", "followup": "2026-12-15", "kind": "question"}, False),
     ("budget: repeat held when 3 pop-ups shown", scenario_budget, {"popup_budget": 3},
      {"decision": "stay_silent", "reason": "quiet_budget"}, True),
+    ("trust: does it on its own after 3 accepts", scenario_auto_after_three, {"popup_budget": 10},
+     {"decision": "offer", "action_type": "schedule_followup", "followup": "2026-12-28", "kind": "learned_note",
+      "pill": "Done: Follow up Mon 28 Dec · Undo"}, False),
+    ("trust: one undo drops back to asking", scenario_undo_drops_back, {"popup_budget": 10},
+     {"decision": "offer", "action_type": "schedule_followup", "followup": "2026-12-17", "kind": "offer"}, False),
+    ("past cases block a bad learned rule", scenario_backtest_blocks_bad_rule, {"popup_budget": 20},
+     {"decision": "offer", "action_type": "schedule_followup", "kind": "offer"}, False),
+    ("random clicks make no routine", scenario_random_clicks, {},
+     {"decision": "stay_silent", "reason": "unknown_workflow"}, True),
+    ("edit by sentence: two workdays after", scenario_edit_by_sentence, {},
+     {"decision": "offer", "action_type": "schedule_followup", "followup": "2026-12-15", "kind": "offer"}, False),
+    ("rules_fast: clear rule skips the model", scenario_rules_fast, {"rules_fast": True, "llm": "stub"},
+     {"decision": "offer", "action_type": "schedule_followup", "followup": "2026-12-14", "decided_by": "rules_fast"},
+     False),
 ]
 
 
@@ -135,6 +222,8 @@ def _got(p: dict, meta: dict) -> str:
         extra += " (question)"
     if meta.get("kind") and meta["kind"] not in ("offer", "held_back") and p["decision"] != "stay_silent":
         extra += f" [{meta['kind']}]"
+    if meta.get("decided_by") == "rules_fast":
+        extra += " <rules_fast>"
     return f"{p['decision']} / {p['action_type']}{extra}"
 
 
@@ -152,6 +241,8 @@ def _want(e: dict) -> str:
         extra += " (question)"
     if e.get("kind") and e["kind"] != "offer":
         extra += f" [{e['kind']}]"
+    if e.get("decided_by"):
+        extra += f" <{e['decided_by']}>"
     return f"{e['decision']} / {e['action_type']}{extra}"
 
 
@@ -177,6 +268,8 @@ def matches(p: dict, meta: dict, e: dict) -> bool:
         return False
     if "pill" in e and p["pill_text"] != e["pill"]:
         return False
+    if "decided_by" in e and meta.get("decided_by") != e["decided_by"]:
+        return False
     return True
 
 
@@ -201,6 +294,9 @@ def main(argv: Optional[list] = None) -> int:
             sil_ok += ok
         rows.append((name, want, got, "yes" if ok else "NO", f"{float(meta.get('latency_ms') or 0.0):.1f}"))
     for name, run, kw, expected, is_silence in SCENARIOS:
+        kw = dict(kw)
+        if kw.get("llm") == "stub":
+            kw["llm"] = StubModel()
         eng = _fresh(store, telemetry, **kw)
         try:
             proposal = run(eng)

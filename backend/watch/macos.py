@@ -121,6 +121,7 @@ class MacSystem:
 
     _UTF8 = 0x08000100
     _ANY_INPUT = 0xFFFFFFFF
+    _KEY_DOWN = 10
     _HID_STATE = 1
     _ONSCREEN = 1 | 16  # OnScreenOnly | ExcludeDesktopElements
 
@@ -204,6 +205,11 @@ class MacSystem:
             return max(0, int(secs * 1000))
         except Exception:
             return ioreg_idle_ms()
+
+    def key_idle_ms(self) -> int:
+        """ms since the last key press (kCGEventKeyDown). Which key is never read."""
+        secs = self.cg.CGEventSourceSecondsSinceLastEventType(self._HID_STATE, self._KEY_DOWN)
+        return max(0, int(secs * 1000))
 
     def _cg_window(self, pid: int) -> Tuple[str, Optional[int]]:
         """Frontmost normal window of pid: (title, window id). Title needs Screen Recording."""
