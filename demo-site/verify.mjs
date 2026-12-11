@@ -230,6 +230,19 @@ try {
     assert.equal(await $(".pip-dock").count(), 0);
     assert(await $("#watch").isDisabled());
     assert(await $("#save").isDisabled());
+    await page.reload();
+    await click("#watch");
+    await click("#read");
+    await page.evaluate(() => {
+      const owner = document.createElement("div");
+      owner.id = "pill";
+      owner.innerHTML = '<canvas id="peek"></canvas><button id="offer">Practice desk</button>';
+      document.body.append(owner);
+    });
+    assert.equal(await $(".pip-dock").count(), 0);
+    assert.equal(await text("#pill #offer"), "Practice desk");
+    assert(await $("#pill #offer").isEnabled());
+    assert(await $("#watch").isDisabled());
     // Simulate an existing team mount before the packaged script runs.
     await context.addInitScript(() => {
       const observer = new MutationObserver(() => {
@@ -262,6 +275,7 @@ try {
   await page.waitForSelector("#offer");
   for (const [width, height] of [[1280,720],[820,740],[600,900],[375,667],[320,568]]) {
     await page.setViewportSize({width,height});
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
       document.querySelector(".pip-pill").getBoundingClientRect().bottom <= innerHeight &&
       [...document.querySelectorAll(".pip-pill, #watch, #read, #save")].every(el => {

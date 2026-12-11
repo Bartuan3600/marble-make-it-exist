@@ -39,7 +39,7 @@ Use Git Bash on Windows for the last command. The repo check is separate from th
 
 ### Recheck against main
 
-The tested baseline was `9c8afb99d489619214b5eb028cf67478e47a658a`, including #26. Before the demo merges, use this branch for the site. To exercise the current shared modules in isolation, run these commands from a clone that has an origin remote. Pick an unused directory for the new checkout.
+The branch started from `9c8afb99d489619214b5eb028cf67478e47a658a` with #26. The site was also tested on `0b464c4102b4953d55f623bd030fb7a2d0a69327` with #20. Before the demo merges, use this branch for the site. To exercise the current shared modules in isolation, run these commands from a clone that has an origin remote. Pick an unused directory for the new checkout.
 
 ```sh
 git fetch origin main:refs/remotes/origin/main issue/33:refs/remotes/origin/issue/33

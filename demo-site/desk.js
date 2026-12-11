@@ -6,7 +6,8 @@ import { keyToAction } from "../desktop/keys.mjs";
 
 const $ = id => document.getElementById(id);
 const root = document.documentElement;
-const foreign = "[data-pip-ui], #pip-browser-root, #pip-pill, #pip-watch, .pip-watch, .pip-dock, .pip-pill, .pip-root, [data-pip-surface=extension], #pip-extension-root";
+// #20 uses a canvas in #pill. #26 marks its watch and dock with data-pip-ui.
+const foreign = "#pill > canvas#peek, #pill > #offer, [data-pip-ui], #pip-browser-root, #pip-pill, #pip-watch, .pip-watch, .pip-dock, .pip-pill, .pip-root, [data-pip-surface=extension], #pip-extension-root";
 const faces = FACES;
 const invoices = INVOICES;
 const formats = new Intl.DateTimeFormat("en-GB", {weekday:"short", day:"numeric", month:"short", year:"numeric", timeZone:"UTC"});
@@ -25,10 +26,18 @@ if (!root.hasAttribute("data-demo-mounted")) {
 }
 
 function start() {
+  function standDown() {
+    // Scope to this desk. Another owner can use the same short IDs.
+    for (const button of document.querySelectorAll(".wrap button")) button.disabled = true;
+    document.querySelector(".wrap .desk").hidden = true;
+    document.querySelector(".intro #watchStatus").textContent = "Demo paused";
+    document.querySelector(".intro #subtitle").textContent = "Another Pip is already here. Open this demo in a separate tab without it.";
+  }
+  if (root.dataset.pipSurface !== "demo-site" || document.querySelector(foreign)) return standDown();
   const dock = $("dockTemplate").content.firstElementChild.cloneNode(true);
   dock.hidden = true;
-  let owns = root.dataset.pipSurface === "demo-site" && !document.querySelector(foreign);
-  if (owns) $("editor").before(dock);
+  let owns = true;
+  $("editor").before(dock);
   document.querySelectorAll("[data-face]").forEach(el => face(el, el.dataset.face));
 
   let rows, current, detector, mock, proposal, ghost, busy, pending;
@@ -229,12 +238,6 @@ function start() {
     paintResult();
     guide();
     report(muted() ? "Pip is muted for this invoice until reset." : "");
-    if (!owns) {
-      $("watch").disabled = $("reset").disabled = $("guide").disabled = true;
-      $("editor").hidden = $("result").hidden = true;
-      $("watchStatus").textContent = "Demo paused";
-      $("subtitle").textContent = "Another Pip is already here. Open this demo in a separate tab without it.";
-    }
   }
 
   function paintField() {
@@ -430,11 +433,9 @@ function start() {
   $("keep").onclick = confirmDraft;
   $("undo").onclick = undo;
   $("dismiss").onclick = dismiss;
-  if (owns) {
-    $("offer").onclick = review;
-    $("wave").onclick = dismiss;
-    $("buddy").onclick = review;
-  }
+  $("offer").onclick = review;
+  $("wave").onclick = dismiss;
+  $("buddy").onclick = review;
   for (const button of $("tabs").children) {
     button.onclick = () => {
       if (current.field === button.dataset.field || busy) return;
@@ -474,16 +475,14 @@ function start() {
     }
   });
   reset();
-  if (owns) {
-    const guard = new MutationObserver(() => {
-      if (!collision()) return;
-      guard.disconnect();
-      owns = false;
-      cancel();
-      detector.destroy();
-      dock.remove();
-      paint();
-    });
-    guard.observe(root, {subtree:true, childList:true, attributes:true, attributeFilter:["data-pip-ui","data-pip-surface","class","id"]});
-  }
+  const guard = new MutationObserver(() => {
+    if (!collision()) return;
+    guard.disconnect();
+    owns = false;
+    cancel();
+    detector.destroy();
+    dock.remove();
+    standDown();
+  });
+  guard.observe(root, {subtree:true, childList:true, attributes:true, attributeFilter:["data-pip-ui","data-pip-surface","class","id"]});
 }
