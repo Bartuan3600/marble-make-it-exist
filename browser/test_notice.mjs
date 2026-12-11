@@ -803,6 +803,178 @@ test("view: text from the page is rendered as text only (no markup injection)", 
   assert.ok(cardEl(env.desk).all().every((n) => n.innerHTML === undefined));
 });
 
+// ---- 10. issue #59: a cleared / empty / invalid preview never submits the original suggestion ------
+const cueTexts = (desk) => desk.doc.querySelectorAll(".pip-edit-cue").filter((c) => !c.hidden).map((c) => c.textContent);
+const execCount = (env) => env.fetchApi.of("/api/v1/execute").length;
+const sendCount = (env) => env.fetchApi.of("/api/v1/confirm-send").length;
+const draftEnv = () => {
+  const desk = createDesk({ caseId: "INV-118", name: "Alder Studio", reply: VAGUE });
+  return mount({ desk, fetchApi: makeFetch({ notice: (b) => draftProposal(b.case_id), execute: (b) => receiptFor(b, "awaiting_send_confirmation") }) });
+};
+
+test("#59 cleared date (INV-204): card shows the empty field, cue appears, every approval route sends nothing", async () => {
+  const env = mount();
+  await readReplyAndWait(env);
+  key(env.desk.read, "ArrowUp", { altKey: true });
+  assert.equal(env.desk.date.value, "2026-12-14");
+  env.desk.date.value = "";
+  env.desk.date.fire("input");
+  assert.equal(env.desk.date.value, "");
+  assert.doesNotMatch(cardText(env.desk), /2026-12-14/, "stale suggestion is removed from the review card");
+  assert.match(cardText(env.desk), /Follow-up date: \(empty\)/);
+  assert.deepEqual(cueTexts(env.desk), ["Enter a valid follow-up date before running."]);
+
+  key(env.desk.date, "Tab");
+  await flush();
+  key(env.desk.date, "Enter");
+  key(env.desk.date, "ArrowRight", { altKey: true });
+  await env.ctl.accept(); // click accept / Confirm
+  const run = pillButton(env.desk, "accept");
+  if (run) run.fire("click");
+  await flush();
+  assert.equal(execCount(env), 0, "no execute request while the date is cleared");
+  assert.equal(sendCount(env), 0);
+  assert.equal(mode(env), "offer");
+  assert.equal(env.ctl.getState().detailsOpen, true, "preview stays editable");
+  assert.equal(env.desk.date.value, "", "the user's cleared edit is preserved");
+});
+
+test("#59 blank / whitespace-only draft (INV-118): no execute and no send from any approval route", async () => {
+  for (const blank of ["", "   \n\t "]) {
+    const env = draftEnv();
+    await readReplyAndWait(env);
+    env.ctl.openDetails();
+    env.desk.body.value = blank;
+    env.desk.body.fire("input");
+    assert.doesNotMatch(cardText(env.desk), /Hi Alder Studio/, "stale draft is removed from the review card");
+    assert.deepEqual(cueTexts(env.desk), ["Enter a reminder draft before running."]);
+    key(env.desk.body, "Enter", { ctrlKey: true });
+    key(env.desk.body, "ArrowRight", { altKey: true });
+    await env.ctl.accept();
+    await flush();
+    assert.equal(execCount(env), 0, JSON.stringify(blank));
+    assert.equal(sendCount(env), 0);
+    assert.equal(mode(env), "offer");
+    assert.equal(env.ctl.getState().detailsOpen, true);
+    assert.equal(env.desk.body.value, blank, "the user's edit is preserved");
+  }
+});
+
+test("#59 invalid date (not a real calendar day / before the desk minimum) blocks approval until corrected", async () => {
+  const env = mount();
+  env.desk.date.setAttribute("min", "2026-12-07");
+  await readReplyAndWait(env);
+  env.ctl.openDetails();
+  for (const bad of ["2026-02-31", "2026-12-01", "tomorrow"]) {
+    env.desk.date.value = bad;
+    env.desk.date.fire("input");
+    key(env.desk.date, "Tab");
+    await flush();
+    assert.equal(execCount(env), 0, bad);
+    assert.equal(mode(env), "offer");
+    assert.equal(cueTexts(env.desk).length, 1, bad);
+  }
+  assert.match(cardText(env.desk), /Follow-up date: tomorrow/, "review shows the invalid edit, not the suggestion");
+});
+
+test("#59 correction after clearing: valid edit shows in the review, one approval -> ONE execute with that value", async () => {
+  const env = mount();
+  await readReplyAndWait(env);
+  env.ctl.openDetails();
+  env.desk.date.value = "";
+  env.desk.date.fire("input");
+  key(env.desk.date, "Tab");
+  await flush();
+  assert.equal(execCount(env), 0);
+  env.desk.date.value = "2026-12-16";
+  env.desk.date.fire("input");
+  assert.match(cardText(env.desk), /Follow-up date: 2026-12-16/, "review shows the value that will be submitted");
+  assert.match(cardText(env.desk), /Schedule follow-up/);
+  assert.deepEqual(cueTexts(env.desk), [], "cue disappears after a valid edit");
+  key(env.desk.date, "Tab");
+  key(env.desk.date, "Tab", { repeat: true });
+  await flush();
+  const execs = env.fetchApi.of("/api/v1/execute");
+  assert.equal(execs.length, 1);
+  assert.equal(execs[0].body.edited_values["followup-date"], "2026-12-16");
+  assertValid("ExecutionRequest", execs[0].body);
+  assert.equal(mode(env), "done");
+
+  const d = draftEnv();
+  await readReplyAndWait(d);
+  d.ctl.openDetails();
+  d.desk.body.value = "  ";
+  d.desk.body.fire("input");
+  await d.ctl.accept();
+  assert.equal(execCount(d), 0);
+  d.desk.body.value = "Hi Alder Studio, any update?";
+  d.desk.body.fire("input");
+  assert.match(cardText(d.desk), /Reminder draft: Hi Alder Studio, any update\?/);
+  await d.ctl.accept();
+  await flush();
+  assert.equal(execCount(d), 1);
+  assert.equal(d.fetchApi.of("/api/v1/execute")[0].body.edited_values["reminder-draft"], "Hi Alder Studio, any update?");
+  assert.equal(mode(d), "confirm_send", "drafts keep their separate send confirmation");
+  assert.equal(sendCount(d), 0);
+});
+
+test("#59 dismissal while cleared / invalid: Esc closes the preview, keeps the edit, sends nothing", async () => {
+  const env = mount();
+  await readReplyAndWait(env);
+  env.ctl.openDetails();
+  env.desk.date.value = "";
+  env.desk.date.fire("input");
+  key(env.desk.date, "Escape");
+  assert.equal(env.ctl.getState().detailsOpen, false);
+  assert.equal(cardVisible(env.desk), false);
+  assert.equal(mode(env), "offer");
+  assert.equal(env.desk.date.value, "", "cleared edit survives dismissal");
+  assert.deepEqual(cueTexts(env.desk), []);
+  assert.equal(execCount(env), 0);
+
+  // Approving after the dismissal must not resurrect the original suggestion either.
+  await env.ctl.accept();
+  await flush();
+  assert.equal(execCount(env), 0);
+  assert.equal(env.desk.date.value, "");
+  assert.equal(env.ctl.getState().detailsOpen, true, "preview reopens so the user can enter a valid date");
+  env.ctl.dismiss();
+  env.ctl.openDetails();
+  assert.equal(env.desk.date.value, "", "reopening does not write the ghost back over a cleared field");
+  key(env.desk.read, "Escape");
+  assert.equal(execCount(env), 0);
+
+  const d = draftEnv();
+  await readReplyAndWait(d);
+  d.ctl.openDetails();
+  d.desk.body.value = "   ";
+  d.desk.body.fire("input");
+  d.ctl.dismiss();
+  assert.equal(d.ctl.getState().detailsOpen, false);
+  assert.equal(d.desk.body.value, "   ");
+  assert.equal(execCount(d), 0);
+  assert.equal(sendCount(d), 0);
+});
+
+test("#59 draft cleared before Confirm & Send: sending is blocked, keeping the draft still works", async () => {
+  const env = draftEnv();
+  await readReplyAndWait(env);
+  await env.ctl.accept();
+  assert.equal(mode(env), "confirm_send");
+  await env.clock.advance(500);
+  env.desk.body.value = "";
+  env.desk.body.fire("input");
+  await env.ctl.confirmSend(true);
+  await env.ctl.accept();
+  await flush();
+  assert.equal(sendCount(env), 0, "an emptied draft is never sent");
+  assert.equal(mode(env), "confirm_send");
+  key(env.desk.body, "Escape");
+  await flush();
+  assert.equal(sendCount(env), 1);
+  assert.equal(env.fetchApi.of("/api/v1/confirm-send")[0].body.confirmed, false);
+});
+
 test("desktop preview stays usable for P-104 (separate page, same mascot UI)", () => {
   const html = readFileSync(fileURLToPath(new URL("../desktop/pill-preview.html", import.meta.url)), "utf8");
   assert.match(html, /data-case="P-104"/);

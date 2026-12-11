@@ -15,7 +15,7 @@
  *   -> done (+ Undo when the receipt allows it) | Confirm & Send / Keep draft (Esc keeps the draft).
  */
 import { createNoticeDetector, DEFAULT_COOLDOWN_MS } from "./notice.js";
-import { createGhostSession, findGhostElement, GHOST_CSS } from "./ghost-overlay.js";
+import { createGhostSession, findGhostElement, fieldProblem, GHOST_CSS } from "./ghost-overlay.js";
 import { createPipClient, buildExecutionRequest } from "./api-client.js";
 import { MODES, initialState } from "../desktop/pill-state.mjs";
 import { keyToAction, HIDDEN_MODES } from "../desktop/keys.mjs";
@@ -107,6 +107,7 @@ export function mountPipBrowser(opts = {}) {
   let session = null; // ghost session while the preview is open
   let prior = {}; // field_id -> { el, value } before Pip touched the form (for Undo)
   let submitted = {}; // edited_values of the last execute
+  let keptEdits = null; // user's explicit edits kept across closing / reopening the preview (issue #59)
   let ttlTimer = null;
   let noteTimer = null;
   let destroyed = false;
@@ -120,10 +121,31 @@ export function mountPipBrowser(opts = {}) {
     for (const fn of subs) fn(s);
   };
   const idleMode = () => (s.watching ? MODES.WATCHING : MODES.OFF);
-  const display = (p, values) => p && {
-    ...p,
-    alternatives: [], // alternatives would not match the ghost fields on the desk
-    ghost_fields: (p.ghost_fields || []).map((g) => (values && values[g.field_id] !== undefined ? { ...g, value: values[g.field_id] } : g)),
+  /**
+   * Card proposal: ghost fields show what would be submitted. A cleared field shows as empty (never the
+   * stale suggestion) and, while an edited field is empty / invalid, the card carries a short cue.
+   */
+  const display = (p, values, problems = []) => {
+    if (!p) return p;
+    const bad = new Map((problems || []).map((x) => [x.field_id, x]));
+    const out = {
+      ...p,
+      alternatives: [], // alternatives would not match the ghost fields on the desk
+      ghost_fields: (p.ghost_fields || []).map((g) => {
+        if (!values || values[g.field_id] === undefined) return g;
+        const v = values[g.field_id];
+        if (bad.has(g.field_id) && String(v).trim() === "") return { ...g, value: "(empty)" };
+        return { ...g, value: v };
+      }),
+    };
+    if (bad.size) out.what = [...bad.values()].map((x) => x.cue).join(" ");
+    return out;
+  };
+  /** Refresh the open review card from the live field values. */
+  const refreshPreview = () => {
+    if (s.mode === MODES.OFFER && s.detailsOpen && session) {
+      set({ proposal: display(proposal, session.values(), session.problems()) });
+    }
   };
 
   function snapshot() {
@@ -154,14 +176,26 @@ export function mountPipBrowser(opts = {}) {
     }, offerTtlMs);
   }
   function closeSession() {
-    if (session && session.isOpen) session.dismiss();
+    if (session && session.isOpen) {
+      const edits = session.userEdits();
+      keptEdits = Object.keys(edits).length ? edits : null;
+      session.dismiss();
+    }
     session = null;
+  }
+  /** Open a ghost session, bringing back explicit edits the user made before the preview was closed. */
+  function startSession(p) {
+    session = createGhostSession(doc, p);
+    session.open();
+    if (keptEdits) session.restoreEdits(keptEdits);
+    return session;
   }
   function backToIdle() {
     clearTtl();
     clearNote();
     closeSession();
     proposal = null;
+    keptEdits = null;
     detector.setOfferActive(null);
     set({ mode: idleMode(), proposal: null, receipt: null, detailsOpen: false, noteEditing: false, altIndex: -1,
       operatorNote: null, progress: null, note: null, sent: false, elapsedMs: 0, simulated: false });
@@ -170,6 +204,7 @@ export function mountPipBrowser(opts = {}) {
     clearTtl();
     closeSession();
     proposal = null;
+    keptEdits = null;
     detector.setOfferActive(null);
     set({ mode, note, detailsOpen: false, noteEditing: false, progress: null });
     clearNote();
@@ -217,6 +252,7 @@ export function mountPipBrowser(opts = {}) {
     proposal = p;
     proposalSimulated = source !== "backend";
     prior = {};
+    keptEdits = null;
     detector.setOfferActive(p.case_id);
     set({ mode: MODES.OFFER, proposal: display(p), receipt: null, detailsOpen: false, noteEditing: false, operatorNote: null,
       sent: false, simulated: proposalSimulated, apiSource: source });
@@ -248,17 +284,16 @@ export function mountPipBrowser(opts = {}) {
         const el = findGhostElement(doc, g.field_id);
         if (el) prior[g.field_id] = { el, value: String(el.value ?? "") };
       }
-      session = createGhostSession(doc, proposal);
-      session.open();
+      startSession(proposal);
       record("opened", { case_id: proposal.case_id, fields: session.shownFieldIds() });
     }
-    if (!s.detailsOpen) set({ detailsOpen: true, proposal: display(proposal, session.values()) });
+    if (!s.detailsOpen) set({ detailsOpen: true, proposal: display(proposal, session.values(), session.problems()) });
     return true;
   }
   function closePreview() {
     if (s.mode !== MODES.OFFER) return false;
     closeSession();
-    set({ detailsOpen: false, noteEditing: false, proposal: display(proposal) });
+    set({ detailsOpen: false, noteEditing: false, proposal: display(proposal, keptEdits) });
     record("dismissed", { case_id: proposal.case_id });
     armTtl();
     return true;
@@ -304,14 +339,25 @@ export function mountPipBrowser(opts = {}) {
     const p = proposal;
     if (!p) return null;
     if (!session) {
-      prior = {};
-      for (const g of p.ghost_fields || []) {
-        const el = findGhostElement(doc, g.field_id);
-        if (el) prior[g.field_id] = { el, value: String(el.value ?? "") };
+      if (!keptEdits) {
+        prior = {};
+        for (const g of p.ghost_fields || []) {
+          const el = findGhostElement(doc, g.field_id);
+          if (el) prior[g.field_id] = { el, value: String(el.value ?? "") };
+        }
       }
-      session = createGhostSession(doc, p);
-      session.open();
+      startSession(p);
     }
+    // Issue #59: a cleared / empty / invalid edit is never replaced by the original suggestion.
+    const problems = session.problems();
+    if (problems.length) {
+      clearTtl();
+      session.syncCues();
+      record("approval_blocked", { case_id: p.case_id, fields: problems.map((x) => x.field_id) });
+      set({ detailsOpen: true, proposal: display(p, session.values(), problems) });
+      return { blocked: "invalid_edit", problems };
+    }
+    keptEdits = null;
     const editedFields = session.editedFieldIds();
     const values = session.accept();
     session = null;
@@ -339,10 +385,16 @@ export function mountPipBrowser(opts = {}) {
     const caseId = String(s.receipt.case_id || (proposal && proposal.case_id) || "");
     const bodyEl = findGhostElement(doc, "reminder-draft");
     const body = bodyEl ? String(bodyEl.value ?? "") : null;
+    const editedBody = body !== null && body !== submitted["reminder-draft"] ? body : null;
+    // Issue #59: never send an explicitly emptied / whitespace-only draft.
+    if (confirmed && editedBody !== null && fieldProblem("reminder-draft", editedBody, bodyEl)) {
+      record("send_blocked", { case_id: caseId, reason: "empty_draft" });
+      return { blocked: "empty_draft" };
+    }
     const req = {
       run_id: String(s.receipt.run_id),
       confirmed: confirmed === true,
-      edited_body: body !== null && body !== submitted["reminder-draft"] ? body : null,
+      edited_body: editedBody,
     };
     const my = ++epoch;
     const started = now();
@@ -533,7 +585,7 @@ export function mountPipBrowser(opts = {}) {
     noticeVersion++;
     detector.noteActivity({ typing: true });
     if (s.mode === MODES.OFFER) {
-      if (s.detailsOpen && session) set({ proposal: display(proposal, session.values()) });
+      if (s.detailsOpen && session) refreshPreview();
       else cancelOffer("user_typing");
     }
   });
