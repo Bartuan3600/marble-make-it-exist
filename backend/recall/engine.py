@@ -14,6 +14,7 @@ names an option id; a clear deterministic contradiction always beats it.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -70,11 +71,24 @@ REASON_TEXT = {
     "no_offer_for_note": "no offer to change",
     "quiet_budget": "keeping quiet, enough pop-ups this hour",
 }
-VISION_TTL_MS = 120_000  # the same window (app + title + case) is not read twice within this time
+VISION_TTL_MS = 120_000  # reuse only an identical capture of the same window and case
 CONFIDENCE_REPEAT = 0.6
 POPUP_BUDGET = 3  # proactive pop-ups per rolling hour per session (PIP_POPUP_BUDGET, card limits.popups_per_hour)
 POPUP_WINDOW_MS = 3_600_000
-SECRET_TARGET = re.compile(r"pass(?:word|code)?|\bpin\b|token|secret|api.?key|card.?number|\bcvc\b|\biban\b", re.I)
+SECRET_TARGET = re.compile(
+    r"pass(?:word|code)?|\bpin\b|token|secret|api.?key|card.?number|\bcv[cv]2?\b|\biban\b|security.?code|\botp\b", re.I)
+SECRET_VALUE = re.compile(r"(?:\d[ -]?){13,19}|\b(?:sk-|gh[pousr]_|github_pat_|Bearer\s+)\S+", re.I)
+STEP_FIELDS = {"session_id", "surface", "app", "window_title", "case_id", "kind", "target", "value", "ts_ms"}
+
+# Keep decision diagnostics, not the event/response bodies or model-generated prose.
+TRACE_FIELDS = {
+    "routine_id", "routine_version", "option_id", "kind", "tier", "decided_by", "facts_source",
+    "matched_by", "rule_matches", "idle_floor_ms", "trace_read_pause_ms", "latency_ms", "diary_lines",
+    "llm_used", "llm_fallback", "llm_fallback_reason", "llm_model", "llm_base_is_default", "model_option",
+    "model_probability", "model_probability_raw", "model_overruled", "agreement", "threshold_ask",
+    "threshold_offer", "sure_via", "note_result", "repeat_trigger", "screen_read", "vision_ms",
+    "suggested_routine", "auto_run_allowed", "held_kind", "card_errors", "error",
+}
 
 
 def contract_v2_on() -> bool:
@@ -285,10 +299,7 @@ class RecallEngine:
             meta["card_errors"] = len(self.card_errors)
         try:
             self._note_wave_offs(event)
-            if notelib.clean_note(event.get("user_note")):
-                proposal = self._note_flow(event, today or self._today(), meta)
-            else:
-                proposal = self._decide(event, today or self._today(), meta)
+            proposal = self._decide(event, today or self._today(), meta)
         except Exception as exc:  # the demo must not die: unexpected errors -> silence
             meta["error"] = type(exc).__name__
             proposal = self._silent(event, "internal_error")
@@ -357,7 +368,7 @@ class RecallEngine:
             p["routine_name"] = str(meta["routine_title"])
         if meta.get("learned_ids"):
             p["learned_id"] = str(meta["learned_ids"][0])
-        if meta.get("repeat_targets"):
+        if kind == "repeat_offer" and meta.get("repeat_targets"):
             p["repeat_targets"] = [{"case_id": t["case_id"], "label": t["label"]} for t in meta["repeat_targets"]]
         if kind in ("held_back", "question") and p.get("why"):
             p["held_back_reason"] = _one_line(p["why"], 120)
@@ -379,6 +390,8 @@ class RecallEngine:
             return self._silent(event, "idle_below_threshold")
         if case_id and case_id in waved_off:
             return self._silent(event, "case_waved_off")
+        if notelib.clean_note(event.get("user_note")):
+            return self._note_flow(event, today, meta)
 
         surface = str(event.get("surface") or "browser")
         text = str(event.get("visible_text") or "")
@@ -460,25 +473,26 @@ class RecallEngine:
     def _read_screen(self, event: Dict[str, Any], meta: Optional[Dict[str, Any]] = None) -> Optional[str]:
         """One vision call: screenshot -> visible text (+ app/task guess). The text is data: it goes
         through the same card cues and code checks as any screen text. Offline or on error: None.
-        The same window (app + title + case) judged within VISION_TTL_MS is not read again."""
+        A changed capture in the same window needs fresh evidence."""
         meta = meta if meta is not None else {}
-        session = str(event.get("session_id") or "")
-        key = "vision|" + "|".join(str(event.get(k) or "") for k in ("app", "window_title", "case_id"))
-        cached = self.diary.screen(session, key)
-        now = int(time.time() * 1000)
-        if cached and now - int(cached.get("ts_ms") or 0) <= VISION_TTL_MS:
-            meta["screen_read"] = "cache"
-            if cached.get("app") and not event.get("app"):
-                event["app"] = cached["app"]
-            return cached.get("text") or None
         reader = self._screen_reader()
         if reader is None:
             meta["screen_read"] = "no_model"
             return None
+        session = str(event.get("session_id") or "")
+        key = "vision|" + json.dumps([event.get(k) for k in ("app", "window_title", "case_id")])
+        capture = str(event.get("screenshot_b64") or "")
+        digest = hashlib.sha256(capture.encode()).hexdigest()
+        cached = self.diary.screen(session, key)
+        now = int(time.time() * 1000)
+        if cached and cached.get("digest") == digest and now - int(cached.get("ts_ms") or 0) <= VISION_TTL_MS:
+            meta["screen_read"] = "cache"
+            if cached.get("app") and not event.get("app"):
+                event["app"] = cached["app"]
+            return cached.get("text") or None
         start = _now_ms()
         try:
-            out = reader.read(str(event.get("screenshot_b64") or ""),
-                              {"app": event.get("app"), "window_title": event.get("window_title")})
+            out = reader.read(capture, {"app": event.get("app"), "window_title": event.get("window_title")})
             text = _clean_screen_text(out.get("text") if isinstance(out, dict) else None)
             guess_app = _one_line((out or {}).get("app"), 60) if isinstance(out, dict) else ""
             task = _one_line((out or {}).get("task"), 80) if isinstance(out, dict) else ""
@@ -488,7 +502,7 @@ class RecallEngine:
         meta.update(screen_read="model", vision_ms=round(_now_ms() - start, 1), screen_task=task)
         if guess_app and not event.get("app"):
             event["app"] = guess_app
-        self.diary.remember_screen(session, key, {"text": text, "app": guess_app, "ts_ms": now})
+        self.diary.remember_screen(session, key, {"text": text, "app": guess_app, "ts_ms": now, "digest": digest})
         return text or None
 
     # -------------------------------------------------------------- matching
@@ -867,6 +881,7 @@ class RecallEngine:
             return
         try:
             for case_id in waved:
+                self.diary.update_offer(session, case_id, inactive=True)
                 entries = self.diary.entries(session, case_id)
                 if any(e["kind"] == "waved_off" for e in entries):
                     continue
@@ -884,7 +899,7 @@ class RecallEngine:
         try:
             routine, option = meta.get("routine_id"), meta.get("option_id")
             if meta.get("note_result"):
-                self.diary.add(session, case_id, "note", f"{meta['note_result']}: {meta.get('note_text', '')}",
+                self.diary.add(session, case_id, "note", meta["note_result"],
                                routine_id=routine, option_id=option)
             else:
                 screen = f" (screen: {meta['screen_read']})" if meta.get("screen_read") else ""
@@ -892,6 +907,9 @@ class RecallEngine:
                                f"{event.get('workflow_hint') or 'unknown'} on {event.get('surface') or 'browser'}"
                                + screen)
             if proposal.get("decision") == "stay_silent":
+                # A new screen supersedes its previous offer. A rejected reply cannot cancel a newer one.
+                if not event.get("user_note"):
+                    self.diary.update_offer(session, case_id, inactive=True)
                 held = str(proposal.get("reason_silent"))
                 if held == "quiet_budget" and meta.get("held_kind"):
                     held += f" ({meta['held_kind']})"
@@ -959,13 +977,20 @@ class RecallEngine:
         if kind not in OUTCOME_KINDS:
             raise ValueError(f"unknown outcome {kind!r} (allowed: {', '.join(OUTCOME_KINDS)})")
         session_id, case_id = str(session_id or ""), str(case_id or "")
-        offer = (self.diary.find_offer(session_id, proposal_id) if proposal_id else None) \
-            or self.diary.last_offer(session_id, case_id) or {}
+        offer = self.diary.outcome_offer(session_id, case_id, proposal_id)
+        if not offer:
+            return {"recorded": False, "kind": kind}
+        recent = self.diary.recent_offer(session_id, case_id) or {}
+        if (not repeatlib.is_repeat_entry(offer) and recent and kind not in ("finished", "undone")
+                and offer.get("proposal_id") != recent.get("proposal_id")):
+            return {"recorded": False, "kind": kind}
         text = kind + (f": {short(detail, 80)}" if detail else "")
-        self.diary.add(session_id, case_id, kind, text, routine_id=offer.get("routine_id"),
-                       option_id=offer.get("option_id"), action_type=offer.get("action_type"),
-                       proposal_id=offer.get("proposal_id") or proposal_id)
+        added = self.diary.add(session_id, case_id, kind, text, routine_id=offer.get("routine_id"),
+                               option_id=offer.get("option_id"), action_type=offer.get("action_type"),
+                               proposal_id=offer.get("proposal_id"))
         result: Dict[str, Any] = {"recorded": True, "kind": kind}
+        if not added:
+            return result
         answer = str(detail or "").strip()
         if repeatlib.is_repeat_entry(offer):
             # A repeat offer: declined -> never again this session (diary); accepted -> the caller must
@@ -975,7 +1000,11 @@ class RecallEngine:
                 result["repeat_targets"] = info.get("targets") or []
                 result["next_step"] = "send one notice per target; nothing runs as a batch"
             return result
-        recent = self.diary.recent_offer(session_id, case_id) or {}
+        if (offer.get("proposal_id") == recent.get("proposal_id")
+                and (kind in ("accepted", "finished", "waved_off") or (kind == "answered" and answer.lower() == "no"))):
+            self.diary.update_offer(session_id, case_id, inactive=True)
+            if kind == "finished" and recent.get("inactive"):
+                return result  # An earlier acceptance already considered a repeat for this offer.
         if kind == "waved_off" or (kind == "answered" and answer.lower() == "no"):
             result["learning"] = self._learn_decline(session_id, case_id, recent)
         elif kind == "answered" and answer:
@@ -986,6 +1015,7 @@ class RecallEngine:
             if card is not None and card.get("suggested") and kind == "accepted":
                 result["routine"] = self._touch_routine(card["id"], accepted=True)
             nxt = self._repeat_proposal({"session_id": session_id, "case_id": case_id,
+                                         "visible_text": recent.get("text") or "",
                                          "surface": recent.get("surface") or "browser",
                                          "workflow_hint": recent.get("workflow_hint") or "unknown"}, {}, emit=True)
             if nxt is not None:
@@ -1080,7 +1110,9 @@ class RecallEngine:
         card = self._card(recent.get("routine_id"))
         state = dict(recent.get("note_state") or {})
         option = cardlib.option_by_id(card, state.get("option_id") or recent.get("option_id") or "") if card else None
-        if card is None or option is None or option.get("catch_all"):
+        if (card is None or option is None or option.get("catch_all") or recent.get("inactive")
+                or ("in_reply_to" in event and event["in_reply_to"] != recent.get("proposal_id"))
+                or (event.get("visible_text") and event["visible_text"][:2000] != recent.get("text"))):
             meta["note_result"] = "no_offer"
             return self._silent(event, "no_offer_for_note")
         meta.update(routine_id=card["id"], routine_version=self._effective_version(card), routine_title=card["title"],
@@ -1151,50 +1183,55 @@ class RecallEngine:
 
     # --------------------------------------------------------------- repeats
     def _repeat_proposal(self, event: Dict[str, Any], meta: Dict[str, Any], emit: bool = False) -> Optional[Dict[str, Any]]:
-        """'Same for the other 3?' when the diary shows the same finished action on 2 cases (or on 1 with
-        `open_cases` in the event). Targets are listed, each re-checked by code where Pip saw its screen;
-        nothing runs as a batch: the caller sends one notice per target."""
+        """List checked targets only. Each needs its own fresh notice and approval before execution."""
+        if not self.contract_v2:
+            return None
         session = str(event.get("session_id") or "")
         try:
             entries = self.diary.entries(session)
         except Exception:
             return None
-        plan = repeatlib.plan(entries, repeatlib.open_cases_of(event))
+        plan = repeatlib.plan(entries, str(event.get("case_id") or ""), str(event.get("visible_text") or ""))
         if plan is None:
             return None
         routine_id, option_id, atype = plan.shape
         card = self._card(routine_id)
         option = cardlib.option_by_id(card, option_id) if card else None
-        if not repeatlib.allowed(card, option):
+        if not repeatlib.allowed(card, option) or option["action"]["type"] != atype:
             return None
         today = self._today()
         targets, dropped = [], []
         for t in plan.targets:
             recent = self.diary.recent_offer(session, t["case_id"]) or {}
             text = recent.get("text") or ""
-            if text and recent.get("routine_id") == routine_id:
-                facts = cardlib.read_facts(card, text, today, None)
-                if not cardlib.check_option(option, text, facts).code_ok:
-                    dropped.append(t["case_id"])
-                    continue
-                t = dict(t, checked="code_check_passed")
-            else:
-                t = dict(t, checked="needs_own_check")
-            targets.append(t)
+            if (not text or recent.get("inactive") or recent.get("routine_id") != routine_id
+                    or recent.get("option_id") != option_id):
+                dropped.append(t["case_id"])
+                continue
+            facts = cardlib.read_facts(card, text, today, None)
+            checks = [cardlib.check_option(o, text, facts) for o in card["options"]]
+            self._apply_learned(card, checks, text, {})
+            rule, conflict = self._rule_choice(checks)
+            if (conflict or not rule or rule.option["id"] != option_id
+                    or self._learned_stop(card, rule, text, recent)):
+                dropped.append(t["case_id"])
+                continue
+            targets.append(dict(t, checked="code_check_passed"))
         if not targets:
             return None
         n = len(targets)
         case_id = str(event.get("case_id") or "") or targets[0]["case_id"]
         local = {"kind": "repeat_offer", "routine_id": routine_id, "routine_title": card["title"], "option_id": option_id,
                  "decided_by": "rules", "repeat_trigger": plan.trigger, "repeat_done": plan.done,
-                 "repeat_targets": targets, "repeat_dropped": dropped, "tier": "sure"}
+                 "repeat_targets": targets, "repeat_dropped": dropped, "tier": "sure", "auto_run_allowed": False}
         meta.update(local)
         ids = ", ".join(t["case_id"] for t in targets)
         done = ", ".join(plan.done)
-        why = (f"You did this for {done}" + (f"; {len(plan.targets)} similar open" if plan.trigger == "open_cases" else ""))
+        why = f"You did this for {done}" + (f"; {n} similar open" if plan.trigger == "visible_cases" else "")
         p = self._base({**event, "case_id": case_id}, card)
         p.update(
-            decision="offer", action_type=atype,
+            # Older executors dispatch on action_type alone, even for an empty set of fields.
+            decision="offer", action_type="none",
             pill_text=make_pill("Same for the other one" if n == 1 else f"Same for the other {n}", PILL_KEY),
             what=_one_line(f"{option['label']} for {ids} · each checked first"),
             why=_one_line(why),
@@ -1219,6 +1256,8 @@ class RecallEngine:
         """Hook for the API owner (POST /observe): one StepEvent (contract PR #48). Metadata only:
         values for password/secret-like fields are dropped. May create a suggested routine quietly."""
         step = dict(step or {})
+        if step.keys() - STEP_FIELDS or (session_id and step.get("session_id", session_id) != session_id):
+            raise ValueError("unexpected step fields or session")
         kind = str(step.get("kind") or "")
         if kind not in STEP_KINDS:
             raise ValueError(f"unknown step kind {kind!r} (allowed: {', '.join(STEP_KINDS)})")
@@ -1226,7 +1265,8 @@ class RecallEngine:
         case_id = str(step.get("case_id") or "")
         target = _one_line(step.get("target"), 80)
         value = _one_line(step.get("value"), 120)
-        if SECRET_TARGET.search(target) or SECRET_TARGET.search(str(step.get("window_title") or "")):
+        if (SECRET_TARGET.search(target) or SECRET_TARGET.search(str(step.get("window_title") or ""))
+                or SECRET_VALUE.search(value)):
             value = ""
         detail = {"app": _one_line(step.get("app"), 60), "window": _one_line(step.get("window_title"), 80),
                   "kind": kind, "target": target, "surface": str(step.get("surface") or "desktop")}
@@ -1289,7 +1329,7 @@ class RecallEngine:
                 for cid in new:
                     merged.add((p.signature, cid))
                     item = self._note_learning(session, cid, card, option, lambda c=cid: self.learning.observe(
-                        card["id"], option, p.texts[c], c))
+                        card["id"], option, p.texts[c], c, watched=True))
                 if not new:
                     continue
                 res = {"status": "merged", "routine_id": card["id"], "option_id": option["id"],
@@ -1299,10 +1339,10 @@ class RecallEngine:
                 name, decided_by = suggestlib.name_for(p, self._namer())
                 try:
                     draft = suggestlib.draft_card(p, name, today, self.activate_after)
-                except cardlib.CardError as exc:
+                except cardlib.CardError:
                     self._emit_event("routine_suggest", {"kind": "save_routine", "decided_by": decided_by,
-                                                         "status": "invalid", "error": str(exc)[:200]},
-                                     {"signature": p.signature}, None, start_wall, _now_ms() - start,
+                                                         "status": "invalid"},
+                                     {"shape": p.shape}, None, start_wall, _now_ms() - start,
                                      [("suggested_card_valid", 0.0, "card failed validation")], session)
                     continue
                 self.learning.put_routine(draft)
@@ -1310,9 +1350,10 @@ class RecallEngine:
                                option_id=suggestlib.OPTION_ID)
                 res = {"status": "created", "routine_id": draft["id"], "name": name, "cases": p.cases}
             found.append(res)
-            self._emit_event("routine_suggest", {"kind": "save_routine", "decided_by": decided_by, **{
-                k: v for k, v in res.items() if k != "cases"}, "cases": len(p.cases)}, {"signature": p.signature},
-                res, start_wall, _now_ms() - start, [("suggested_card_valid", 1.0, res["status"])], session)
+            self._emit_event("routine_suggest", {"kind": "save_routine", "decided_by": decided_by,
+                                                  "status": res["status"], "cases": len(p.cases)},
+                             {"shape": p.shape}, {"status": res["status"]}, start_wall, _now_ms() - start,
+                             [("suggested_card_valid", 1.0, res["status"])], session)
         return found
 
     def _touch_routine(self, routine_id: str, accepted: bool) -> Optional[Dict[str, Any]]:
@@ -1395,7 +1436,10 @@ class RecallEngine:
 
     def _emit(self, event: Dict[str, Any], proposal: Dict[str, Any], meta: Dict[str, Any], start_wall: int,
               latency_ms: float) -> None:
-        span_input = {k: v for k, v in event.items() if k != "screenshot_b64"}
+        span_input = {k: event[k] for k in ("session_id", "surface", "idle_ms", "user_typing",
+                                           "reply_visible", "facts_visible") if k in event}
+        span_output = {k: proposal.get(k) for k in ("proposal_id", "decision", "action_type", "confidence",
+                                                   "requires_send_confirmation", "kind")}
         metadata = {
             "workflow_id": proposal.get("workflow_id"),
             "case_id": proposal.get("case_id"),
@@ -1403,7 +1447,7 @@ class RecallEngine:
             "action_type": proposal.get("action_type"),
             "reason_silent": proposal.get("reason_silent"),
             "mock_mode": is_mock_mode(),
-            **meta,
+            **{k: v for k, v in meta.items() if k in TRACE_FIELDS},
         }
         trace_id = None
         try:
@@ -1412,7 +1456,7 @@ class RecallEngine:
                     "notice_recall",
                     metadata,
                     input=span_input,
-                    output=proposal,
+                    output=span_output,
                     start_ms=start_wall,
                     end_ms=start_wall + int(round(latency_ms)),
                     session_id=event.get("session_id"),
@@ -1440,7 +1484,8 @@ class RecallEngine:
         if meta.get("note_result"):
             out.append(("note_send_gate_kept", 1.0 if gate_ok else 0.0, str(meta.get("note_result"))))
         if meta.get("kind") == "repeat_offer":
-            batch_free = not proposal.get("ghost_fields") and len(meta.get("repeat_targets") or []) >= 1
+            batch_free = (proposal.get("action_type") == "none" and not proposal.get("ghost_fields")
+                          and len(meta.get("repeat_targets") or []) >= 1)
             out.append(("repeat_one_at_a_time", 1.0 if batch_free and gate_ok else 0.0, meta.get("repeat_trigger")))
         if meta.get("screen_read"):
             silent_ok = meta["screen_read"] == "model" or proposal.get("decision") == "stay_silent" \

@@ -27,6 +27,7 @@ shared by the whole process (engines are created per request). Thread-safe.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -141,6 +142,11 @@ class LearningOverlay:
         """A "use" item's learned reply pattern found in `text` (normalised), else None."""
         norm = normalise(text)
         for ex in item.get("examples") or []:
+            if ex.get("digest"):
+                candidate = normalise(text[:MAX_EXAMPLE])
+                if len(candidate) >= MIN_PATTERN and hashlib.sha256(candidate.encode()).hexdigest() == ex["digest"]:
+                    return candidate
+                continue
             pat = ex.get("pattern") or ""
             if len(pat) >= MIN_PATTERN and pat in norm:
                 return pat
@@ -166,18 +172,26 @@ class LearningOverlay:
         self._items.append(item)
         return item
 
-    def observe(self, card_id: str, option: dict, says: str, case_id: str) -> Dict[str, Any]:
+    def observe(self, card_id: str, option: dict, says: str, case_id: str, *, watched: bool = False) -> Dict[str, Any]:
         """A person picked `option` for reply `says`. Returns the item (observed | active | pending)."""
         says = str(says or "")[:MAX_EXAMPLE]
         pattern = normalise(says)
+        # A watched screen may include unrelated private data. Keep only a match for the
+        # whole normalised pattern, without making its individual words into new triggers.
+        if watched:
+            example = {"digest": hashlib.sha256(pattern.encode()).hexdigest(), "case_id": case_id}
+            says = "a watched reply"
+        else:
+            example = {"says": says, "pattern": pattern, "case_id": case_id}
         with self._lock:
             item = self._find(card_id, option["id"], "use")
             if item is None:
                 name = f'{option["label"]} -> {_verb(option)}: "{_snippet(says)}"'
                 item = self._new(card_id, option, "use", name, safety_of(option))
             item["count"] += 1
-            if pattern and all(e["pattern"] != pattern for e in item["examples"]):
-                item["examples"].append({"says": says, "pattern": pattern, "case_id": case_id})
+            key = "digest" if watched else "pattern"
+            if pattern and all(e.get(key) != example[key] for e in item["examples"]):
+                item["examples"].append(example)
             if case_id and case_id not in item["learned_from"]:
                 item["learned_from"].append(case_id)
             if item["status"] == "observed" and item["count"] >= ACTIVATE_AFTER:

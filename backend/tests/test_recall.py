@@ -1089,6 +1089,26 @@ class Recall2Tests(unittest.TestCase):
     def scores_ok(self) -> bool:
         return all(s["value"] == 1.0 for s in self.telemetry.local_scores if s["name"] == "note_send_gate_kept")
 
+    def test_note_requires_current_evidence_and_respects_timing(self) -> None:
+        engine = self.engine()
+        ev = self.ev("INV-204", INV204_REPLY)
+        old = self.run_ev(engine, ev)
+        new = self.run_ev(engine, ev)
+        note = dict(ev, user_note="two days later", in_reply_to=new["proposal_id"])
+        for change, reason in [
+            ({"user_typing": True}, "user_typing"), ({"idle_ms": 10}, "idle_below_threshold"),
+            ({"in_reply_to": old["proposal_id"]}, "no_offer_for_note"),
+            ({"visible_text": "We have already paid."}, "no_offer_for_note"),
+        ]:
+            with self.subTest(change=change):
+                self.assertEqual(self.run_ev(engine, {**note, **change})["reason_silent"], reason)
+        self.assertEqual(self.run_ev(engine, note)["decision"], "offer")
+        self.run_ev(engine, self.ev("INV-204", "We have already paid."))
+        self.assertEqual(engine.apply_note("s1", "INV-204", "two days later")["reason_silent"], "no_offer_for_note")
+        self.run_ev(engine, ev)
+        engine.record_outcome("s1", "INV-204", "accepted")
+        self.assertEqual(engine.apply_note("s1", "INV-204", "two days later")["reason_silent"], "no_offer_for_note")
+
     def test_note_adds_draft_text_but_never_removes_send_confirmation(self) -> None:
         engine = self.engine()
         self.run_ev(engine, self.ev("INV-118", INV118_REPLY))
@@ -1179,7 +1199,7 @@ class Recall2Tests(unittest.TestCase):
         p = out["next_proposal"]
         self.assertEqual(validate(p, SCHEMAS["Proposal"]), [])
         self.assertEqual((p["pill_text"], p["kind"], p["action_type"]), ("Same for the other 2? ⌥→", "repeat_offer",
-                                                                         "schedule_followup"))
+                                                                         "none"))
         self.assertEqual([t["case_id"] for t in p["repeat_targets"]], ["INV-402", "INV-950"])
         self.assertEqual(p["alternatives"], ["INV-402", "INV-950"])
         self.assertIn("INV-402, INV-950", p["what"])
@@ -1207,17 +1227,38 @@ class Recall2Tests(unittest.TestCase):
         self.assertEqual(p["reason_silent"], "already_done")
         self.assertEqual(engine.learning.list(), [])  # declining a repeat teaches nothing about the option
 
-    def test_repeat_after_first_when_open_cases_are_listed(self) -> None:
+    def test_repeat_after_one_needs_both_visible_id_and_an_independent_offer(self) -> None:
         engine = self.engine()
         self.run_ev(engine, self.ev("INV-204", INV204_REPLY))
         self.assertNotIn("next_proposal", engine.record_outcome("s1", "INV-204", "accepted"))
-        ev = self.ev("INV-204", INV204_REPLY)
-        ev["open_cases"] = [{"case_id": "INV-501", "label": "Birch Lane"}, {"case_id": "INV-502", "label": "Oak"},
-                            {"case_id": "INV-204", "label": "done already"}, "INV-503"]
-        p = self.run_ev(engine, ev)
-        self.assertEqual((p["kind"], p["pill_text"]), ("repeat_offer", "Same for the other 3? ⌥→"))
-        self.assertEqual(p["repeat_targets"][0], {"case_id": "INV-501", "label": "Birch Lane"})
-        self.assertEqual(engine.last_meta["repeat_targets"][0]["checked"], "needs_own_check")
+        extra = [{"case_id": "INV-501", "label": "unverified"}, "INV-503"]
+        ev = self.ev("INV-204", INV204_REPLY, open_cases=extra)
+        self.assertEqual(self.run_ev(engine, ev)["kind"], "held_back")
+        self.run_ev(engine, self.ev("INV-501", "Transfer is booked for 19 Dec."))
+        self.assertEqual(self.run_ev(engine, ev)["kind"], "held_back")
+        self.assertEqual(self.run_ev(engine, self.ev("INV-204", INV204_REPLY + " INV-5019"))["kind"], "held_back")
+        p = self.run_ev(engine, self.ev("INV-204", INV204_REPLY + " Open: INV-501, INV-503"))
+        self.assertEqual((p["kind"], p["action_type"]), ("repeat_offer", "none"))
+        self.assertEqual(p["repeat_targets"], [{"case_id": "INV-501", "label": "INV-501"}])
+        self.assertEqual(engine.last_meta["repeat_targets"][0]["checked"], "code_check_passed")
+        self.run_ev(engine, self.ev("INV-501", "We have already paid."))
+        self.assertEqual(self.run_ev(engine, self.ev("INV-204", INV204_REPLY + " INV-501"))["kind"], "held_back")
+
+    @mock.patch.dict(os.environ, {"PIP_POPUP_BUDGET": "50", "PIP_TODAY": TODAY.isoformat()})
+    def test_repeat_cannot_execute_original_invoice_even_with_edited_fields(self) -> None:
+        from backend.api.server import PipApp
+        self._two_done(self.engine())
+        app = PipApp()
+        code, p = app.handle("POST", "/api/v1/notice", self.ev("INV-204", INV204_REPLY))
+        self.assertEqual((code, p.get("kind")), (200, "repeat_offer"))
+        request = {key: p[key] for key in ("proposal_id", "case_id", "workflow_id", "action_type")}
+        request["edited_values"] = {"followup-date": "2026-12-16"}
+        for action in (p["action_type"], "schedule_followup"):
+            code, receipt = app.handle("POST", "/api/v1/execute", dict(request, action_type=action))
+            self.assertEqual((code, receipt["status"]), (200, "failed"))
+
+    def test_no_repeat_on_legacy_contract(self) -> None:
+        self.assertNotIn("next_proposal", self._two_done(self.engine(contract_v2=False)))
 
     def test_repeat_only_for_undoable_or_gated_actions(self) -> None:
         from backend.recall import repeat as repeatlib
@@ -1270,6 +1311,22 @@ class Recall2Tests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in ROUTINES.glob("*.json")), before)  # repo folder untouched
         self.assertEqual(self.watch(engine), {"recorded": True})  # the same pattern is not suggested twice
 
+    def test_retried_or_mismatched_approval_cannot_activate_a_routine(self) -> None:
+        engine = self.engine()
+        rid = self.watch(engine)["suggested"][0]["routine_id"]
+        ev = self.ev("ACME-3", "Reply: transfer on 14 December.", **self.DESK)
+        old = self.run_ev(engine, ev)["proposal_id"]
+        pid = self.run_ev(engine, ev)["proposal_id"]
+        self.run_ev(engine, dict(ev, session_id="s2"))
+        self.assertFalse(engine.record_outcome("s2", "ACME-3", "accepted", proposal_id=pid)["recorded"])
+        self.assertFalse(engine.record_outcome("s1", "ACME-3", "accepted", proposal_id=old)["recorded"])
+        self.assertFalse(engine.record_outcome("s1", "ACME-4", "accepted", proposal_id=pid)["recorded"])
+        for _ in range(3):
+            self.engine().record_outcome("s1", "ACME-3", "accepted", proposal_id=pid)
+        card = engine.get_routine(rid)
+        self.assertEqual((card["status"], card["suggested"]["accepts"]), ("draft", 1))
+        self.assertEqual(len([e for e in engine.diary.entries("s1") if e["kind"] == "accepted"]), 1)
+
     def test_suggested_routine_activates_after_accepts_and_expires_when_unused(self) -> None:
         engine = self.engine(activate_after=2)
         rid = self.watch(engine)["suggested"][0]["routine_id"]
@@ -1309,6 +1366,8 @@ class Recall2Tests(unittest.TestCase):
             engine = self.engine(learning=LearningOverlay(path))
             rid = self.watch(engine)["suggested"][0]["routine_id"]
             saved = json.loads(Path(path).read_text(encoding="utf-8"))
+            self.assertNotIn("Fern", json.dumps(saved))
+            self.assertNotIn("Heron", json.dumps(saved))
             self.assertEqual([r["id"] for r in saved["routines"]], [rid])
             again = self.engine(learning=LearningOverlay(path))
             self.assertEqual(again.get_routine(rid)["status"], "draft")
@@ -1328,6 +1387,9 @@ class Recall2Tests(unittest.TestCase):
         self.assertEqual([r for r in engine.list_routines() if r["editable"]], [])  # no new card
         item = engine.learning.get(merged["learned_id"])
         self.assertEqual((item["kind"], item["status"]), ("use", "pending"))
+        self.assertNotIn("money goes out", json.dumps(item))
+        self.assertTrue(engine.learning.match(item, texts[0][1]))
+        self.assertFalse(engine.learning.match(item, "We have already paid on 16 December."))
 
     def test_model_written_name_is_sanitised(self) -> None:
         engine = self.engine(namer=lambda ctx: "Follow-up <b>when</b> a customer names a date; then do lots more things")
@@ -1344,6 +1406,12 @@ class Recall2Tests(unittest.TestCase):
         engine.record_step("s1", {"kind": "type", "app": "Safari", "window_title": "Login", "case_id": "X-1",
                                   "target": "Password", "value": "hunter2", "surface": "desktop", "ts_ms": 1})
         self.assertNotIn("hunter2", json.dumps(engine.diary.entries("s1")))
+        for target, value in (("CVV", "918"), ("Comments", "4111 1111 1111 1111"), ("Notes", "sk-fakevalue")):
+            self.step(engine, "X-1", value, target=target)
+            self.assertNotIn("value", engine.diary.entries("s1")[-1]["detail"])
+        for extra in ({"session_id": "s2"}, {"screenshot_b64": "AAAA"}):
+            with self.assertRaises(ValueError):
+                engine.record_step("s1", {"kind": "type", "target": "Memo", **extra})
         with self.assertRaises(ValueError):
             engine.record_step("s1", {"kind": "keylog", "target": "x"})
         self.run_ev(engine, self.ev("INV-204", INV204_REPLY))
@@ -1366,6 +1434,34 @@ class Recall2Tests(unittest.TestCase):
         self.run_ev(engine, dict(ev))
         self.assertEqual((vision.calls, self.span_meta()["screen_read"]), (1, "cache"))
         self.assertNotIn("AAAA", json.dumps(engine.diary.entries("d")))
+        vision.out = {"text": "We have already paid this invoice."}
+        changed = self.run_ev(engine, dict(ev, screenshot_b64="BBBB"))
+        self.assertEqual((vision.calls, changed["decision"]), (2, "stay_silent"))
+        offline = self.run_ev(self.engine(), dict(ev, screenshot_b64="BBBB"))
+        self.assertEqual(offline["reason_silent"], "no_readable_text")
+
+    def test_traces_omit_screen_note_proposal_and_step_content(self) -> None:
+        vision = FakeVision({"text": INV118_REPLY + " private-screen", "app": "Mail", "task": "private-task"})
+        engine = self.engine(vision=vision, namer=lambda ctx: "Private-routine")
+        ev = self.ev("INV-118", "", surface="desktop", screenshot_b64="AAAA", window_title="private-window",
+                     case_title="private-title", open_cases=[{"label": "private-extra"}])
+        p = engine.evaluate_notice(ev)
+        change = engine.apply_note("s1", "INV-118", "also mention private-note", p["proposal_id"])
+        self.assertIn("private-note", change["ghost_fields"][0]["value"])
+        self.assertNotIn("private-note", json.dumps(engine.diary.entries("s1")))
+        for cid, text, typed in self.WATCHED:
+            self.run_ev(engine, self.ev(cid, text, **self.DESK))
+            self.step(engine, cid, typed, target="private-target")
+        self.assertEqual(self.span_meta("routine_suggest")["status"], "created")
+        notice = next(s for s in self.telemetry.local_spans if s["name"] == "notice_recall")
+        self.assertEqual((notice["input"]["session_id"], notice["output"]["proposal_id"]), ("s1", p["proposal_id"]))
+        self.assertNotIn("private-", json.dumps(self.telemetry.local_spans).lower())
+
+    def test_mock_evaluator_never_queues_telemetry_even_with_keys(self) -> None:
+        with mock.patch.dict(os.environ, {"LANGFUSE_PUBLIC_KEY": "test", "LANGFUSE_SECRET_KEY": "test"}), \
+                mock.patch.object(TelemetryClient, "_put") as enqueue, mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(eval_run.main([]), 0)
+            enqueue.assert_not_called()
 
     def test_screenshot_text_is_data_and_errors_stay_silent(self) -> None:
         ev = {"session_id": "d", "surface": "desktop", "workflow_hint": "unknown", "case_id": "INV-666",
@@ -1443,6 +1539,7 @@ class Recall2Tests(unittest.TestCase):
         self.assertNotIn("next_proposal", out)  # repeat held back
         p = self.run_ev(engine, self.ev("INV-317", "Payment is scheduled for 18 December."))
         self.assertEqual((p["reason_silent"], p["kind"]), ("quiet_budget", "held_back"))
+        self.assertNotIn("repeat_targets", p)
         self.assertIn("quiet_budget (repeat_offer)", [e["text"] for e in engine.diary.entries("s1")])
         plain = self.run_ev(engine, self.ev("INV-950", "We will pay on 23 December."))
         self.assertEqual(plain["kind"], "offer")  # the case in view still gets its sure offer

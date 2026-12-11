@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS diary (
     detail      TEXT
 );
 CREATE INDEX IF NOT EXISTS diary_session ON diary(session_id, id);
+CREATE INDEX IF NOT EXISTS diary_proposal ON diary(proposal_id, kind);
 """
 
 
@@ -79,7 +80,7 @@ class SessionDiary:
             option_id: Optional[str] = None, action_type: Optional[str] = None,
             proposal_id: Optional[str] = None, detail: Optional[dict] = None,
             ts_ms: Optional[int] = None) -> Optional[dict]:
-        """Append one line. An exact repeat of the session's previous line is skipped.
+        """Append one line. Count each proposal's outcome once, even on a delayed retry.
         `detail`: small structured data (step metadata), stored as JSON, max 600 chars."""
         if kind not in KINDS:
             raise ValueError(f"unknown diary kind {kind!r} (allowed: {', '.join(KINDS)})")
@@ -90,6 +91,11 @@ class SessionDiary:
             "detail": _detail_json(detail),
         }
         with self._lock:
+            if proposal_id and kind in OUTCOME_KINDS and self._conn.execute(
+                "SELECT 1 FROM diary WHERE proposal_id=? AND kind=? AND session_id=? AND case_id=? LIMIT 1",
+                (proposal_id, kind, row["session_id"], row["case_id"]),
+            ).fetchone():
+                return None
             last = self._conn.execute(
                 "SELECT case_id, kind, text, option_id FROM diary WHERE session_id=? ORDER BY id DESC LIMIT 1",
                 (row["session_id"],),
@@ -152,6 +158,18 @@ class SessionDiary:
             if e["kind"] == "offered" and e.get("proposal_id") == proposal_id:
                 return e
         return None
+
+    def outcome_offer(self, session_id: str, case_id: str, proposal_id: Optional[str]) -> Optional[dict]:
+        """Only legacy executor IDs may fall back to the last offer. Never reuse another tab's ID."""
+        with self._lock:
+            if proposal_id:
+                row = self._conn.execute(
+                    "SELECT * FROM diary WHERE proposal_id=? AND kind='offered' ORDER BY id DESC LIMIT 1",
+                    (proposal_id,),
+                ).fetchone()
+                if row:
+                    return dict(row) if (row["session_id"], row["case_id"]) == (session_id, case_id) else None
+            return self.last_offer(session_id, case_id)
 
     # ------------------------------------------------- recent offers (memory)
     def remember_offer(self, session_id: str, case_id: str, info: dict) -> None:
