@@ -86,7 +86,10 @@ function buildMascot(doc) {
   brille.append(brilleIn);
   add(gear, defs, lupe, brille);
 
-  mascot.append(ears, eyeL, eyeR, nose, gear);
+  // face layer: eyes, nose and accessories move together (parallax head turns)
+  const face = el(doc, "div", "pip-face");
+  face.append(eyeL, eyeR, nose, gear);
+  mascot.append(ears, face);
   return mascot;
 }
 
@@ -137,6 +140,50 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
     keep_draft: () => controller.confirmSend(false),
     undo: () => controller.undo(),
   };
+
+  // --- Eyes follow the cursor (subtle nose/accessory micro-parallax); the head stays free for wiggle/tilt. ---
+  const canListenPointer = typeof win.addEventListener === "function";
+  const reducedMotion = () => Boolean(win.matchMedia && win.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  let lookX = 0, lookY = 0, lookTX = 0, lookTY = 0, lookRaf = 0;
+  const raf = typeof win.requestAnimationFrame === "function" ? win.requestAnimationFrame.bind(win) : (fn) => setTimeout(fn, 16);
+  const caf = typeof win.cancelAnimationFrame === "function" ? win.cancelAnimationFrame.bind(win) : clearTimeout;
+  function applyLook() {
+    mascot.style.setProperty("--pip-look-x", lookX.toFixed(3));
+    mascot.style.setProperty("--pip-look-y", lookY.toFixed(3));
+  }
+  function lookTick() {
+    lookRaf = 0;
+    lookX += (lookTX - lookX) * 0.18;
+    lookY += (lookTY - lookY) * 0.18;
+    if (Math.abs(lookTX - lookX) < 0.004 && Math.abs(lookTY - lookY) < 0.004) { lookX = lookTX; lookY = lookTY; }
+    applyLook();
+    if (lookX !== lookTX || lookY !== lookTY) lookRaf = raf(lookTick);
+  }
+  function setLook(x, y) {
+    lookTX = x; lookTY = y;
+    if (!lookRaf && (lookX !== x || lookY !== y)) lookRaf = raf(lookTick);
+  }
+  const resetLook = () => setLook(0, 0);
+  const onPointerMove = (e) => {
+    const m = dock.dataset.mascot;
+    if (!controller.getState().watching || m === "hidden" || m === "sleeping" || m === "sinking" || reducedMotion() || !mascot.getBoundingClientRect) { resetLook(); return; }
+    const r = mascot.getBoundingClientRect();
+    if (!r.width) { resetLook(); return; }
+    const dx = e.clientX - (r.left + r.width / 2);
+    const dy = e.clientY - (r.top + r.height / 2);
+    const dist = Math.hypot(dx, dy);
+    if (!dist) { resetLook(); return; }
+    const k = Math.min(1, dist / 260); // full deflection once the cursor is ~260 px away
+    const a = Math.atan2(dy, dx);
+    setLook(Math.cos(a) * k, Math.sin(a) * k);
+  };
+  const onPointerOut = (e) => { if (!e.relatedTarget) resetLook(); };
+  if (canListenPointer) {
+    win.addEventListener("pointermove", onPointerMove, { passive: true });
+    win.addEventListener("pointerleave", resetLook);
+    win.addEventListener("blur", resetLook);
+    doc.addEventListener("pointerout", onPointerOut);
+  }
 
   const onKey = (e) => {
     if (e.target && e.target.closest && e.target.closest(".pip-card input")) return; // typing a note
@@ -220,6 +267,14 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
   render(controller.getState());
   return {
     watch, dock, pill, card,
-    destroy() { unsub(); clearTimeout(hoverTimer); if (listenKeys) win.removeEventListener("keydown", onKey, true); watch.remove(); dock.remove(); },
+    destroy() {
+      unsub(); clearTimeout(hoverTimer);
+      if (canListenPointer) {
+        win.removeEventListener("pointermove", onPointerMove);
+        win.removeEventListener("pointerleave", resetLook);
+        win.removeEventListener("blur", resetLook);
+        doc.removeEventListener("pointerout", onPointerOut);
+      }
+      if (lookRaf) caf(lookRaf); if (listenKeys) win.removeEventListener("keydown", onKey, true); watch.remove(); dock.remove(); },
   };
 }
