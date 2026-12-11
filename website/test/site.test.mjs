@@ -81,6 +81,12 @@ test("loopback server serves only the site files", async () => {
     assert.equal(home.status, 200);
     assert.match(await home.text(), /A little help with your next step/);
     for (const p of PUBLIC) assert.equal((await fetch(base + p)).status, 200, p);
+    const module = await fetch(base + "/app.mjs?v=1", { method: "HEAD" });
+    assert.equal(module.status, 200);
+    assert.match(module.headers.get("content-type"), /javascript/);
+    assert.equal(await module.text(), "");
+    assert.equal((await fetch(base + "/bad%")).status, 400);
+    assert.equal((await fetch(base + "/", { method: "POST" })).status, 405);
     assert.equal((await fetch(base + "/package.json")).status, 404);
     assert.equal((await fetch(base + "/../desktop/pip.css")).status, 404);
   } finally { server.close(); }
