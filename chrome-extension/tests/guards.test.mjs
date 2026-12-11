@@ -76,6 +76,13 @@ test("network failure uses the labelled shared fallback", async () => {
   assert.deepEqual(result.proposal, mockNotice(event));
 });
 
+test("switching or disabling during health check cancels the notice before POST", async () => {
+  const calls = [];
+  const result = await recall(event, async url => { calls.push(url); return json(health); }, origin, () => false);
+  assert.equal(result, null);
+  assert.deepEqual(calls, [origin + "/api/v1/health"]);
+});
+
 test("malformed, wrong-case, mismatched evidence or stay-silent responses never become offers", async () => {
   for (const patch of [{ decision: "stay_silent" }, { case_id: "INV-118" }, { evidence_quote: "unseen" },
     { decision: "ask_mid_run" }, { workflow_id: "purchase-routing" }, { ghost_fields: [123] }]) {

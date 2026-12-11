@@ -1,5 +1,4 @@
 import { supported } from "./config.js";
-import { recall } from "./notice.js";
 
 const messages = {
   added: ["✓", "Pip added. Turn on Watch in this tab when ready."],
@@ -28,10 +27,3 @@ async function activate(tab) {
 }
 
 chrome.action.onClicked.addListener(tab => activate(tab).catch(() => {}));
-
-chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !sender.tab ||
-      !supported(sender.url) || message?.type !== "notice") return false;
-  recall(message.event).then(respond, () => respond(null));
-  return true;
-});

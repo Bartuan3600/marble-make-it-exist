@@ -7,9 +7,10 @@ import desktopCss from "../../desktop/pip.css";
 import surfaceCss from "./surface.css";
 import { supported } from "./config.js";
 import { invoiceDesk } from "./desk.js";
+import { recall } from "./notice.js";
 
 const owner = document.documentElement;
-const otherPip = "#pip-browser-root, #pip-watch, #pip-pill, .pip-watch, .pip-dock, .pip-pill, [data-pip-root], [data-pip-ui]";
+const otherPip = "#pip-browser-root, #pip-watch, #pip-pill, .pip-watch, .pip-dock, .pip-pill, [data-pip-root], [data-pip-ui], body:has(#watch[role=switch]) #pill";
 const hostId = "pip-extension-root";
 
 function mount() {
@@ -94,7 +95,7 @@ function mount() {
   }
 
   function read() {
-    if (state.mode === "offer" || pending || !mine()) return;
+    if (state.mode === "offer" || !mine()) return;
     reset();
     detector.onReplyRead();
   }
@@ -103,10 +104,10 @@ function mount() {
     if (!current(event.case_id)) return;
     const version = ++epoch;
     pending = event.case_id;
-    let response;
-    try {
-      response = await chrome.runtime.sendMessage({ type: "notice", event });
-    } catch { /* An extension reload can invalidate the context. Stay quiet. */ }
+    // The local API permits the desk's origin. Use the isolated world's fetch,
+    // never a page bridge or a worker with host permissions.
+    const response = await recall(event, fetch, PIP_API_ORIGIN,
+      () => version === epoch && current(event.case_id));
     if (version !== epoch) return;
     pending = null;
     const proposal = response?.proposal;
@@ -198,7 +199,8 @@ function mount() {
     openDetails() { if (state.mode === "offer" && !state.detailsOpen) render({ detailsOpen: true }); }
   }, { root, listenKeys: false });
   root.addEventListener("click", e => {
-    if (!e.isTrusted || !mine()) e.stopImmediatePropagation();
+    // The Review button is replaced in place. A second click must not become consent.
+    if (!e.isTrusted || !mine() || e.detail > 1) e.stopImmediatePropagation();
   }, true);
 
   const observer = new MutationObserver(() => {

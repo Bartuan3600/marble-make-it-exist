@@ -18,7 +18,8 @@ URL = f"http://{HOST}:{WEB_PORT}{DESK_PATH}"
 for var in list(os.environ):
     if var.startswith(("LANGFUSE_", "OPENAI_")):
         del os.environ[var]
-os.environ.update(MOCK_MODE="true", PIP_DB_PATH=":memory:", PORT_OFFSET="0")
+os.environ.update(MOCK_MODE="true", PIP_DB_PATH=":memory:", PORT_OFFSET="0",
+                  WEB_PORT=str(WEB_PORT), API_PORT=str(API_PORT))
 
 
 class Desk(BaseHTTPRequestHandler):

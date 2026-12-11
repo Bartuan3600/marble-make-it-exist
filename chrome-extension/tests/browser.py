@@ -135,7 +135,8 @@ def run():
             expect(pill).to_contain_text("Simulated")
             assert len(notices()) == 1 and notices()[0]["idle_ms"] >= 600
             shot("02-offer")
-            review.click()
+            review.dblclick()
+            assert not saves(), "Double-clicking Review must not approve"
             expect(date).to_have_attribute("data-pip-ghost", "true")
             expect(page.locator(".pip-card")).to_contain_text("We will pay this Friday")
             shot("03-ghost")
@@ -236,20 +237,28 @@ def run():
             fresh()
             watch.click()
             preview()
-            page.evaluate("""() => {
-                const dock = document.createElement('div')
-                dock.className = 'pip-dock'
-                dock.id = 'pip-browser-root'
-                dock.append(Object.assign(document.createElement('button'), {className: 'pip-pill', textContent:'Team Pip'}))
-                document.body.append(dock)
+            before = len(events)
+            # Mount the real #26 renderer late, in a test fixture only. Serve exactly its
+            # checked-in dependencies to this page without broadening the demo server.
+            modules = ["browser/" + name + ".js" for name in ("pip-browser", "ghost-overlay", "notice", "api-client")]
+            modules.extend("desktop/" + name + ".mjs" for name in ("keys", "pill-state", "pip-ui"))
+            for name in modules:
+                page.route(URL.removesuffix(DESK_PATH) + "/" + name,
+                           lambda route, *, path=ROOT / name: route.fulfill(path=path, content_type="text/javascript"))
+            page.evaluate("""async () => {
+                const {mountPipBrowser} = await import('/browser/pip-browser.js')
+                mountPipBrowser({cssHref:false, watching:false})
             }""")
             expect(page.locator("#pip-extension-root")).to_have_count(0)
             expect(date).to_have_value("")
             page.keyboard.press("Alt+ArrowRight")
             toolbar("This page already has Pip")
             expect(pill).to_have_count(1)
-            assert not saves()
-            print("PASS late synthetic team pill cancels review and repeated activation", flush=True)
+            expect(watch).to_have_count(1)
+            expect(watch).to_have_attribute("aria-checked", "false")
+            assert not saves() and len(events) == before
+            page.unroute_all()
+            print("PASS real #26 team pill cancels review and repeated activation", flush=True)
 
             page.goto(URL + "?unsupported")
             toolbar("Pip only supports")

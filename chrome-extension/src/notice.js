@@ -16,7 +16,7 @@ export function validNotice(event) {
 }
 
 // URLs are built at packaging time. Nothing supplied by the tab can choose a destination.
-export async function recall(event, fetchImpl = fetch, origin = PIP_API_ORIGIN) {
+export async function recall(event, fetchImpl = fetch, origin = PIP_API_ORIGIN, stillCurrent = () => true) {
   if (!validNotice(event)) return null;
   const signal = AbortSignal.timeout(2200);
   const request = async (path, opts) => {
@@ -29,6 +29,7 @@ export async function recall(event, fetchImpl = fetch, origin = PIP_API_ORIGIN) 
   let proposal;
   try {
     const health = await request("health");
+    if (!stillCurrent()) return null;
     if (health.status !== "ok" || health.mock_mode !== true || health.langfuse_enabled !== false) {
       return { proposal: mockNotice(event), source: "Local fallback" };
     }

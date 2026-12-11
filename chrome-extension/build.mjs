@@ -34,7 +34,7 @@ const allowed = new Set([...shared.map(p => "../" + p),
 const out = "dist/unpacked";
 const manifest = JSON.parse(read("manifest.json"));
 manifest.content_security_policy = {
-  extension_pages: "script-src 'self'; object-src 'none'; connect-src " + origin
+  extension_pages: "script-src 'self'; object-src 'none'; connect-src 'none'"
 };
 const files = { "manifest.json": JSON.stringify(manifest, null, 2) + "\n" };
 for (const entry of ["worker", "inject"]) {
