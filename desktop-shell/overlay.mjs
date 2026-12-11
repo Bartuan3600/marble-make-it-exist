@@ -2,6 +2,7 @@ import { mountPip } from "../desktop/pip-ui.mjs";
 import { initialState } from "../desktop/pill-state.mjs";
 
 const bridge = window.pipOverlay;
+const shaped = bridge.windows || bridge.linux;
 let state = initialState();
 let revision = 0;
 let settings = {};
@@ -36,12 +37,12 @@ function hit(target) {
   const next = !!target?.closest(elements);
   if (next !== hover) bridge.hover(hover = next);
 }
-if (!bridge.windows) {
+if (!shaped) {
   document.addEventListener("mousemove", e => hit(e.target));
   document.addEventListener("mouseleave", () => hit(null));
 }
 function layout() {
-  if (!bridge.windows) return;
+  if (!shaped) return;
   const boxes = [];
   for (const node of document.querySelectorAll(elements)) {
     if (node.hidden || (node.matches(".pip-mascot") && ["off","watching"].includes(state.mode))) continue;
@@ -88,7 +89,7 @@ bridge.onPaint(view => {
   if (state.mode === "done") pill.querySelector(".pip-text").textContent =
     state.receipt.case_id + (chrome ? " · Saved in Chrome" : "");
   if (state.mode === "undone") pill.querySelector(".pip-text").textContent = "Simulation undone";
-  if (!bridge.windows && !pill.matches(":hover") && !watch.matches(":hover")) hit(null);
+  if (!shaped && !pill.matches(":hover") && !watch.matches(":hover")) hit(null);
   layout();
   bridge.painted?.(revision);
 });

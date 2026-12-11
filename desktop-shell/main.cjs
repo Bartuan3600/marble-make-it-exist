@@ -16,7 +16,7 @@ let chrome, chromeItem;
 let paintId = 0;
 let painted = 0;
 let owner;
-const windows = process.platform === "win32";
+const shaped = process.platform === "win32" || process.platform === "linux";
 
 function icon() {
   const size = 32;
@@ -172,16 +172,17 @@ function bindBridge() {
     desk.webContents.send("pip:action", action, revision);
   });
   ipcMain.on("pip:hover", (event, on) => {
-    if (!windows && from(event, overlay, "overlay")) overlay.setIgnoreMouseEvents(on !== true, { forward: true });
+    if (!shaped && from(event, overlay, "overlay")) overlay.setIgnoreMouseEvents(on !== true, { forward: true });
   });
   ipcMain.on("pip:layout", (event, boxes) => {
-    if (!windows || !from(event, overlay, "overlay") || !Array.isArray(boxes) || boxes.length > 4) return;
-    // On Windows a shaped window has no hit target outside its controls, even on a first click.
+    if (!shaped || !from(event, overlay, "overlay") || !Array.isArray(boxes) || boxes.length > 4) return;
+    // Linux cannot forward mouse movement through an ignored window. Give only
+    // the visible controls a hit region, including on the very first click.
     const { width, height } = overlay.getContentBounds();
-    const rects = boxes.filter(b => [b.x, b.y, b.width, b.height].every(Number.isSafeInteger) &&
+    const rects = boxes.filter(b => b && [b.x, b.y, b.width, b.height].every(Number.isSafeInteger) &&
       b.x >= 0 && b.y >= 0 && b.width > 0 && b.height > 0 && b.x + b.width <= width && b.y + b.height <= height);
-    if (rects.length) overlay.setShape(rects);
     overlay.setIgnoreMouseEvents(!rects.length);
+    if (rects.length) overlay.setShape(rects);
   });
 }
 
@@ -229,23 +230,30 @@ async function start() {
   });
   tray = new Tray(icon());
   tray.setToolTip("Pip · Practice desk · MOCK_MODE=true");
-  tray.setContextMenu(Menu.buildFromTemplate([
+  const menu = Menu.buildFromTemplate([
     { label: "Show practice desk", click: show },
     { label: "Hide and turn watch off", click: hide },
-    ...(chrome ? [{ label: "Connect Chrome practice", type: "checkbox", click(item) {
-      chromeItem = item;
+    ...(chrome ? [{ id: "chrome-practice", label: "Connect Chrome practice", type: "checkbox", click(item) {
       if (!available()) item.checked = false;
       if (item.checked) return chrome.connect();
       chrome.stop();
     } }] : []),
     { type: "separator" },
     { label: "Quit Pip", click: () => app.quit() },
-  ]));
+  ]);
+  chromeItem = menu.getMenuItemById("chrome-practice");
+  tray.setContextMenu(menu);
   tray.on("click", () => hidden || desk.isMinimized() ? show() : hide());
   await overlay.loadURL(service.origin + "/overlay.html");
   await desk.loadURL(service.origin + "/desk.html");
   ready = true;
   show();
+  // Explicit source launch for a desktop without a system tray. Never enable
+  // browser Watch or reuse this opt-in on restore or a second app instance.
+  if (chromeItem && process.argv.includes("--connect-chrome-practice")) {
+    chromeItem.checked = true;
+    await chrome.connect();
+  }
 }
 
 if (!app.requestSingleInstanceLock()) {

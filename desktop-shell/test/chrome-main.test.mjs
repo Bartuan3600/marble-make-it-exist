@@ -93,9 +93,31 @@ for (const event of ["hide", "minimize", "second-instance", "before-quit"]) {
   });
 }
 
+test("Linux source opt-in arms once and accepts hit regions only from the overlay", async t => {
+  const f = fixture();
+  const d = await desktop(t, f.load, { platform: "linux", args: ["--connect-chrome-practice"] });
+  assert.equal(f.sessions.length, 1);
+  assert.ok(d.item.checked && !d.overlay.isVisible());
+  f.sessions[0].onView(view(1));
+  const button = { x: 25, y: 80, width: 140, height: 36 };
+  d.desk.send("layout", [button]);
+  assert.equal(d.overlay.rects, undefined);
+  d.overlay.send("layout", [null, { ...button, x: -1 }, { ...button, width: 10000 }, button]);
+  d.present();
+  assert.deepEqual(d.overlay.rects, [button]);
+  assert.equal(d.overlay.ignoring, false);
+  d.act("accept");
+  assert.deepEqual(f.calls, [["accept", 1, A + "/INV-204"]]);
+  d.overlay.send("layout", []);
+  assert.ok(d.overlay.ignoring);
+  d.app.emit("second-instance");
+  assert.equal(f.sessions.length, 1);
+  assert.ok(!d.item.checked);
+});
+
 test("unavailable adapter and portable mode preserve standalone routing", async t => {
   for (const packaged of [true, false]) {
-    const d = await desktop(t, () => { throw Error("No adapter"); }, packaged);
+    const d = await desktop(t, () => { throw Error("No adapter"); }, { packaged, args: ["--connect-chrome-practice"] });
     if (packaged) assert.equal(d.item, undefined);
     else { await d.connect(); assert.equal(d.item.checked, false); }
     d.focus(true);

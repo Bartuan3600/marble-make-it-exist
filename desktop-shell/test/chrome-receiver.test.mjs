@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createChromeReceiver } from "../chrome-receiver.cjs";
 import { A, B, fixture, result, view } from "./chrome-fixtures.mjs";
+import { cardView } from "../../desktop/pill-state.mjs";
 
 async function setup(options = {}) {
   const f = fixture();
@@ -67,6 +68,36 @@ test("a different case cannot continue an open review or keep its approval live"
   onView(view(3, { mode: "review", id: "INV-118" }));
   assert.equal(paints.at(-1), null);
   assert.equal(receiver.act("accept", 2), false);
+  assert.deepEqual(activity, []);
+});
+
+test("a changed reply on the same invoice drops fixture text and requires a fresh review", async () => {
+  const { receiver, paints, onView, calls, activity } = await setup();
+  onView(view(1));
+  assert.ok(receiver.act("accept", 1));
+  const first = view(2, { mode: "review", value: "2027-01-12" });
+  first.state.proposal.evidence_quote = "Old fixture date";
+  first.state.proposal.why = "Stale explanation";
+  onView(first);
+  assert.doesNotMatch(JSON.stringify(paints), /Old fixture date|Stale explanation|This Friday/);
+  assert.equal(cardView(paints.at(-1)).quote, "");
+  const old = paints.length;
+  onView(null); // The tab published idle at 3 before rechecking the changed reply.
+  const changed = view(4, { value: "2027-02-08" });
+  delete changed.state.proposal.evidence_quote;
+  onView(changed);
+  assert.equal(receiver.act("accept", old), false);
+  assert.ok(receiver.act("accept", paints.length));
+  const review = view(5, { mode: "review", value: "2027-02-08" });
+  delete review.state.proposal.evidence_quote;
+  onView(review);
+  const card = cardView(paints.at(-1));
+  assert.equal(card.quote, "");
+  assert.match(card.why, /current reply in Chrome/);
+  assert.match(card.what.join(" "), /2027-02-08/);
+  assert.equal(receiver.act("accept", old), false);
+  assert.ok(receiver.act("accept", paints.length));
+  assert.deepEqual(calls.map(([, revision]) => revision), [1, 4, 5]);
   assert.deepEqual(activity, []);
 });
 

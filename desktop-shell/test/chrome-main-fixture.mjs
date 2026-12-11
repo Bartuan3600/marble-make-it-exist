@@ -7,7 +7,7 @@ import { createChromeReceiver } from "../chrome-receiver.cjs";
 
 // Run the actual main module and offline service, with in-memory Electron windows,
 // menu and IPC. No Electron binary, external profile, native host or desktop input.
-export async function desktop(t, load, packaged = false) {
+export async function desktop(t, load, { packaged = false, platform = "win32", args = [] } = {}) {
   const filename = fileURLToPath(new URL("../main.cjs", import.meta.url));
   const root = fileURLToPath(new URL("../", import.meta.url));
   const require = createRequire(filename);
@@ -38,7 +38,8 @@ export async function desktop(t, load, packaged = false) {
     isVisible() { return Boolean(this.visible); }
     showInactive() { this.visible = true; }
     hide() { this.visible = false; this.emit("hide"); }
-    setIgnoreMouseEvents() {}
+    setIgnoreMouseEvents(value) { this.ignoring = value; }
+    setShape(rects) { this.rects = rects; }
     setAlwaysOnTop(value) { this.top = value; }
     getContentBounds() { return { x: 0, y: 0, width: 1130, height: 840 }; }
     setBounds(box) { this.box = box; }
@@ -51,7 +52,10 @@ export async function desktop(t, load, packaged = false) {
     screen: { getDisplayMatching: workArea => ({ workArea }) },
     session: { fromPartition: () => ({ setPermissionCheckHandler: noop, setPermissionRequestHandler: noop,
       on: noop, webRequest: { onBeforeRequest: noop, onBeforeSendHeaders: noop } }) },
-    Menu: { setApplicationMenu: noop, buildFromTemplate: options => menu.push(...options) },
+    Menu: { setApplicationMenu: noop, buildFromTemplate(options) {
+      menu.push(...options);
+      return { getMenuItemById: id => menu.find(item => item.id === id) };
+    } },
     Tray: class extends EventEmitter { setToolTip() {} setContextMenu() {} destroy() {} },
   };
   const localRequire = id => {
@@ -65,7 +69,7 @@ export async function desktop(t, load, packaged = false) {
   const run = compileFunction(readFileSync(filename, "utf8"), ["require", "__dirname", "process"], {
     filename, importModuleDynamically: constants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
   });
-  run(localRequire, root, { env: {}, platform: "win32", argv: ["--replay"] });
+  run(localRequire, root, { env: {}, platform, argv: ["--replay", ...args] });
   await starting;
   t.after(() => app.quit());
   const [desk, overlay] = windows;

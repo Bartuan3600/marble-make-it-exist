@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("pipOverlay", {
   windows: process.platform === "win32",
+  linux: process.platform === "linux",
   mac: process.platform === "darwin",
   layout: boxes => ipcRenderer.send("pip:layout", boxes),
   hover: on => ipcRenderer.send("pip:hover", on),

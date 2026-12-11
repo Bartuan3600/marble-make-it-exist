@@ -22,9 +22,8 @@ test("real #34 adapter ↔ main IPC with a synthetic client", { timeout: 15000 }
       hooks.onView(view);
       if (view === null) disconnected.resolve();
     } }),
-  }));
+  }), { platform: "linux", args: ["--connect-chrome-practice"] });
   t.after(() => rmdirSync(dir));
-  await d.connect();
   assert.ok(d.item.checked);
   const { port, token } = JSON.parse(readFileSync(sessionFile, "utf8"));
   const request = (path, body) => fetch("http://127.0.0.1:" + port + path, {
@@ -73,20 +72,36 @@ test("real #34 adapter ↔ main IPC with a synthetic client", { timeout: 15000 }
   assert.deepEqual(await b.read(), { session: b.session, caseId: "INV-204", revision: 1, action: "accept" });
   assert.equal(await send(b, 2, "review"), 204);
   d.present();
+  const beforeReply = d.latest().revision;
+  assert.equal(d.latest().state.proposal.evidence_quote, undefined);
+  // The tab invalidates the first reply immediately. Only bounded metadata
+  // for the next date crosses the wire, never either reply's words.
+  assert.equal((await request("/view", { session: b.session, revision: 3, mode: "idle" })).status, 204);
+  assert.ok(!d.overlay.isVisible());
+  assert.equal(await send(b, 4, "offer", "2026-12-16"), 204);
+  d.present();
+  d.act("waveOff", beforeReply);
+  d.act("accept");
+  assert.deepEqual(await b.read(), { session: b.session, caseId: "INV-204", revision: 4, action: "accept" });
+  assert.equal(await send(b, 5, "review", "2026-12-16"), 204);
+  d.present();
+  assert.equal(d.latest().state.proposal.evidence_quote, undefined);
+  assert.equal(d.latest().state.proposal.ghost_fields[0].value, "2026-12-16");
+  d.act("accept", beforeReply);
   const beforeEdit = d.latest().revision;
-  assert.equal(await send(b, 3, "review", "2026-12-17"), 204);
+  assert.equal(await send(b, 6, "review", "2026-12-17"), 204);
   d.present();
   assert.equal(d.latest().state.proposal.ghost_fields[0].value, "2026-12-17");
   d.act("waveOff", beforeEdit);
   d.act("accept");
   d.act("accept");
-  assert.deepEqual(await b.read(), { session: b.session, caseId: "INV-204", revision: 3, action: "accept" });
+  assert.deepEqual(await b.read(), { session: b.session, caseId: "INV-204", revision: 6, action: "accept" });
   const activity = () => d.desk.messages.filter(([name]) => name === "pip:chrome-activity");
   assert.deepEqual(activity(), []);
-  assert.equal(await send(b, 4, "done"), 409); // receipt for the unedited value
+  assert.equal(await send(b, 7, "done", "2026-12-16"), 409); // receipt for the unedited value
   assert.deepEqual(activity(), []);
-  assert.equal(await send(b, 4, "done", "2026-12-17"), 204);
-  assert.equal(await send(b, 4, "done", "2026-12-17"), 409);
+  assert.equal(await send(b, 7, "done", "2026-12-17"), 204);
+  assert.equal(await send(b, 7, "done", "2026-12-17"), 409);
   assert.equal(d.latest().state.simulated, true);
   assert.deepEqual(activity(), [["pip:chrome-activity", result]]);
   d.focus(true);

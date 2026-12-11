@@ -1,6 +1,6 @@
 # Chrome practice in the floating Pip pill (#45)
 
-**Source builds only.** Start Pip normally for standalone practice. Watch starts off. The portable app has no Chrome menu item or adapter dependency. The source app loads the known sibling `chrome-extension/bridge/desktop.cjs` only when you check **Connect Chrome practice** in the tray. A missing adapter or an occupied session clears the check and leaves standalone practice available.
+**Source builds only.** Start Pip normally for standalone practice. Watch starts off. The portable app has no Chrome menu item or adapter dependency. To opt in, check **Connect Chrome practice** in the tray or start the source app with `--connect-chrome-practice`. Both use the same local `chrome-extension/bridge/desktop.cjs`. A missing adapter or an occupied session clears the check and leaves standalone practice available.
 
 The check permits a connection for this run. It does not enable Watch. The paired extension owns the toolbar, the Watch switch and the editable field. It removes its browser pill before connecting. Its worker checks the exact active practice tab, document and URL. The desktop receives no tab list, screen content or draft text. Keep the two practice windows on the same display. The overlay uses the work area of the Electron desk's display and has no information about the browser's position.
 
@@ -8,6 +8,7 @@ The check permits a connection for this run. It does not enable Watch. The paire
 
 - The first Chrome view turns off the Electron desk controller. The existing non-focusable overlay hides during handoff and shows after it acknowledges the new paint. Only the overlay's own main frame can return an action.
 - Main assigns a new desktop paint ID and keeps its exact Chrome revision and binding private. The renderer captures the ID on pointer-down. Edits replace the paint. An old press, duplicate click, earlier session or earlier case cannot approve the replacement.
+- Check the current reply in the Chrome tab. Electron discards any legacy fixture quote and explanation, even on a known invoice. The paired adapter can omit both. Changing the reply invalidates the review. Check the revised reply and review again. Changing just the proposed field updates the review in place.
 - **Review** opens the preview. Edit in Chrome. **Approve** requires a valid review. A successful `act` only forwards the gesture. Chrome alone clicks Save and checks the receipt. Only the adapter's matching Activity callback records a simulated result or dismissal. There is no desktop executor call, send, retry or synthetic success on disconnect.
 - A null view clears the offer and invalidates the action. The same listener can receive a new offer after an idle period or another explicit Watch connection. Returning to the Electron desk, showing it from the tray, hiding, minimizing or unchecking the menu item pauses and closes the adapter. Restore does not rearm it. Quit closes it too.
 - **Undo is unavailable in Chrome.** The paired adapter has no Undo action or reversible receipt. A Chrome draft stays local. The standalone mock desk keeps its own Undo. Chrome uses click-to-review and the browser's Watch control, so the desk's hover shortcut and keyboard hints are omitted.
@@ -35,7 +36,7 @@ npm run test:chrome-overlay
 
 ### Combining with #46
 
-Keep #46's mode-specific `record` and `interrupted` functions. Both drafts use the same `logActivity(title, detail)` helper. Keep the Chrome subscription next to the Activity list declaration. The Watch tooltip describes reply scope across modes because an idle paint does not distinguish an offline run from an opted-in browser run.
+Keep #46's desk and tray titles, mode-specific `record` and `interrupted` functions. Both drafts use the same `logActivity(title, detail)` helper. Keep the Chrome subscription next to the Activity list declaration. The Watch tooltip describes reply scope across modes because an idle paint does not distinguish an offline run from an opted-in browser run.
 
 After both sets of test files are present, retain these scripts alongside the existing desktop scripts. The standalone #45 draft omits the #46 files and commands.
 
@@ -44,20 +45,37 @@ After both sets of test files are present, retain these scripts alongside the ex
   "test": "node --test test/service.test.mjs test/chrome-main.test.mjs test/chrome-receiver.test.mjs test/local-run.test.mjs",
   "test:chrome-adapter": "node --test test/chrome-adapter.test.mjs",
   "test:chrome-overlay": "node --test test/chrome-overlay.test.mjs",
-  "test:local": "node --test test/local-browser.mjs"
+  "test:local": "node --test test/local-browser.mjs",
+  "test:electron": "python -I -S -B test/hidden-desktop.py"
 }
 ```
 
-### Local draft evidence
+### Adapter and receiver checks
 
-Desktop base `c7fedf5c0dc371bca1557d6e58f11ecf6a74cdab` (#35) plus the local #45 edits. The adapter check used the extension team's read-only `e8241af17ec38192f9175637ff0c59f45197b0a3`. The standalone #37 merge at `8e0ebbdf3acbfcf79af9fc3a486411067da470d6` did not contain the bridge.
+The original desktop base was `c7fedf5` (#35). The receiver was rebased onto `0780650` and tested against the extension team's `0b28697` adapter (originally `e8241af`). The standalone #37 merge did not contain the bridge.
 
-The synthetic client reconnected at revision 1, reviewed at 2, changed the date to 2026-12-17 at 3 and received one forwarded approval for 3. The adapter rejected a receipt for the unedited value and accepted the matching simulated receipt at 4 once. The receiver recorded one Activity message. No real tab Save or Chrome-launched native host was exercised.
+The synthetic client reconnected at revision 1, reviewed at 2 and invalidated the review at 3. A replacement offer and review arrived at 4 and 5. The client changed the date to 2026-12-17 at 6 and received one forwarded approval for 6. The adapter rejected a receipt for the unedited value and accepted the matching simulated receipt at 7 once. The receiver recorded one Activity message. This check uses synthetic dates and receipts. It does not exercise reply interpretation, a real tab Save or a Chrome-launched native host.
 
 ## Separate end-to-end check still required
 
 1. Use a disposable test machine with the reviewed paired extension and its matching host already provisioned by the extension owner. A new profile alone does not isolate a Windows host registration. Record the exact desktop and extension commits, browser build and OS. Use a fresh browser profile with only the paired build.
-2. From the repository root start the synthetic desk with `python -B chrome-extension/demo.py` and the desktop with `npm --prefix desktop-shell start`. Leave the practice window visible. Check **Connect Chrome practice** in the tray. Open [the local practice desk](http://127.0.0.1:43170/docs/marble-reference/upstream/app/index.html) in the disposable browser.
-3. Activate the toolbar. Verify Watch starts off and there is no offer. Turn Watch on, read INV-204 and pause. Expect one native pill and no browser pill. Click **Review**. Check that the input remains accessible, edit the date to 2026-12-17 in Chrome and approve once. Check focus remains in Chrome, exactly one local Save, the edited status and the **Simulated** badge.
+2. From the repository root start the synthetic desk with `python -B chrome-extension/demo.py` and the desktop with `npm --prefix desktop-shell start`. Check **Connect Chrome practice** in the tray or use the isolated launch below. Leave the Electron desk visible and bring [the local practice desk](http://127.0.0.1:43170/docs/marble-reference/upstream/app/index.html) to the front in the disposable browser.
+3. Activate the toolbar. Verify Watch starts off and there is no offer. Turn Watch on, select INV-204 and enter a new synthetic reply with a specific payment date using the paired reply editor. Check the reply. Expect one native pill and no browser pill. Click **Review**. The card should show the proposed date without quoting the old fixture. Change the reply to a different date. Confirm the old approval is unusable, check the reply and review the new proposal. Edit the proposed field to 2026-12-17 in Chrome and approve once. Check focus remains in Chrome, exactly one local Save, the edited status and the **Simulated** badge.
 4. Focus the Electron desk and open Activity. Expect one INV-204 Chrome result with the edited date and a simulated label. Confirm that Chrome Watch turned off. Verify standalone practice still works and no Chrome action replayed.
 5. Reconnect explicitly for each interruption. Switch tabs, change case, navigate, turn Watch off, disconnect, hide or minimize during review. Check that the old approval cannot save, that no old offer returns on restore and that no success is recorded. Try **Not now** on INV-118. Confirm one dismissal and no send. Quit both apps and discard the test environment.
+
+### Isolated Linux launch and selectors
+
+On a private X display with a window manager, use an empty disposable directory for `PIP_TEST_PROFILE`. From the combined checkout root, launch the source Electron binary directly. The optional `--replay` switch only affects the Electron practice backend.
+
+```sh
+desktop-shell/node_modules/.bin/electron "$PWD/desktop-shell" --replay --connect-chrome-practice --user-data-dir="${PIP_TEST_PROFILE:?Set a disposable profile directory}"
+```
+
+Wait for `chrome-extension/dist/bridge-session.json` before connecting the tab. Keep the session file private. The switch applies to the first process launch only. A second instance shows the desk and disarms the connection.
+
+| Surface | Checks |
+| --- | --- |
+| Chrome paired editor | Wait for `.pip-watch` to say “Watch ON · Desktop”. Select INV-204 in `#queue`. Use `#pip-try-reply`, `#pip-practice-reply` and `#pip-check-reply`. Inspect `#date`, `#saveDate`, `#status` and `#notice`. |
+| Electron `/overlay.html` | Check `body.chrome .pip-dock[data-mode=offer]` and one visible `.pip-pill`. Click `[data-action=accept]` as **Review**, then **Approve** after inspecting `.pip-card .what`. Use real pointer clicks. Scripted DOM clicks are ignored. Check `.pip-badge`. |
+| Electron `/desk.html` | Choose **Skip to home** if necessary, open `nav [data-go=history]` and check `#runs .row`. |

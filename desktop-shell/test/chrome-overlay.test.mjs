@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { serve } from "../service.mjs";
-import { B, result, view } from "./chrome-fixtures.mjs";
+import { createChromeReceiver } from "../chrome-receiver.cjs";
+import { B, fixture, result, view } from "./chrome-fixtures.mjs";
 
 // Real renderer modules, synthetic preloads. Headless Shell uses a disposable
 // profile. No extension, personal Chrome, visible window or desktop capture.
@@ -26,7 +27,7 @@ test("one overlay, deliberate Review and Approve, simulated Activity, return to 
     });
     await p.addInitScript(() => {
       window.actions = [];
-      window.pipOverlay = { windows: true, layout() {}, onPaint(fn) { window.paint = fn; },
+      window.pipOverlay = { linux: true, layout(boxes) { window.boxes = boxes; }, onPaint(fn) { window.paint = fn; },
         action(...args) { window.actions.push(args); }, painted(id) { window.presented = id; } };
       window.pipDesk = { mac: false, preferences: async () => ({ setup: true }), paint() {}, onAction() {},
         onChromeActivity(fn) { window.activity = fn; } };
@@ -41,29 +42,53 @@ test("one overlay, deliberate Review and Approve, simulated Activity, return to 
   }, { revision, state, settings: { motion: false, shortcuts: true, hover: true }, chrome });
   const actions = () => p.evaluate(() => window.actions);
   const button = p.locator('[data-action="accept"]');
-  await paint(1, view(1).state);
+  const f = fixture();
+  const frames = [], activity = [];
+  const chrome = createChromeReceiver({ eligible: () => true, load: f.load,
+    paint: s => frames.push(s), clear() {}, activity: item => activity.push(item), onStop() {} });
+  await chrome.connect();
+  t.after(() => chrome.stop());
+  const { onView, onActivity } = f.sessions[0];
+  async function show(v) {
+    const id = frames.length + 1;
+    onView(v);
+    assert.equal(frames.length, id);
+    await paint(id, frames.at(-1));
+  }
+  await show(view(1));
   assert.equal(await p.locator(".pip-pill:visible").count(), 1);
+  assert.ok(await p.evaluate(() => window.boxes.length > 0));
   assert.equal(await p.locator(".pip-watch").isVisible(), false);
   assert.equal(await p.locator(".pip-hint").isVisible(), false);
   assert.equal(await button.innerText(), "Review");
   await button.dblclick();
   assert.deepEqual(await actions(), [["accept", 1]]);
-  await paint(2, view(2, { mode: "review", value: "" }).state);
+  assert.ok(chrome.act(...(await actions()).at(-1)));
+  await show(view(2, { mode: "review", value: "" }));
   assert.equal(await button.innerText(), "Approve");
   assert.ok(await button.isDisabled());
-  await paint(3, view(3, { mode: "review" }).state);
+  await show(view(3, { mode: "review" }));
   assert.match(await p.locator(".pip-card").innerText(), /2026-12-17/);
+  assert.equal(await p.locator(".pip-card blockquote").count(), 0);
+  assert.match(await p.locator(".pip-card").innerText(), /current reply in Chrome/);
   await button.hover();
   await p.mouse.down();
-  await paint(4, view(1, { session: B }).state);
+  onView(null);
+  await show(view(1, { session: B }));
   await p.mouse.up();
   await button.evaluate(node => node.click()); // untrusted event
   assert.deepEqual(await actions(), [["accept", 1]]);
   await button.click();
-  await paint(5, view(2, { session: B, mode: "review" }).state);
+  assert.ok(chrome.act(...(await actions()).at(-1)));
+  await show(view(2, { session: B, mode: "review" }));
   await button.click();
   assert.deepEqual(await actions(), [["accept", 1], ["accept", 4], ["accept", 5]]);
-  await paint(6, view(3, { session: B, mode: "done" }).state);
+  assert.ok(chrome.act(...(await actions()).at(-1)));
+  assert.deepEqual(activity, []);
+  await show(view(3, { session: B, mode: "done" }));
+  onActivity(result);
+  onActivity(result);
+  assert.deepEqual(activity, [result]);
   assert.equal(await p.locator(".pip-badge").innerText(), "Simulated");
   assert.match(await p.locator(".pip-pill").innerText(), /Saved in Chrome/);
   assert.equal(await p.locator(".pip-btn").count(), 0);
@@ -88,7 +113,7 @@ test("one overlay, deliberate Review and Approve, simulated Activity, return to 
   }
 
   const desk = await page("desk");
-  await desk.evaluate(item => window.activity(item), result);
+  await desk.evaluate(item => window.activity(item), activity[0]);
   await desk.locator("nav [data-go=history]").click();
   assert.equal(await desk.locator("#runs .row").count(), 1);
   assert.match(await desk.locator("#runs").innerText(), /INV-204 · Saved in Chrome/);

@@ -19,7 +19,7 @@ function readView(view) {
       (s.detailsOpen && s.mode !== "offer") || (s.canApprove && !s.detailsOpen) ||
       !Array.isArray(p.ghost_fields) || p.ghost_fields.length !== 1 ||
       !["followup-date", "reminder-draft"].includes(field?.field_id) ||
-      ![p.pill_text, p.what, p.why, p.evidence_quote, p.source_summary, field.label, field.value].every(text)) return;
+      ![p.pill_text, p.what, p.source_summary, field.label, field.value].every(text)) return;
   if (s.mode === "done" && (s.receipt?.case_id !== id || !text(s.receipt.receipt_text))) return;
   if (["error", "waved_off"].includes(s.mode) && !text(s.note)) return;
 
@@ -27,8 +27,10 @@ function readView(view) {
   return { session, revision, binding, id, state: {
     mode: s.mode, watching: true, simulated: true, detailsOpen: s.detailsOpen, canApprove: s.canApprove,
     proposal: {
-      case_id: id, pill_text: p.pill_text, what: p.what, why: p.why,
-      evidence_quote: p.evidence_quote, source_summary: p.source_summary,
+      case_id: id, pill_text: p.pill_text, what: p.what, source_summary: p.source_summary,
+      // Older adapters filled evidence_quote from an invoice fixture. A case ID
+      // cannot identify the current reply, which stays in the originating tab.
+      why: "Check the current reply in Chrome. You can edit the field there.",
       requires_send_confirmation: field.field_id === "reminder-draft",
       ghost_fields: [{ field_id: field.field_id, label: field.label, value: field.value }],
     },
