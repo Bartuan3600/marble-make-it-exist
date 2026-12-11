@@ -14,21 +14,80 @@ import re
 import shutil
 import subprocess
 import tempfile
-from typing import Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
+
+from backend.watch.axtext import TEXT_ROLES, AxNode, TextAccessor, TextBounds, TextResult, collect_text, is_secure
 
 _LSAPP_NAME = re.compile(r'^"(?P<name>[^"]*)"', re.M)
 _LSAPP_PID = re.compile(r"\bpid\s*=\s*(?P<pid>\d+)")
 _IOREG_IDLE = re.compile(r'"HIDIdleTime"\s*=\s*(?P<ns>\d+)')
 
 PERMISSIONS_HELP = """\
-Pip watch needs two macOS permissions for the app that runs this command
-(Terminal, iTerm, VS Code or Claude):
-  Screen Recording  -> screenshot of the front window, and window titles
-     System Settings > Privacy & Security > Screen & System Audio Recording
-  Accessibility     -> window titles and the focused control (role + title)
+Pip watch uses two macOS permissions of the app that launched this command
+(run --check to see which app that is; helpers count, not the outer app):
+  Accessibility     -> window text, window titles, the focused control
      System Settings > Privacy & Security > Accessibility
-Without Screen Recording: no screenshot is sent. Without both: app name only.
-Restart the terminal app after granting. Nothing here changes settings for you."""
+  Screen Recording  -> a screenshot, only when the window has too little text
+     System Settings > Privacy & Security > Screen & System Audio Recording
+Without Accessibility: no text, app name only. Without Screen Recording: no screenshot.
+Restart that app after granting. Nothing here changes settings for you."""
+
+LIST_ROLES = frozenset({"AXList", "AXTable", "AXOutline", "AXBrowser"})  # read only visible rows
+
+
+def app_bundle_from_path(path: str) -> str:
+    """Innermost .app bundle in an executable path ('' if none).
+
+    '/Applications/Claude.app/Contents/Helpers/claude.app/Contents/MacOS/claude'
+    -> '/Applications/Claude.app/Contents/Helpers/claude.app'
+    """
+    parts = (path or "").split("/")
+    for i in range(len(parts) - 1, -1, -1):
+        if parts[i].endswith(".app"):
+            return "/".join(parts[: i + 1])
+    return ""
+
+
+def responsible_process(pid: Optional[int] = None) -> Tuple[int, str]:
+    """(pid, executable path) of the process macOS charges permissions to."""
+    pid = os.getpid() if pid is None else pid
+    try:
+        libc = ctypes.CDLL(None)
+        fn = libc.responsibility_get_pid_responsible_for_pid  # private but stable since 10.14
+        fn.restype, fn.argtypes = ctypes.c_int, [ctypes.c_int]
+        rpid = fn(pid)
+        libc.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        buf = ctypes.create_string_buffer(4096)
+        if rpid > 0 and libc.proc_pidpath(rpid, buf, len(buf)) > 0:
+            return rpid, buf.value.decode("utf-8", "replace")
+    except (AttributeError, OSError):
+        pass
+    return 0, ""
+
+
+def check_report(system, rpid: int, rpath: str) -> List[str]:
+    """Lines for --check. `system` needs accessibility_ok() and screen_recording_ok()."""
+    bundle = app_bundle_from_path(rpath)
+    target = bundle or rpath or "the app that runs this terminal"
+    ax, sr = system.accessibility_ok(), system.screen_recording_ok()
+    lines = [
+        f"Responsible app (pid {rpid or '?'}): {target}",
+        f"Accessibility:    {'usable' if ax else 'NOT usable'}",
+        f"Screen Recording: {'usable' if sr else 'NOT usable'}",
+    ]
+    if not ax:
+        lines.append(f"-> Enable {target} in System Settings > Privacy & Security > Accessibility")
+    if not sr:
+        lines.append(
+            f"-> Optional, for screenshots: enable {target} in System Settings > Privacy & Security"
+            " > Screen & System Audio Recording"
+        )
+    lines.append(
+        "Note: macOS checks the app above, which may be a helper (e.g. an inner lowercase claude.app),"
+        " not the outer app you clicked. Enable exactly this one."
+    )
+    lines.append("Restart that app after changing a permission.")
+    return lines
 
 
 def parse_lsappinfo(text: str) -> Optional[Tuple[str, int]]:
@@ -87,6 +146,7 @@ class MacSystem:
         cf.CFNumberGetValue.restype = ctypes.c_bool
         cf.CFNumberGetValue.argtypes = [vp, ctypes.c_int, vp]
         cf.CFRelease.argtypes = [vp]
+        cf.CFArrayGetTypeID.restype = ctypes.c_ulong
         cg.CGWindowListCopyWindowInfo.restype = vp
         cg.CGWindowListCopyWindowInfo.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
         cg.CGEventSourceSecondsSinceLastEventType.restype = ctypes.c_double
@@ -99,6 +159,7 @@ class MacSystem:
         ax.AXUIElementSetMessagingTimeout.argtypes = [vp, ctypes.c_float]
         self._keys = {}
         self._str_type = cf.CFStringGetTypeID()
+        self._array_type = cf.CFArrayGetTypeID()
 
     # -- CoreFoundation helpers
     def _key(self, name: str):
@@ -212,6 +273,63 @@ class MacSystem:
             return (role, title[:120]) if role else None
         finally:
             self.cf.CFRelease(app)
+
+    def window_text(self, pid: int, bounds: TextBounds = TextBounds()) -> TextResult:
+        """Visible text of the focused window via AX, within bounds. Skips secure fields."""
+        app = self._ax_app(pid)
+        if not app:
+            return TextResult(stopped="no_access")
+        win = self._ax_attr(app, "AXFocusedWindow")
+        accessor = _AxTextAccessor(self)
+        try:
+            return collect_text(win, accessor, bounds)
+        finally:
+            accessor.release()
+            if win:
+                self.cf.CFRelease(win)
+            self.cf.CFRelease(app)
+
+
+class _AxTextAccessor(TextAccessor):
+    """Real AX tree for collect_text. Child arrays stay alive until release()."""
+
+    def __init__(self, mac: MacSystem):
+        self.mac = mac
+        self.owned: List[int] = []
+        self.roles = {}
+
+    def describe(self, node) -> AxNode:
+        m = self.mac
+        role = m._ax_string(node, "AXRole")
+        subrole = m._ax_string(node, "AXSubrole")
+        self.roles[node] = role
+        info = AxNode(role=role, subrole=subrole)
+        if is_secure(info) or role not in TEXT_ROLES:
+            return info  # never read the value of a password field
+        strings = tuple(m._ax_string(node, a) for a in ("AXValue", "AXTitle", "AXDescription"))
+        return AxNode(role=role, subrole=subrole, strings=strings)
+
+    def children(self, node) -> Sequence:
+        m = self.mac
+        arr = None
+        if self.roles.get(node) in LIST_ROLES:
+            arr = m._ax_attr(node, "AXVisibleChildren")
+        if not arr:
+            arr = m._ax_attr(node, "AXChildren")
+        if not arr:
+            return []
+        self.owned.append(arr)
+        if m.cf.CFGetTypeID(arr) != m._array_type:
+            return []
+        kids = [m.cf.CFArrayGetValueAtIndex(arr, i) for i in range(m.cf.CFArrayGetCount(arr))]
+        for kid in kids:
+            m.ax.AXUIElementSetMessagingTimeout(kid, 0.1)  # one slow element must not eat the budget
+        return [k for k in kids if k]
+
+    def release(self) -> None:
+        for ref in self.owned:
+            self.mac.cf.CFRelease(ref)
+        self.owned.clear()
 
 
 class ScreencaptureShot:

@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from typing import Callable, Deque, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
+from backend.watch.axtext import TextBounds, TextResult, fingerprint, preview, want_screenshot
+
 DEFAULT_PAUSE_MS = 2000  # rollouts: people pause ~2.58 s after reading; fire a bit earlier
 FLOOR_MS = 600  # below this the user is typing or moving: never fire
 DEFAULT_COOLDOWN_MS = 20000  # quiet time between two notices
@@ -26,6 +28,8 @@ SWITCH_SLACK_MS = 1000  # the click that switched windows lands up to ~1 tick be
 DEFAULT_CASE_REGEX = r"\b([A-Z]{1,5}-\d{2,6})\b"  # INV-204, P-104
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 MAX_SCREENSHOT_B64 = 3 * 1024 * 1024  # API refuses bodies over 4 MiB
+INPUT_JITTER_MS = 250  # below the 600 ms floor, above clock noise
+DEFAULT_MIN_TEXT_CHARS = 80  # less AX text than this -> a screenshot may help
 
 
 @dataclass(frozen=True)
@@ -97,6 +101,10 @@ class MomentDetector:
       app allowed · user did something in this window · idle >= pause ·
       window stable >= pause · case not waved off · global cooldown passed.
     Never fires while idle < floor (typing / moving the mouse).
+
+    Re-fire: after a notice, if the user does something in the same window and pauses
+    again, `changed()` is asked once for that pause (the caller compares a fingerprint
+    of the window's text + focused control). Changed -> a fresh moment; else already_fired.
     """
 
     def __init__(
@@ -114,6 +122,7 @@ class MomentDetector:
         self.key_since_ms = 0
         self.active_seen = False
         self.fired = False
+        self.seen_input_ms = 0  # last input already accounted for (at the notice or the last check)
         self.last_fire_ms: Optional[int] = None
 
     def update(
@@ -124,6 +133,7 @@ class MomentDetector:
         allowed: bool,
         case_id: str = "",
         waved_off: Iterable[str] = (),
+        changed: Optional[Callable[[], bool]] = None,
     ) -> Verdict:
         if window is None:
             self.key = None
@@ -141,7 +151,14 @@ class MomentDetector:
         if not allowed:
             return Verdict(False, "app_not_allowed")
         if self.fired:
-            return Verdict(False, "already_fired")
+            # now - idle jitters by a few ms between ticks; real new input moves it by far more
+            acted = last_input_ms > self.seen_input_ms + INPUT_JITTER_MS
+            if not (acted and changed is not None and idle_ms >= self.pause_ms):
+                return Verdict(False, "already_fired")
+            self.seen_input_ms = last_input_ms  # ask once per pause
+            if not changed():
+                return Verdict(False, "already_fired")
+            self.fired = False  # the window shows something new: a fresh moment
         if not self.active_seen:
             return Verdict(False, "no_activity_in_window")
         if idle_ms < self.pause_ms:
@@ -149,11 +166,11 @@ class MomentDetector:
         if now_ms - self.key_since_ms < self.pause_ms:
             return Verdict(False, "window_not_stable")
         if case_id and case_id in set(waved_off):
-            self.fired = True
+            self.fired, self.seen_input_ms = True, last_input_ms
             return Verdict(False, "case_waved_off")
         if self.last_fire_ms is not None and now_ms - self.last_fire_ms < self.cooldown_ms:
             return Verdict(False, "cooldown")
-        self.fired = True
+        self.fired, self.seen_input_ms = True, last_input_ms
         self.last_fire_ms = now_ms
         return Verdict(True, "pause")
 
@@ -168,6 +185,7 @@ def build_notice_event(
     case_id: str,
     waved_off: Iterable[str] = (),
     screenshot: Optional[bytes] = None,
+    visible_text: str = "",
 ) -> Dict[str, object]:
     """contracts/schemas.json#/$defs/NoticeEvent with surface 'desktop'."""
     event: Dict[str, object] = {
@@ -180,6 +198,8 @@ def build_notice_event(
         "user_typing": False,
         "waved_off_cases": sorted(set(waved_off)),
     }
+    if visible_text:
+        event["visible_text"] = visible_text
     if screenshot:
         encoded = base64.b64encode(screenshot).decode("ascii")
         if len(encoded) <= MAX_SCREENSHOT_B64:
@@ -188,8 +208,10 @@ def build_notice_event(
 
 
 def describe_event(event: Dict[str, object]) -> str:
-    """One-line JSON without the screenshot body (for dry-run and logs)."""
+    """One-line JSON without the screenshot body or full text (for dry-run and logs)."""
     shown = {k: v for k, v in event.items() if k != "screenshot_b64"}
+    if "visible_text" in event:
+        shown["visible_text"] = preview(str(event["visible_text"]))
     if "screenshot_b64" in event:
         shown["screenshot_b64"] = f"<{len(str(event['screenshot_b64']))} chars>"
     return json.dumps(shown, ensure_ascii=False)
@@ -332,6 +354,9 @@ class WatchConfig:
     session_id: str = "pip-watch"
     waved_off: Set[str] = field(default_factory=set)
     verbose: bool = False
+    min_text_chars: int = DEFAULT_MIN_TEXT_CHARS
+    no_screenshots: bool = False
+    text_bounds: TextBounds = field(default_factory=TextBounds)
 
 
 class Watcher:
@@ -343,6 +368,7 @@ class Watcher:
       reader.front_app()    -> (app, pid) or None
       reader.window(pid)    -> (title, window_id)
       reader.focused(pid)   -> (role, title) or None
+      reader.window_text(pid, bounds) -> TextResult   (optional; AX text of the window)
       idle_ms()             -> int ms since last keyboard/mouse input
       screenshot(window_id) -> bytes or None
       poster(event)         -> decision dict
@@ -368,17 +394,23 @@ class Watcher:
         self.allow = AllowList(config.apps)
         self.regex = compile_case_regex(config.case_regex)
         self.detector = MomentDetector(config.pause_ms, config.floor_ms, config.cooldown_ms)
-        self.screenshot = None if config.dry_run else screenshot
+        self.screenshot = None if (config.dry_run or config.no_screenshots) else screenshot
+        self.read_text = getattr(reader, "window_text", None)
         self.poster = None if config.dry_run else poster
         self.sink = sink or CountingStepSink(log)
         self.steps = StepRecorder(self.sink, wall_ms)
         self.log = log
         self.async_post = async_post
         self.waved_off: Set[str] = set(config.waved_off)
-        self.events: List[Dict[str, object]] = []
-        self.decisions: List[Dict[str, object]] = []
-        self.tick_costs_ms: List[float] = []
-        self.shot_costs: List[Tuple[float, int]] = []
+        # Keep counters and bounded timing samples only. A single notice may
+        # contain both window text and a multi-megabyte image.
+        self.notice_count = 0
+        self.tick_count = 0
+        self.tick_costs_ms: Deque[float] = deque(maxlen=2000)
+        self.shot_costs: Deque[Tuple[float, int]] = deque(maxlen=500)
+        self.text_costs: Deque[Tuple[float, int]] = deque(maxlen=500)
+        self._fp_at_notice: Optional[str] = None
+        self._content: Optional[TextResult] = None  # read during this tick, reused by _notice
         self._posting = threading.Lock()
         self._last_reason: Optional[str] = None
         self._warned_no_shot = False
@@ -402,9 +434,25 @@ class Watcher:
         try:
             return self._tick()
         finally:
+            self._content = None
+            self.tick_count += 1
             self.tick_costs_ms.append((time.perf_counter() - start) * 1000)
 
+    def _read_content(self, window: WindowState) -> TextResult:
+        if self._content is None:
+            if self.read_text is None:
+                self._content = TextResult(stopped="no_reader")
+            else:
+                t0 = time.perf_counter()
+                try:
+                    self._content = self.read_text(window.pid, self.config.text_bounds)
+                except Exception:  # AX can fail in odd apps; text is optional
+                    self._content = TextResult(stopped="error")
+                self.text_costs.append(((time.perf_counter() - t0) * 1000, len(self._content.text)))
+        return self._content
+
     def _tick(self) -> Optional[Dict[str, object]]:
+        self._content = None
         window, allowed = self.read_window()
         idle = int(self.idle_ms())
         focus = self.reader.focused(window.pid) if (window and allowed) else None
@@ -412,17 +460,31 @@ class Watcher:
         case_id = ""
         if window and allowed:
             case_id = extract_case_id(window.title, self.regex) or fallback_case_id(window)
-        verdict = self.detector.update(self.clock_ms(), window, idle, allowed, case_id, self.waved_off)
+        def changed() -> bool:
+            return fingerprint(self._read_content(window).text, focus) != self._fp_at_notice
+
+        verdict = self.detector.update(
+            self.clock_ms(), window, idle, allowed, case_id, self.waved_off, changed if window else None
+        )
         if self.config.verbose and verdict.reason != self._last_reason:
             self.log(f"[watch] {verdict.reason} app={window.app if window else '-'} idle={idle}ms")
         self._last_reason = verdict.reason
         if not verdict.fire or window is None:
             return None
-        return self._notice(window, idle, case_id)
+        return self._notice(window, idle, case_id, focus)
 
-    def _notice(self, window: WindowState, idle: int, case_id: str) -> Dict[str, object]:
+    def _notice(
+        self, window: WindowState, idle: int, case_id: str, focus: Optional[Tuple[str, str]] = None
+    ) -> Dict[str, object]:
+        content = self._read_content(window)
+        text = content.text
+        self._fp_at_notice = fingerprint(text, focus)
         shot = None
-        if self.screenshot is not None:
+        # A screenshot would include the secure controls the tree walk skipped.
+        if not content.skipped_secure and want_screenshot(
+            text, self.config.min_text_chars, self.screenshot is not None,
+            self.config.no_screenshots, self.config.dry_run,
+        ):
             t0 = time.perf_counter()
             shot = self.screenshot(window.window_id)
             if shot:
@@ -430,10 +492,15 @@ class Watcher:
             elif not self._warned_no_shot:
                 self._warned_no_shot = True
                 self.log("[watch] no screenshot (Screen Recording not granted or capture failed); sending without one")
+        if self.config.verbose:
+            self.log(
+                f"[watch] ax text {preview(text)} nodes={content.nodes} {content.elapsed_ms:.0f} ms"
+                f" stop={content.stopped or 'complete'}; screenshot={'yes' if shot else 'no'}"
+            )
         event = build_notice_event(
-            self.config.session_id, window, idle, case_id, self.waved_off, shot
+            self.config.session_id, window, idle, case_id, self.waved_off, shot, text
         )
-        self.events.append(event)
+        self.notice_count += 1
         if self.poster is None:
             self.log("[dry-run] " + describe_event(event))
             return event
@@ -449,7 +516,6 @@ class Watcher:
     def _post(self, event: Dict[str, object], release: bool) -> None:
         try:
             result = self.poster(event)
-            self.decisions.append(result)
             self.log(describe_decision(str(event["case_id"]), result))
         except Exception as exc:  # network, HTTP 4xx/5xx, bad JSON: never kill the loop
             self.log(f"notice {event['case_id']} -> post failed: {exc}")
@@ -476,9 +542,13 @@ class Watcher:
             return "ticks: 0"
         avg = sum(costs) / len(costs)
         p95 = costs[min(len(costs) - 1, int(len(costs) * 0.95))]
-        line = f"ticks: {len(costs)} avg {avg:.1f} ms, p95 {p95:.1f} ms, max {costs[-1]:.1f} ms; notices: {len(self.events)}"
+        line = f"ticks: {self.tick_count} avg {avg:.1f} ms, p95 {p95:.1f} ms, max {costs[-1]:.1f} ms; notices: {self.notice_count}"
         if self.shot_costs:
             ms = sum(c for c, _ in self.shot_costs) / len(self.shot_costs)
             size = sum(b for _, b in self.shot_costs) // len(self.shot_costs)
             line += f"; screenshot avg {ms:.0f} ms, {size} bytes"
+        if self.text_costs:
+            ms = sum(c for c, _ in self.text_costs) / len(self.text_costs)
+            chars = sum(n for _, n in self.text_costs) // len(self.text_costs)
+            line += f"; ax text samples {len(self.text_costs)} avg {ms:.0f} ms, {chars} chars"
         return line
