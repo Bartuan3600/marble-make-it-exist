@@ -17,6 +17,7 @@
     },
     "StepEvent": {
       "type": "object",
+      "additionalProperties": false,
       "description": "One observed user step. Metadata only: no screenshots are carried or stored.",
       "required": ["session_id", "surface", "app", "window_title", "kind", "target", "ts_ms"],
       "properties": {
@@ -41,6 +42,7 @@
     },
     "StepBatch": {
       "type": "object",
+      "additionalProperties": false,
       "required": ["events"],
       "properties": {
         "events": {
