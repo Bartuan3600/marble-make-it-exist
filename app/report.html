@@ -6,21 +6,23 @@
 <style>
   * { box-sizing: border-box }
   [hidden] { display: none }
-  body { margin: 0; background: #f4f6f3; color: #172f2b; font: 17px/1.5 system-ui, sans-serif }
+  body { margin: 0; background: #fbf7ec; color: #3b2d03; font: 17px/1.5 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif }
   main { width: min(940px,94%); margin: 8vh auto }
   header, section, form { display: flex; align-items: center; gap: 16px; flex-wrap: wrap }
-  header { padding-bottom: 20px; border-bottom: 1px solid #ccd9d5 }
+  header { padding-bottom: 20px; border-bottom: 1px solid #e7d9b4 }
   header strong { font-size: 23px; margin-right: auto }
   h1 { font-size: 38px; letter-spacing: -.04em; margin: 48px 0 25px }
   section { min-height: 100px }
-  button, input { font: inherit; border: 1px solid #acc1b9; border-radius: 9px; padding: 11px 16px; background: white; color: inherit }
+  button, input { font: inherit; border: 1px solid #e0d0a1; border-radius: 12px; padding: 11px 16px; background: white; color: inherit }
   button { cursor: pointer; font-weight: 600 }
-  button:hover, button:focus-visible { box-shadow: 0 0 0 3px #76d9b8 }
-  #show, [aria-pressed=true] { background: #086c56; color: white; border-color: #086c56 }
-  form { background: white; border: 1px solid #d5e0dc; padding: 28px; border-radius: 16px; align-items: end }
+  button:hover { background: #f5efa6 }
+  button:focus-visible { outline: 2px solid #6b4e08; outline-offset: 2px; box-shadow: 0 0 0 4px #f4d36b }
+  #show, [aria-pressed=true] { background: #6b4e08; color: #fffdf6; border-color: #6b4e08; box-shadow: 0 4px 12px rgba(107,78,8,.30) }
+  #show:hover, [aria-pressed=true]:hover { background: #3b2d03 }
+  form { background: white; border: 1px solid #e7d9b4; padding: 28px; border-radius: 24px; align-items: end; box-shadow: 0 16px 36px rgba(59,45,3,.12), 0 2px 6px rgba(59,45,3,.05), 0 0 0 5px rgba(244,211,107,.28) }
   input { display: block; width: 174px; margin-top: 6px }
-  output { display: block; font-size: 30px; font-weight: 650; color: #086c56; margin: 32px 0 }
-  p, small { color: #536860 }
+  output { display: block; font-size: 30px; font-weight: 650; color: #6b4e08; margin: 32px 0 }
+  p, small { color: #6b5832 }
 </style>
 <main>
   <header><strong>Pip · Store reports</strong><small>Fictional sales · Read only</small></header>

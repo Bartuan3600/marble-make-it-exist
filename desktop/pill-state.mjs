@@ -23,6 +23,17 @@ export const MAX_PILL_WORDS = 6;
 const WORKFLOWS = ["invoice-follow-up", "purchase-routing", "unknown"];
 
 /** Strip trailing key hints (we render our own) and keep the pill to ~6 words. */
+/**
+ * The brain clips pill_text to the contract's 48 chars, which can cut a long case reference ("…"). The pill is
+ * allowed to wrap (#60), so show the whole reference again when the clipped prefix is the start of this case_id.
+ */
+export function restoreClippedCaseId(text, caseId) {
+  const t = String(text || "");
+  const id = String(caseId || "");
+  if (!id || t.includes(id)) return t;
+  return t.replace(/(\S+)…/u, (all, prefix) => (prefix.length >= 6 && id.startsWith(prefix) ? id : all));
+}
+
 export function shortPill(text, maxWords = MAX_PILL_WORDS) {
   let t = String(text || "").replace(/\s*⌥\S*\s*$/u, "").trim();
   let words = t.split(/\s+/).filter(Boolean);
@@ -471,7 +482,7 @@ export function pillView(s) {
   const r = s.receipt;
   switch (s.mode) {
     case MODES.OFFER:
-      v.text = shortPill(p.pill_text || p.what);
+      v.text = shortPill(restoreClippedCaseId(p.pill_text || p.what, p.case_id));
       v.hint = ACCEPT_KEY;
       if (p.kind === "repeat_offer") { // "Same for the other 3?"
         v.buttons = [{ id: "accept", label: "Yes, same", primary: true }, { id: "wave_off", label: "No" }];

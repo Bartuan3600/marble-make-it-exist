@@ -21,7 +21,7 @@ The launcher reads simple `KEY=value` entries. Shell variables win over `.env.lo
 
 ## Scope of the demo
 
-The integration page embeds the supplied invoice and purchase forms. It uses the browser notice detector, ghost sessions, desktop pill labels and execution request builder, plus an in-tab controller and the team’s pixel sprite. It does not install a system-wide watcher. No real email or purchasing system is connected. State lives in this local process and the practice tab.
+The integration page embeds the supplied invoice and purchase forms. It uses the browser notice detector, ghost sessions, desktop pill labels and execution request builder, plus an in-tab controller and the German Shepherd Pip drawn in `demo.js` (Soft Ambient palette). It does not install a system-wide watcher. No real email or purchasing system is connected. State lives in this local process and the practice tab.
 
 The Cua desktop has no network and the model has no shell. A read-only script on the disposable copy reports visible control bounds and receipt state through Chromium’s title. With vision enabled, the model points at the requested control in a screenshot. Code checks its position against the approved control. Form text and dates come from the approved proposal. With no model, code selects the center of the same control. Playwright runs the equivalent steps in isolated Chrome. Both real modes require an exact saved status or route before the tab is updated.
 

@@ -150,15 +150,21 @@ to ONE typed change `{field, value}`; code validates it (`notes.py`). Notes stac
 changes the already changed offer). The same kind of note twice (a date shift or a draft line)
 becomes a pending learned item ("Always follow up 2 days later for 'Schedule follow-up'?");
 switching options reuses the "use" learning, cancel reuses the decline learning.
+Send the current proposal ID in `in_reply_to`. Recall ignores stale replies, notes
+after a dismissal or completion, and notes while the user is typing. The diary
+stores the note result. Recall spans omit notes, screen text, drafts and window titles.
 
 ### Repeat offers ("Same for the other 3? ⌥→")
-Code checks the diary: the same accepted/finished action (card + option + action type) on 2
-cases, or on 1 case when the NoticeEvent lists `open_cases: [{case_id, label}]` (optional, not
-in the contract yet; tolerated). Only undoable or gated actions. `repeat_targets` / `alternatives`
-list the cases; each target Pip has seen is re-checked by code (`checked` in span metadata).
-Nothing runs as a batch: after the person accepts, `record_outcome` returns `repeat_targets`
-and the caller sends ONE NoticeEvent per target; each gets its own evidence run and offer.
-Declined (answered no / waved off) -> not offered again this session.
+Pip looks for the same accepted or finished action on two cases in the current session.
+After just one case, the current screen must also show the exact ID of a waiting case.
+Only earlier offers for the same routine and option qualify. Pip rechecks each target
+against its latest evidence, excludes cases already handled or dismissed, and ignores
+the undocumented `open_cases` field. Only undoable actions or drafts requiring confirmation qualify.
+
+The UI shows `kind: repeat_offer` with `action_type: none`. Accept it through the outcome hook.
+For each returned target send a fresh NoticeEvent and get separate approval before execution.
+Never pass the repeat prompt to the executor. Declining suppresses that repeat for the session.
+In legacy mode the optional fields are absent. The prompt still has `action_type: none`.
 
 ### Suggested routines (no pop-up)
 `record_step` keeps StepEvents in the diary (values of password/secret-like fields are dropped).
@@ -168,16 +174,18 @@ Pip first tries to merge: a live card for the same place (app/window/case id) wi
 shape gets the watched runs as examples ("use" items, pending). Otherwise it creates a draft card
 in the overlay (`PIP_LEARNED_PATH`, never this folder): status draft, trust ask_first,
 confirmed_by_user false, a plain name (offline template like "Follow up when customer names a
-date"; live: injectable `namer`, max 8 words, sanitised), examples = the watched runs,
-learned_from = their case ids. A suggested card makes offers that always ask first, counts
-accepted offers, becomes active after `PIP_SUGGEST_ACTIVATE_AFTER` (3) accepts, and turns off
+date"; live: injectable `namer`, max 8 words, sanitised). Examples keep the date or matching
+cues and case IDs. Watched runs merged into an existing card store a digest of the normalised
+reply. A suggested card asks first, counts each accepted proposal once, becomes active
+after `PIP_SUGGEST_ACTIVATE_AFTER` (3) accepts, and turns off
 when unused for `PIP_SUGGEST_EXPIRE_DAYS` (14) scenario days. Constant values map to
 `route_purchase` with that queue, because the contract has no generic `set_field` action yet.
 
 ### Screenshots
 A desktop notice with `screenshot_b64` and no text gets one vision call (injectable `vision`,
 live `OPENAI_VISION_MODEL`), then normal `where` matching. The text is data and goes through the
-same cues and code checks. The same window (app + title + case) is not read again for 2 minutes.
+same cues and code checks. Pip reuses the result for up to 2 minutes only if the capture,
+window, case and session are unchanged.
 Offline or on error: `stay_silent` / `no_readable_text`. Screenshots are never stored.
 
 ### Pop-up budget
