@@ -1,98 +1,219 @@
-"""Zero-dependency HTTP API implementing contracts/openapi.yaml (API_PORT=8000)."""
+"""Local JSON API and a small allowlist of public practice assets."""
+
 from __future__ import annotations
 
 import json
+import mimetypes
 import os
-from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from pathlib import Path
+from urllib.parse import urlsplit
 
+from backend.executor.desk import UPSTREAM, purchase_html
 from backend.executor.runner import ExecutorRunner, is_mock_mode
 from backend.recall.engine import RecallEngine
 from backend.store.playbooks import PlaybookStore
 from backend.telemetry.langfuse_client import TelemetryClient
 
+ROOT = Path(__file__).resolve().parents[2]
+ASSETS = {
+    "/app/demo.html",
+    "/app/demo.css",
+    "/app/demo.js",
+    "/app/invoice.css",
+    "/browser/notice.js",
+    "/browser/ghost-overlay.js",
+    "/browser/api-client.js",
+    "/browser/pip-browser.js",
+    "/desktop/pill-preview.html",
+    "/desktop/pip.css",
+    "/desktop/pip-ui.mjs",
+    "/desktop/keys.mjs",
+    "/desktop/pill-state.mjs",
+    "/desktop/api-client.mjs",
+    "/desktop/mock-backend.mjs",
+    "/desktop/contract-validate.mjs",
+    "/docs/marble-reference/upstream/app/index.html",
+    "/spikes/pip/agent/pip-sprites.js",
+}
+
+
+def practice_page(purchase):
+    """Keep the original desks intact on disk. Add a tab-local restore hook for Undo."""
+    style = (ROOT / "app/invoice.css").read_text("utf-8")
+    if purchase:
+        page = purchase_html("P-104")
+        # The original fixed kiosk layout is too wide for an embedded desk.
+        page = page[: page.index("<style>")] + page[page.index("</style>") + 8 :]
+        return page.replace("<header>", f'<style>{style}</style><body class="purchase"><header>')
+    page = (UPSTREAM / "app/index.html").read_text("utf-8")
+    bridge = """
+    <script>
+      window.snapshot = () => ({result:active.result, body:active.body || '', date:active.date || ''});
+      window.restore = (id, record) => {
+        if (active?.id !== id) return false;
+        active.body = el("body").value = record.body;
+        active.date = el("date").value = record.date;
+        save(record.result);
+        return true;
+      };
+    </script>"""
+    return page.replace("</style>", f"</style><style>{style}</style>").replace(
+        "</html>", bridge + "</html>"
+    )
+
+
+def valid_notice(event):
+    return (
+        all(isinstance(event.get(k), str) and event[k] for k in ("session_id", "case_id", "workflow_hint"))
+        and event.get("surface") in ("desktop", "browser")
+        and type(event.get("idle_ms")) is int
+        and event["idle_ms"] >= 0
+        and type(event.get("user_typing")) is bool
+        and all(type(event.get(k, False)) is bool for k in ("reply_visible", "facts_visible"))
+        and isinstance(event.get("waved_off_cases", []), list)
+        and all(isinstance(v, str) for v in event.get("waved_off_cases", []))
+        and isinstance(event.get("visible_text", ""), str)
+    )
+
 
 class PipApp:
-    """In-process application container used by both HTTP server and unit tests."""
-
-    def __init__(self) -> None:
+    def __init__(self):
         self.telemetry = TelemetryClient()
+        if is_mock_mode():
+            self.telemetry.enabled = False
         self.store = PlaybookStore()
-        self.recall = RecallEngine(self.store, self.telemetry)
         self.executor = ExecutorRunner(self.telemetry)
 
-    def handle(self, method: str, path: str, payload: dict[str, Any] | None = None) -> tuple[int, Any]:
-        body = payload or {}
-        if method == "GET" and path == "/api/v1/health":
-            return HTTPStatus.OK, {
-                "status": "ok",
-                "mock_mode": is_mock_mode(),
-                "langfuse_enabled": self.telemetry.enabled,
-                "playbooks_loaded": len(self.store.list_playbooks()),
+    def handle(self, method, path, payload=None):
+        body = {} if payload is None else payload
+        if not isinstance(body, dict):
+            return 400, {"error": "Expected a JSON object."}
+        if method == "GET":
+            if path == "/api/v1/health":
+                caps = self.executor.capabilities()
+                return 200, {
+                    "status": "ok",
+                    "mock_mode": caps["mock_mode"],
+                    "langfuse_enabled": self.telemetry.enabled and not caps["mock_mode"],
+                    "playbooks_loaded": len(self.store.list_playbooks()),
+                    "capabilities": caps,
+                }
+            if path == "/api/v1/playbooks":
+                return 200, {"playbooks": self.store.list_playbooks()}
+            if path.startswith("/api/v1/progress/"):
+                return 200, self.executor.get_progress(path.split("/")[-1])
+            if path.startswith("/api/v1/runs/"):
+                run = self.executor.get_run(path.split("/")[-1])
+                return (200, run) if run else (404, {"error": "Unknown run."})
+        if method == "POST":
+            if path == "/api/v1/notice":
+                if not valid_notice(body):
+                    return 400, {"error": "Invalid notice."}
+                # last_trace_id belongs to a single request, even with simultaneous tabs.
+                return 200, self.executor.notice(body, RecallEngine(self.store, self.telemetry))
+            routes = {
+                "/api/v1/execute": ("proposal_id", self.executor.execute),
+                "/api/v1/confirm-send": ("run_id", self.executor.confirm_send),
+                "/api/v1/undo": ("undo_token", self.executor.undo),
+                "/api/v1/cancel": ("proposal_id", lambda b: self.executor.cancel(b["proposal_id"])),
             }
-        if method == "GET" and path == "/api/v1/playbooks":
-            return HTTPStatus.OK, {"playbooks": self.store.list_playbooks()}
-        if method == "POST" and path == "/api/v1/notice":
-            return HTTPStatus.OK, self.recall.evaluate_notice(body)
-        if method == "POST" and path == "/api/v1/execute":
-            return HTTPStatus.OK, self.executor.execute(body)
-        if method == "POST" and path == "/api/v1/confirm-send":
-            return HTTPStatus.OK, self.executor.confirm_send(body)
-        if method == "POST" and path == "/api/v1/undo":
-            return HTTPStatus.OK, self.executor.undo(body)
-        return HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {method} {path}"}
+            if path in routes:
+                field, handler = routes[path]
+                if not isinstance(body.get(field), str) or not body[field]:
+                    return 400, {"error": "Missing " + field}
+                return 200, handler(body)
+        return 404, {"error": "Unknown route."}
 
 
-def create_server(host: str = "127.0.0.1", port: int | None = None) -> ThreadingHTTPServer:
-    base_port = int(os.environ.get("API_PORT", "8000"))
-    offset = int(os.environ.get("PORT_OFFSET", "0"))
-    listen_port = port if port is not None else base_port + offset
-    app = PipApp()
+def create_server(host="127.0.0.1", port=None, *, app=None, web=False):
+    offset = int(os.getenv("PORT_OFFSET", "0"))
+    if port is None:
+        port = int(os.getenv("API_PORT", "8000")) + offset
+    web_port = int(os.getenv("WEB_PORT", "3000")) + offset
+    app = app or PipApp()
 
     class Handler(BaseHTTPRequestHandler):
-        def _send_json(self, status: int, data: Any) -> None:
-            raw = json.dumps(data).encode("utf-8")
+        timeout = 5
+
+        def allowed(self):
+            hosts = {"127.0.0.1", "localhost"}
+            local = {f"{name}:{self.server.server_port}" for name in hosts}
+            origins = {"http://" + name for name in local}
+            origins.update(f"http://{name}:{web_port}" for name in hosts)
+            origin = self.headers.get("Origin")
+            if self.headers.get("Host") not in local or (origin and origin not in origins):
+                self.send_error(403)
+                return False
+            return True
+
+        def send_data(self, status, data, mime="application/json"):
+            if not isinstance(data, bytes):
+                data = json.dumps(data).encode("utf-8")
             self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
+            if self.headers.get("Origin"):
+                self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+                self.send_header("Vary", "Origin")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.end_headers()
-            self.wfile.write(raw)
+            self.wfile.write(data)
 
-        def do_OPTIONS(self) -> None:  # noqa: N802
-            self._send_json(HTTPStatus.OK, {"ok": True})
+        def do_OPTIONS(self):
+            if self.allowed():
+                self.send_data(200, {})
 
-        def do_GET(self) -> None:  # noqa: N802
-            status, data = app.handle("GET", self.path.split("?", 1)[0])
-            self._send_json(status, data)
-
-        def do_POST(self) -> None:  # noqa: N802
-            length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(length) if length > 0 else b"{}"
-            try:
-                payload = json.loads(raw.decode("utf-8"))
-            except json.JSONDecodeError:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid JSON body"})
+        def do_GET(self):
+            if not self.allowed():
                 return
-            status, data = app.handle("POST", self.path.split("?", 1)[0], payload)
-            self._send_json(status, data)
+            path = urlsplit(self.path).path
+            if web:
+                if path == "/":
+                    path = "/app/demo.html"
+                if path in {"/app/purchase.html", "/app/invoice.html"}:
+                    return self.send_data(
+                        200, practice_page(path.endswith("purchase.html")).encode(), "text/html"
+                    )
+                if path in ASSETS and (ROOT / path[1:]).is_file():
+                    file = ROOT / path[1:]
+                    mime = (
+                        "text/javascript"
+                        if path.endswith((".js", ".mjs"))
+                        else mimetypes.guess_type(path)[0]
+                    )
+                    return self.send_data(200, file.read_bytes(), mime)
+            self.send_data(*app.handle("GET", path))
 
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            return
+        def do_POST(self):
+            if not self.allowed():
+                return
+            if self.headers.get_content_type() != "application/json":
+                return self.send_data(415, {"error": "Use application/json."})
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 4 * 1024 * 1024:
+                    return self.send_data(413, {"error": "Invalid body size."})
+                payload = json.loads(self.rfile.read(length))
+            except (ValueError, RecursionError):
+                return self.send_data(400, {"error": "Invalid JSON."})
+            if not isinstance(payload, dict):
+                return self.send_data(400, {"error": "Expected a JSON object."})
+            self.send_data(*app.handle("POST", urlsplit(self.path).path, payload))
 
-    return ThreadingHTTPServer((host, listen_port), Handler)
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer((host, port), Handler)
+    # Let the worker's context manager remove its own desktop before process exit.
+    server.daemon_threads = False
+    return server
 
 
 if __name__ == "__main__":
-    srv = create_server()
-    host, port = srv.server_address
-    print(f"Pip API listening on http://{host}:{port} (MOCK_MODE={is_mock_mode()})")
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        srv.server_close()
+    with create_server() as api:
+        api.serve_forever()

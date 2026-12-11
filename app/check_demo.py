@@ -1,0 +1,148 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["playwright==1.59.0"]
+# ///
+"""Exercise Pip and both real embedded Marble forms in a private Chrome session."""
+
+import argparse
+import os
+import sys
+import threading
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend.api.server import create_server
+
+
+def exercise(page, mode, shots):
+    errors = []
+    notices = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("request", lambda r: notices.append(r) if r.url.endswith("/notice") else None)
+    page.set_default_timeout(6000)
+    timeout = 180000 if mode == "cua" else 30000
+    invoice = page.frame_locator("#invoice")
+    purchase = page.frame_locator("#purchase")
+    watch, offer = page.locator("#watch"), page.locator("#offer")
+    panel = page.locator("#panel")
+
+    def capture(name):
+        if shots:
+            page.screenshot(path=shots / (name + ".png"), full_page=True)
+
+    def verify_mode():
+        expected = {
+            "mock": "Offline replay",
+            "browser": "Chrome · trace replay",
+            "cua": "Cua · trace replay",
+        }
+        expect(page.locator("#mode")).to_have_text(expected[mode])
+        if mode != "mock":
+            expect(page.locator("#view")).to_be_visible()
+
+    expect(watch).to_be_enabled(timeout=20000)
+    expect(watch).to_have_attribute("aria-checked", "false")
+    capture("start")
+    invoice.get_by_text("INV-204 · Fern Workshop").click()
+    invoice.locator("#read").click()
+    page.wait_for_timeout(800)
+    assert not notices
+    watch.click()
+    invoice.locator("#read").click()
+    invoice.locator("#draft summary").click()
+    invoice.locator("#body").fill("I am still typing")
+    page.wait_for_timeout(800)
+    assert not notices
+    invoice.get_by_text("INV-118 · Alder Studio").click()
+    invoice.locator("#read").click()
+    expect(offer).to_be_visible()
+    page.keyboard.press("Escape")
+    invoice.locator("#read").click()
+    page.wait_for_timeout(800)
+    expect(offer).to_be_hidden()
+    assert len(notices) == 1
+
+    invoice.get_by_text("INV-204 · Fern Workshop").click()
+    invoice.locator("#read").click()
+    expect(offer).to_be_visible()
+    expect(invoice.locator("#date")).to_have_value("")
+    capture("offer")
+    offer.click()
+    expect(invoice.locator("#date")).to_have_value("2026-12-14")
+    capture("preview")
+    invoice.locator("#date").fill("2026-12-15")
+    panel.get_by_role("button", name="Save follow-up").click()
+    expect(invoice.locator("#status")).to_have_text("Status: Follow-up on 2026-12-15", timeout=timeout)
+    verify_mode()
+    panel.get_by_text("Undo", exact=True).click()
+    expect(invoice.locator("#status")).to_have_text("Status: Open")
+    expect(invoice.locator("#date")).to_have_value("")
+    print("Quiet gates, edited date and undo passed", flush=True)
+
+    page.reload()
+    watch.click()
+    invoice.get_by_text("INV-118 · Alder Studio").click()
+    invoice.locator("#read").click()
+    offer.click()
+    capture("draft")
+    panel.get_by_role("button", name="Save draft").click()
+    send = panel.get_by_text("Confirm & Send", exact=True)
+    expect(send).to_be_visible(timeout=timeout)
+    expect(invoice.locator("#status")).to_have_text("Status: Reminder drafted")
+    verify_mode()
+    capture("confirm")
+    invoice.locator("#body").fill("Edited practice reminder")
+    send.click()
+    expect(invoice.locator("#status")).to_have_text("Status: Reminder sent (simulation)")
+    expect(panel.get_by_text("Undo", exact=True)).to_have_count(0)
+    print("Draft and explicit practice confirmation passed", flush=True)
+
+    page.locator("#purchases").click()
+    purchase.locator("#budget").click()
+    purchase.locator("#vendor").click()
+    offer.click()
+    panel.get_by_text("Check request").click()
+    choice = panel.get_by_text("Vendor review", exact=True)
+    expect(choice).to_be_visible(timeout=timeout)
+    verify_mode()
+    expect(purchase.locator("#receipt")).to_have_text("Not routed")
+    capture("ask")
+    choice.click()
+    expect(purchase.locator("#receipt")).to_have_text("P-104 → Vendor review", timeout=timeout)
+    verify_mode()
+    capture("routed")
+    assert not errors, errors
+    print("Purchase pause, queue choice and verified receipt passed", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", choices=["mock", "browser", "cua"], default="mock")
+    parser.add_argument("--shots", type=Path)
+    args = parser.parse_args()
+    # Automated tests never use the model or send traces.
+    for key in ("OPENAI_API_KEY", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
+        os.environ.pop(key, None)
+    os.environ.update(MOCK_MODE=str(args.mode == "mock"), PIP_EXECUTOR=args.mode)
+    with create_server(port=0, web=True) as server, sync_playwright() as pw:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        browser = pw.chromium.launch(channel="chrome")
+        try:
+            page = browser.new_page(viewport={"width": 1366, "height": 900})
+            page.goto(f"http://127.0.0.1:{server.server_port}/")
+            exercise(page, args.mode, args.shots)
+        except Exception:
+            print(page.locator("aside").inner_text(), flush=True)
+            raise
+        finally:
+            browser.close()
+            server.shutdown()
+            thread.join()
+
+
+if __name__ == "__main__":
+    main()

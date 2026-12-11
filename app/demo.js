@@ -1,0 +1,361 @@
+import { createNoticeDetector, MIN_IDLE_MS } from "/browser/notice.js";
+import { createGhostSession, findGhostElement } from "/browser/ghost-overlay.js";
+import { buildExecutionRequest, shortPill } from "/desktop/pill-state.mjs";
+
+const $ = id => document.getElementById(id);
+const sessionId = crypto.randomUUID();
+const frame = () => $(purchase ? "purchase" : "invoice");
+const desk = () => frame().contentDocument;
+const field = id => desk().getElementById(id);
+const caseId = () => purchase ? "P-104" : field("heading")?.textContent.split(" / ")[1];
+let watching = false, purchase = false, stage = "idle", generation = 0;
+let expiry, proposal, snapshot, ghost, mode, lastFrame;
+
+function sprite(id, pose) {
+  const ctx = $(id).getContext("2d");
+  ctx.clearRect(0, 0, 18, 18);
+  window.PIP_SPRITES[pose].forEach((row, y) => [...row].forEach((key, x) => {
+    if (key !== ".") {
+      ctx.fillStyle = window.PIP_PALETTE[key];
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }));
+}
+
+async function api(path, body) {
+  const response = await fetch("/api/v1/" + path, body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "Pip is unavailable.");
+  return result;
+}
+
+function element(tag, text) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  return el;
+}
+
+function panel(pose, title, copy, options = [], quote = "") {
+  sprite("pet", pose);
+  const el = $("panel");
+  el.replaceChildren(element("h2", title));
+  if (quote) el.append(element("blockquote", "“" + quote + "”"));
+  if (copy) el.append(element("p", copy));
+  if (options.length) {
+    const buttons = element("div", "");
+    buttons.className = "actions";
+    options.forEach(([label, fn], i) => {
+      const button = element("button", label);
+      if (!i) button.className = "primary";
+      button.onclick = fn;
+      buttons.append(button);
+    });
+    el.append(buttons);
+  }
+  if (matchMedia("(max-width: 870px)").matches && stage !== "idle") {
+    el.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function idle() {
+  stage = "idle";
+  if (!watching) {
+    panel("sleeping", "Pip is asleep", "Turn on watching to let Pip notice a task in this practice desk. You decide what gets saved.");
+  } else if (purchase) {
+    panel("curious", "Review the request", "Check the budget and inspect the vendors. Pip will pause before routing this request.");
+  } else {
+    panel("header", "Ready when you are", "Open an invoice and read the latest reply. Pause briefly to let Pip suggest a next step.");
+  }
+}
+
+function clearPreview() {
+  ghost?.session.dismiss();
+  ghost = null;
+}
+
+function reset(waveOff = false) {
+  generation++;
+  detector.onCaseChange();
+  detector.setOfferActive(null);
+  clearTimeout(expiry);
+  if (proposal) {
+    if (waveOff) detector.waveOff(proposal.case_id);
+    api("cancel", { proposal_id: proposal.proposal_id }).catch(() => {});
+  }
+  clearPreview();
+  proposal = null;
+  $("pill").hidden = $("monitor").hidden = true;
+  idle();
+}
+
+function fail(error) {
+  reset();
+  panel("handup", "Stopped", error.message + " Reopen the case to try again.");
+}
+
+function switchDesk(next) {
+  if (purchase === next) return;
+  reset();
+  purchase = next;
+  $("invoice").hidden = purchase;
+  $("purchase").hidden = !purchase;
+  $("invoices").setAttribute("aria-pressed", String(!purchase));
+  $("purchases").setAttribute("aria-pressed", String(purchase));
+  idle();
+}
+
+const detector = createNoticeDetector({
+  sessionId,
+  idleMs: MIN_IDLE_MS + 15,
+  typingHoldMs: MIN_IDLE_MS,
+  getSnapshot: () => ({
+    caseId: caseId(),
+    caseTitle: purchase ? field("item").innerText : field("heading").innerText.split(" / ")[0],
+    visibleText: purchase ? field("request").innerText + " " + field("facts").innerText : field("msg").innerText,
+    replyVisible: purchase ? !field("routes").firstElementChild.disabled : !field("msg").hidden,
+  }),
+  async send(event) {
+    if (document.hidden || stage !== "idle") return;
+    const version = ++generation;
+    if (purchase) Object.assign(event, { workflow_hint: "purchase-routing", facts_visible: true, reply_visible: false });
+    try {
+      const next = await api("notice", event);
+      if (version !== generation || caseId() !== event.case_id || next.decision === "stay_silent") return;
+      proposal = next;
+      stage = "offer";
+      detector.setOfferActive(next.case_id);
+      $("offer").textContent = purchase ? "Review " + next.case_id + "?" : shortPill(next.pill_text);
+      $("pill").hidden = false;
+      expiry = setTimeout(() => {
+        detector.startCooldown(next.case_id);
+        reset();
+      }, 15000);
+    } catch (error) {
+      if (version === generation) fail(error);
+    }
+  },
+});
+
+function preview() {
+  if (stage !== "offer") return;
+  clearTimeout(expiry);
+  stage = "preview";
+  $("pill").hidden = true;
+  if (!purchase) {
+    const suggestion = proposal.ghost_fields[0];
+    const input = findGhostElement(desk(), suggestion.field_id);
+    if (!input) return fail(new Error("The requested form is unavailable."));
+    snapshot = frame().contentWindow.snapshot();
+    ghost = { input, details: input.closest("details"), session: createGhostSession(desk(), proposal) };
+    ghost.session.open();
+  }
+  const action = purchase ? "Check request" : proposal.action_type === "draft_reminder" ? "Save draft" : "Save follow-up";
+  panel("thinking", purchase ? "Check " + proposal.case_id + "?" : action + " for " + proposal.case_id + "?",
+        purchase ? "I’ll verify the budget and vendors before asking which queue to use." : proposal.why,
+        [[action, () => execute()], ["Dismiss", () => reset(true)]], proposal.evidence_quote);
+  const source = element("p", proposal.source_summary.split(" · ")[0]);
+  source.className = "fine";
+  $("panel").append(source);
+}
+
+function showFrame(progress) {
+  if (!progress?.label) return;
+  $("step").textContent = progress.label;
+  $("mode").textContent = progress.driver;
+  if (progress.image) {
+    lastFrame = "data:image/png;base64," + progress.image;
+    $("screen").src = lastFrame;
+    $("screen").hidden = $("view").hidden = false;
+  }
+}
+
+async function execute(answer) {
+  if (!proposal || !["preview", "ask"].includes(stage)) return;
+  if (caseId() !== proposal.case_id) return reset();
+  const version = generation;
+  const { proposal_id, case_id } = proposal;
+  const edited_values = {};
+  if (ghost) {
+    if (!ghost.input.value.trim() || !ghost.input.checkValidity()) return ghost.input.focus();
+    Object.assign(edited_values, ghost.session.values());
+    clearPreview();
+  }
+  stage = "running";
+  panel("working", "Working on " + case_id, "You can stop at any time.");
+  $("monitor").hidden = mode === "mock";
+  $("step").textContent = "Opening the practice desktop…";
+  $("screen").hidden = $("view").hidden = true;
+  let timer;
+  async function poll() {
+    try {
+      const progress = await api("progress/" + proposal_id);
+      if (version === generation && stage === "running") showFrame(progress);
+    } catch { /* The execute response remains authoritative. */ }
+    if (version === generation && stage === "running") timer = setTimeout(poll, 350);
+  }
+  if (mode !== "mock") timer = setTimeout(poll, 150);
+  try {
+    const result = await api("execute", {
+      ...buildExecutionRequest(proposal, { operatorAnswer: answer }),
+      executor_mode: mode, edited_values, active_case_id: caseId(),
+    });
+    if (version !== generation) return;
+    if (!result.mock_mode) {
+      const last = await api("progress/" + proposal_id).catch(() => null);
+      if (version !== generation) return;
+      showFrame(last);
+    }
+    receipt(result, answer);
+  } catch (error) {
+    if (version === generation) fail(error);
+  } finally { clearTimeout(timer); }
+}
+
+async function update(path, body) {
+  if (stage === "updating") return;
+  stage = "updating";
+  const version = generation;
+  try {
+    const result = await api(path, body);
+    if (version === generation) receipt(result);
+  } catch (error) {
+    if (version === generation) fail(error);
+  }
+}
+
+function receipt(result, answer) {
+  $("monitor").hidden = true;
+  if (result.status === "failed") return fail(new Error(result.receipt_text));
+  if (result.case_id !== caseId()) return reset();
+  stage = "receipt";
+  $("mode").textContent = result.driver;
+  if (result.status === "needs_user_input") {
+    stage = "ask";
+    const choices = ["Vendor review", "Budget review", "Purchasing"].map(q => [q, () => execute(q)]);
+    panel("handup", result.mid_run_question, "Choose a queue for this request only.",
+          [...choices, ["Dismiss", () => reset(true)]], proposal.evidence_quote);
+    return;
+  }
+  if (result.record) {
+    const record = result.status === "undone" ? snapshot : result.record;
+    frame().contentWindow.restore(result.case_id, record);
+    field("draft").open = Boolean(record.body);
+    field("follow").open = Boolean(record.date);
+    field("notice").textContent = result.status === "undone" ? "Previous values restored." : "Saved locally.";
+  } else if (purchase && answer) {
+    const button = [...field("routes").children].find(b => b.textContent === answer);
+    button?.click();
+    if (field("receipt").textContent !== result.receipt_text) return fail(new Error("Receipt mismatch."));
+  }
+  const options = [];
+  if (result.undo_token) options.push(["Undo", () => update("undo", { undo_token: result.undo_token })]);
+  if (result.status === "awaiting_send_confirmation") {
+    const choose = confirmed => update("confirm-send", {
+      run_id: result.run_id, confirmed, edited_body: field("body").value,
+    });
+    panel("handup", result.confirm_send_prompt, "Review or edit the draft in the invoice. No real email will leave this desk.",
+          [["Confirm & Send", () => choose(true)], ["Keep draft", () => choose(false)], ...options]);
+  } else {
+    panel("happy", result.receipt_text, result.mock_mode ? "Offline practice complete." : "Practice desk updated.", options);
+  }
+  const steps = element("ol", "");
+  for (const step of result.steps) if (step.status === "done") steps.append(element("li", step.label));
+  $("panel").append(steps);
+}
+
+function shortcuts(event) {
+  if (event.key === "Escape" && stage !== "idle" && !$("viewer").open) {
+    event.preventDefault();
+    reset(true);
+  }
+  if (event.altKey && event.key === "ArrowUp" && stage === "offer") {
+    event.preventDefault();
+    preview();
+  }
+}
+
+function loadDesk(id) {
+  const el = $(id);
+  return new Promise(resolve => {
+    el.onload = () => {
+      const doc = el.contentDocument;
+      const resize = new ResizeObserver(() => {
+        if (!el.hidden) el.style.height = Math.max(510, doc.body.offsetHeight + 4) + "px";
+      });
+      resize.observe(doc.body);
+      doc.addEventListener("keydown", shortcuts);
+      doc.addEventListener("click", event => {
+        if (el !== frame()) return;
+        const target = event.target;
+        if (target.closest("#queue, #reset")) reset();
+        if (!event.isTrusted) return;
+        if (stage === "preview" && ghost && target.closest("details") === ghost.details &&
+            target.closest("#saveDraft, #saveDate")) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          execute();
+        } else if (stage === "ask" && target.closest("#routes button")) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          execute(target.textContent);
+        } else if (target.closest("#saveDraft, #saveDate, #routes")) reset();
+      }, true);
+      doc.addEventListener("click", event => {
+        if (el !== frame() || !watching || stage !== "idle") return;
+        if (event.target.closest("#read, #budget, #vendor")) detector.onReplyRead();
+        else detector.noteActivity();
+      });
+      doc.addEventListener("input", event => {
+        if (el !== frame()) return;
+        if (ghost?.input === event.target || !watching) return;
+        detector.noteActivity({ typing: true });
+        if (stage !== "receipt") reset();
+      });
+      resolve();
+    };
+    el.src = "/app/" + id + ".html";
+  });
+}
+
+$("watch").onclick = () => {
+  watching = !watching;
+  detector.setWatching(watching);
+  $("watch").setAttribute("aria-checked", String(watching));
+  $("watch").querySelector("b").textContent = watching ? "on" : "off";
+  reset();
+};
+$("invoices").onclick = () => switchDesk(false);
+$("purchases").onclick = () => switchDesk(true);
+$("offer").onclick = preview;
+$("dismiss").onclick = $("stop").onclick = () => reset(true);
+$("restart").onclick = () => { reset(); location.reload(); };
+$("view").onclick = () => {
+  $("viewer").querySelector("img").src = lastFrame;
+  $("viewer").showModal();
+};
+document.addEventListener("keydown", shortcuts);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && ["offer", "idle"].includes(stage)) reset();
+});
+window.addEventListener("pagehide", () => {
+  if (proposal) fetch("/api/v1/cancel", { method: "POST", keepalive: true,
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ proposal_id: proposal.proposal_id }) });
+});
+sprite("logo", "header");
+sprite("peek", "curious");
+idle();
+try {
+  const [health] = await Promise.all([api("health"), loadDesk("invoice"), loadDesk("purchase")]);
+  mode = health.capabilities.executor_mode;
+  const live = health.capabilities.cua;
+  if (mode === "cua" && live.openai_api_key_set) {
+    $("privacy").textContent = live.live_llm_cua_ready
+      ? "OpenAI receives practice replies and desktop screenshots. Use fictional data only."
+      : "OpenAI receives practice replies. Use fictional data only.";
+  }
+  $("mode").textContent = mode === "mock" ? "Offline replay" : mode === "browser" ? "Chrome" :
+    live.live_llm_cua_ready ? "Cua + OpenAI" : live.cua_ready ? "Cua · trace replay" : "Offline fallback";
+  $("watch").disabled = false;
+} catch (error) { fail(error); }

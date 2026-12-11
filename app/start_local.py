@@ -1,46 +1,98 @@
 #!/usr/bin/env python3
-"""One-command local launcher for Pip (MOCK_MODE=true default)."""
-from __future__ import annotations
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["openai-agents==0.27.0", "playwright==1.59.0"]
+# ///
+"""Start Pip's local practice desk and the shared API."""
 
-import functools
+import argparse
 import os
 import sys
 import threading
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import webbrowser
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend.api.server import create_server  # noqa: E402
+from backend.api.server import PipApp, create_server
 
 
-def main() -> None:
-    os.environ.setdefault("MOCK_MODE", "true")
-    offset = int(os.environ.get("PORT_OFFSET", "0"))
-    api_port = int(os.environ.get("API_PORT", "8000")) + offset
-    web_port = int(os.environ.get("WEB_PORT", "3000")) + offset
+def load_config(root=None):
+    """Read the team's simple KEY=value files. No expansion or shell execution."""
+    root = root or Path(__file__).resolve().parents[1]
+    allowed = {
+        "API_PORT",
+        "WEB_PORT",
+        "PORT_OFFSET",
+        "MOCK_MODE",
+        "OPENAI_API_KEY",
+        "OPENAI_MODEL",
+        "OPENAI_CUA_MODEL",
+        "LANGFUSE_PUBLIC_KEY",
+        "LANGFUSE_SECRET_KEY",
+        "LANGFUSE_HOST",
+    }
+    for name in (".env.local", ".env"):
+        path = root / name
+        if not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            key, _, value = line.partition("=")
+            key, value = key.strip(), value.strip()
+            if key not in allowed or not value:
+                continue
+            if len(value) > 1 and value[0] == value[-1] and value[0] in ("'", '"'):
+                value = value[1:-1]
+            if key == "OPENAI_API_KEY" and os.getenv("OPENAI_BASE_URL", "").rstrip("/") not in (
+                "",
+                "https://api.openai.com/v1",
+            ):
+                # Never attach the saved OpenAI key to an unrelated model endpoint.
+                continue
+            os.environ.setdefault(key, value)
 
-    api_srv = create_server("127.0.0.1", api_port)
-    static_handler = functools.partial(SimpleHTTPRequestHandler, directory=str(REPO_ROOT))
-    web_srv = ThreadingHTTPServer(("127.0.0.1", web_port), static_handler)
 
-    api_thread = threading.Thread(target=api_srv.serve_forever, daemon=True)
-    api_thread.start()
+def main():
+    load_config()
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--live", action="store_true", help="Cua desktop, with OpenAI vision when configured"
+    )
+    modes.add_argument("--browser", action="store_true", help="Playwright and installed Chrome")
+    parser.add_argument("--open", action="store_true", help="Open the desk in your browser")
+    args = parser.parse_args()
+    if args.live or args.browser:
+        os.environ["MOCK_MODE"] = "false"
+        os.environ["PIP_EXECUTOR"] = "browser" if args.browser else "cua"
+    if args.browser:
+        # This path is an on-device Chrome replay, even on a laptop with a saved key.
+        os.environ.pop("OPENAI_API_KEY", None)
+        os.environ.pop("OPENAI_BASE_URL", None)
 
-    print(f"Pip API:          http://127.0.0.1:{api_port}/api/v1/health (MOCK_MODE={os.environ['MOCK_MODE']})")
-    print(f"Pip Pill Preview: http://127.0.0.1:{web_port}/desktop/pill-preview.html")
-    print(f"Invoice Desk:     http://127.0.0.1:{web_port}/docs/marble-reference/upstream/app/index.html")
-    print("Press Ctrl+C to stop.")
-    try:
-        web_srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        web_srv.server_close()
-        api_srv.shutdown()
-        api_srv.server_close()
+    app = PipApp()
+    port = int(os.getenv("WEB_PORT", "3000")) + int(os.getenv("PORT_OFFSET", "0"))
+    with create_server(app=app) as api, create_server(port=port, app=app, web=True) as web:
+        url = f"http://127.0.0.1:{web.server_port}/"
+        print(f"Pip practice desk  {url}  ({app.executor.mode})")
+        print(f"Shared API         http://127.0.0.1:{api.server_port}/api/v1/health")
+        if app.executor.mode == "cua" and os.getenv("OPENAI_API_KEY"):
+            print("Live mode sends synthetic replies and, with the SDK, desk screenshots to OpenAI.")
+        print("Use fictional data only. Ctrl+C stops both servers.", flush=True)
+        worker = threading.Thread(target=api.serve_forever, daemon=True)
+        worker.start()
+        try:
+            if args.open:
+                webbrowser.open(url)
+            web.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            with app.executor.lock:
+                app.executor.offers.clear()
+            api.shutdown()
+            worker.join()
+            app.telemetry.flush()
 
 
 if __name__ == "__main__":
