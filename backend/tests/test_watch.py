@@ -85,6 +85,11 @@ class ListSink(StepSink):
 def make_watcher(system, clock, apps=("Safari",), dry_run=False, shot=None, poster=None, **kw):
     logs = []
     sink = ListSink()
+    extra = {k: kw.pop(k) for k in ("board", "notifier", "outcome") if k in kw}
+    if "hint" in kw:
+        from backend.watch.core import parse_hints
+
+        kw["hints"] = parse_hints(kw.pop("hint"))
     w = Watcher(
         WatchConfig(apps=list(apps), dry_run=dry_run, session_id="s-test", **kw),
         reader=system,
@@ -96,6 +101,7 @@ def make_watcher(system, clock, apps=("Safari",), dry_run=False, shot=None, post
         sink=sink,
         log=logs.append,
         async_post=False,
+        **extra,
     )
     return w, logs, sink
 
@@ -801,3 +807,543 @@ class CheckTests(unittest.TestCase):
         self.assertIn("Accessibility:    usable", out)
         self.assertIn("Screen Recording: NOT usable", out)
         self.assertNotIn("OFF", out)
+
+
+# ---------------------------------------------------------------- #63: matchable notices, notify, offer feed
+
+import http.client  # noqa: E402
+import json  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
+
+from backend.watch.core import case_id_from_text, hint_for, parse_hints, pick_case_id  # noqa: E402
+from backend.watch.offers import (  # noqa: E402
+    FeedServer,
+    Notifier,
+    OfferBoard,
+    OutcomePoster,
+    content_fingerprint,
+    notification_text,
+    short_reason,
+    strip_key_hint,
+)
+
+REPLY = "INV-204 Fern Workshop. Thanks for checking. We will pay this Friday, 11 December."
+OFFER = {
+    "decision": "offer", "kind": "offer", "case_id": "INV-204", "proposal_id": "prop-1",
+    "workflow_id": "invoice-follow-up", "routine_name": "Invoice follow-up",
+    "pill_text": "Follow up Mon 14 Dec? ⌥↑", "what": "Schedule follow-up: Mon 14 Dec",
+    "why": "Reply names a payment date (Fri 11 Dec) → follow up next workday. More detail here.",
+    "source_summary": "From 2 past runs", "evidence_quote": "We will pay this Friday, 11 December.",
+    "ghost_fields": [{"field_id": "followup-date", "label": "Follow-up", "value": "2026-12-14"}],
+}
+SILENT = {"decision": "stay_silent", "reason_silent": "reply_not_visible", "case_id": "INV-204", "pill_text": ""}
+
+
+class MatchableNoticeTests(unittest.TestCase):
+    def test_case_id_from_text_picks_the_case_shown_most(self):
+        rx = compile_case_regex(None)
+        self.assertEqual(case_id_from_text("INV-118 Alder\nINV-204 Fern\nFern Workshop / INV-204", rx), "INV-204")
+        self.assertEqual(case_id_from_text("INV-118 Alder\nINV-204 Fern", rx), "")  # cannot tell
+        self.assertEqual(case_id_from_text("nothing here", rx), "")
+
+    def test_pick_case_id_order_title_focus_text(self):
+        rx = compile_case_regex(None)
+        self.assertEqual(pick_case_id("Invoice INV-99", ("AXButton", "INV-204 Fern"), REPLY, rx), "INV-99")
+        self.assertEqual(pick_case_id("note.txt", ("AXButton", "INV-118 Alder"), REPLY, rx), "INV-118")
+        self.assertEqual(pick_case_id("note.txt", None, REPLY, rx), "INV-204")
+        self.assertEqual(pick_case_id("note.txt", None, "", rx), "")
+
+    def test_hints(self):
+        hints = parse_hints("invoice-follow-up, Numbers=log-new-orders ,")
+        self.assertEqual(hint_for(hints, "TextEdit"), "invoice-follow-up")
+        self.assertEqual(hint_for(hints, "numbers"), "log-new-orders")
+        self.assertEqual(hint_for(parse_hints(""), "TextEdit"), "")
+
+    def test_event_carries_app_title_and_routine_hint(self):
+        ev = build_notice_event("s", WindowState("TextEdit", "note.txt"), 2100, "INV-204",
+                                visible_text=REPLY, routine_hint="invoice-follow-up")
+        self.assertEqual((ev["app"], ev["window_title"], ev["routine_hint"]), ("TextEdit", "note.txt", "invoice-follow-up"))
+        self.assertEqual(ev["workflow_hint"], "unknown")  # closed enum; the hint rides in routine_hint
+        self.assertNotIn("routine_hint", build_notice_event("s", INV, 2100, "INV-204"))
+
+    def test_watcher_takes_case_id_from_text_when_title_has_none(self):
+        sys_, clock = TextSystem(app="TextEdit", title="note.txt"), FakeClock()
+        sys_.text = REPLY
+        posted = []
+        w, _, _ = make_watcher(sys_, clock, apps=("TextEdit",), hint="TextEdit=invoice-follow-up",
+                               poster=lambda ev: posted.append(ev) or SILENT)
+        drive(w, sys_, clock, pause_after_typing())
+        self.assertEqual(posted[0]["case_id"], "INV-204")
+        self.assertEqual(posted[0]["routine_hint"], "invoice-follow-up")
+
+    def test_real_brain_offers_for_desktop_text_and_stays_silent_without_it(self):
+        """In-process API (MOCK_MODE): the same text that was unknown_workflow without app/text now matches."""
+        os.environ["MOCK_MODE"] = "true"
+        from backend.api.server import PipApp
+
+        app = PipApp()
+        window = WindowState("TextEdit", "note.txt")
+        status, body = app.handle("POST", "/api/v1/notice", build_notice_event("s63", window, 2500, "INV-204", visible_text=REPLY))
+        self.assertEqual((status, body["decision"], body["workflow_id"]), (200, "offer", "invoice-follow-up"))
+        status, body = app.handle("POST", "/api/v1/notice", build_notice_event("s63b", window, 2500, ""))
+        self.assertEqual((body["decision"], body["reason_silent"]), ("stay_silent", "unknown_workflow"))
+
+    def test_dry_run_line_hides_title_and_text(self):
+        ev = build_notice_event("s", WindowState("Numbers", "Q3 salaries.numbers"), 2100, "", visible_text=REPLY)
+        line = describe_event(ev)
+        self.assertNotIn("salaries", line)
+        self.assertNotIn("Fern", line)
+        self.assertIn('"app": "Numbers"', line)
+
+    def test_decision_log_has_ids_and_lengths_only(self):
+        line = describe_decision("INV-204", OFFER)
+        self.assertEqual(line, "notice INV-204 -> offer (pill <24 chars>) routine=invoice-follow-up")
+        self.assertNotIn("14 Dec", line)
+
+
+class FakeRun:
+    def __init__(self, code=0, exc=None):
+        self.calls, self.code, self.exc = [], code, exc
+
+    def __call__(self, args, **kw):
+        self.calls.append(args)
+        if self.exc:
+            raise self.exc
+        return subprocess.CompletedProcess(args, self.code)
+
+
+class NotifyTests(unittest.TestCase):
+    def test_text_parts(self):
+        self.assertEqual(strip_key_hint("Follow up Mon 14 Dec? ⌥↑"), "Follow up Mon 14 Dec?")
+        self.assertEqual(strip_key_hint("Route to Fern? [Tab]"), "Route to Fern?")
+        self.assertEqual(strip_key_hint("No hint here"), "No hint here")
+        self.assertEqual(short_reason("One. Two."), "One.")
+        self.assertTrue(len(short_reason("x" * 300)) <= 90)
+        title, subtitle, body = notification_text(OFFER)
+        self.assertEqual((title, subtitle), ("Pip", "Invoice follow-up"))
+        self.assertEqual(body, "Follow up Mon 14 Dec?\nReply names a payment date (Fri 11 Dec) → follow up next workday.")
+
+    def test_text_goes_in_as_arguments_never_into_the_script(self):
+        run = FakeRun()
+        evil = dict(OFFER, pill_text='"; do shell script "rm -rf ~" --', routine_name="-e x")
+        self.assertEqual(Notifier(run=run, log=lambda s: None)(evil), 0)
+        args = run.calls[0]
+        self.assertEqual(args[0], "osascript")
+        sep = args.index("--")
+        script = " ".join(args[1:sep])
+        self.assertNotIn("rm -rf", script)
+        self.assertNotIn("-e x", script)
+        self.assertEqual(args[sep + 2:], ["Pip", "-e x"])
+        self.assertIn("rm -rf", args[sep + 1])
+
+    def test_silent_shows_nothing_and_duplicates_are_rate_limited(self):
+        run, t = FakeRun(), [0.0]
+        notify = Notifier(run=run, clock_s=lambda: t[0], gap_s=60, log=lambda s: None)
+        self.assertIsNone(notify(SILENT))
+        self.assertIsNone(notify(dict(OFFER, decision="stay_silent")))
+        self.assertEqual(notify(OFFER), 0)
+        t[0] = 30
+        self.assertIsNone(notify(OFFER))
+        self.assertEqual(notify(dict(OFFER, case_id="INV-118")), 0)
+        t[0] = 61
+        self.assertEqual(notify(OFFER), 0)
+        self.assertEqual(len(run.calls), 3)
+
+    def test_osascript_failure_is_tolerated_and_logs_no_text(self):
+        logs = []
+        self.assertIsNone(Notifier(run=FakeRun(exc=OSError("no osascript")), log=logs.append)(OFFER))
+        self.assertEqual(Notifier(run=FakeRun(code=1), log=logs.append)(OFFER), 1)
+        joined = "\n".join(logs)
+        self.assertNotIn("14 Dec", joined)
+        self.assertIn("osascript exit=1", joined)
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+def board(**kw):
+    logs = []
+    clock = Clock()
+    b = OfferBoard(session="11111111-2222-3333-4444-555555555555", clock_s=clock, log=logs.append, **kw)
+    return b, clock, logs
+
+
+W = ("TextEdit", "note.txt")
+FP = content_fingerprint(REPLY)
+
+
+class BoardTests(unittest.TestCase):
+    def test_publish_park_unpark(self):
+        b, _, _ = board()
+        oid = b.publish(OFFER, *W, FP, front=True)
+        snap = b.snapshot()
+        self.assertEqual(snap["current"]["offer_id"], oid)
+        self.assertEqual(snap["current"]["binding"], b.session + "/INV-204")
+        self.assertNotIn("evidence_quote", json.dumps(snap))  # screen quotes stay in the window
+        self.assertEqual(b.park_unless(("Safari", "x"), False), "left_window")
+        snap = b.snapshot()
+        self.assertIsNone(snap["current"])
+        self.assertEqual([p["offer_id"] for p in snap["parked"]], [oid])
+        self.assertEqual(set(snap["parked"][0]), {"offer_id", "revision", "case_id", "routine_name", "pill_text", "age_s"})
+        self.assertTrue(b.unpark(oid))
+        self.assertEqual(b.park_unless(W, True), "typing")
+        self.assertTrue(b.unpark(oid))
+        self.assertIsNone(b.park_unless(W, False))
+
+    def test_silent_results_are_not_offers(self):
+        b, _, _ = board()
+        self.assertEqual(b.publish(SILENT, *W, FP, front=True), "")
+        self.assertEqual(b.revision, 0)
+
+    def test_max_age_and_bounded_parked_list(self):
+        b, clock, _ = board(max_age_s=1800, max_parked=2)
+        first = b.publish(OFFER, *W, FP, front=False)
+        clock.t = 1000
+        for i in range(3):
+            b.publish(dict(OFFER, case_id=f"INV-{300 + i}"), "TextEdit", f"n{i}.txt", FP, front=False)
+        self.assertEqual(len(b.snapshot()["parked"]), 2)  # the oldest went first
+        self.assertIsNone(b.find(W))
+        clock.t = 2000
+        b.publish(OFFER, *W, FP, front=True)
+        clock.t = 2900
+        self.assertEqual(b.expire(), 2)  # the two parked from t=1000 are older than 30 min
+        self.assertIsNotNone(b.snapshot()["current"])
+        clock.t = 4000
+        b.expire()
+        self.assertIsNone(b.snapshot()["current"])
+        self.assertNotEqual(first, None)
+
+    def test_one_offer_per_window_and_invalidate(self):
+        b, _, _ = board()
+        a = b.publish(OFFER, *W, FP, front=True)
+        c = b.publish(OFFER, *W, "other", front=True)
+        self.assertNotEqual(a, c)
+        self.assertEqual(len(b.offers), 1)
+        self.assertTrue(b.invalidate(c, "content_changed"))
+        self.assertFalse(b.invalidate(c, "again"))
+
+    def test_actions_need_exact_offer_and_revision(self):
+        b, _, _ = board()
+        oid = b.publish(OFFER, *W, FP, front=True)
+        rev = b.snapshot()["current"]["revision"]
+        self.assertEqual(b.act("accept", oid, rev + 1)[0], 409)
+        self.assertEqual(b.act("accept", "offer-nope", rev)[0], 409)
+        self.assertEqual(b.act("launch", oid, rev)[0], 400)
+        self.assertEqual(b.act("accept", oid, "1")[0], 400)
+        b.park_unless(None, False)  # parked offers can still be answered from the list
+        status, body = b.act("accept", oid, rev)
+        self.assertEqual((status, body["mode"], body["case_id"]), (200, "accepted", "INV-204"))
+        self.assertEqual(b.act("accept", oid, rev)[0], 409)  # duplicate click
+        self.assertEqual(b.outcomes, [("INV-204", "prop-1", "accepted")])
+        oid2 = b.publish(OFFER, *W, FP, front=True)
+        self.assertEqual(b.act("waveOff", oid2, b.offers[oid2]["revision"])[1]["mode"], "dismissed")
+
+    def test_close_clears_and_wakes_waiters(self):
+        b, _, _ = board()
+        b.publish(OFFER, *W, FP, front=True)
+        rev = b.revision
+        out = []
+        t = threading.Thread(target=lambda: out.append(b.wait(rev, 5)))
+        t.start()
+        b.close("quit")
+        t.join(2)
+        self.assertTrue(out[0]["closed"])
+        self.assertIsNone(out[0]["current"])
+        self.assertEqual(b.publish(OFFER, *W, FP, front=True), "")
+
+    def test_board_logs_no_text(self):
+        b, _, logs = board()
+        oid = b.publish(OFFER, *W, FP, front=True)
+        b.park_unless(None, False)
+        b.act("dismiss", oid, b.offers[oid]["revision"])
+        joined = "\n".join(logs)
+        for secret in ("14 Dec", "Fern", "note.txt", "11 December"):
+            self.assertNotIn(secret, joined)
+
+
+class KeySystem(TextSystem):
+    """TextSystem with a keyboard idle reader (typing detection)."""
+
+    def __init__(self, **kw):
+        super().__init__(app="TextEdit", title="note.txt", **kw)
+        self.text = REPLY
+        self.key_idle = 60_000
+
+    def key_idle_ms(self):
+        return self.key_idle
+
+
+class OfferLoopTests(unittest.TestCase):
+    def setUp(self):
+        self.sys, self.clock = KeySystem(), FakeClock()
+        self.posted, self.answer = [], OFFER
+        self.run = FakeRun()
+        self.board = OfferBoard(session="11111111-2222-3333-4444-555555555555", clock_s=lambda: self.clock.t / 1000,
+                                log=lambda s: None)
+        self.w, self.logs, _ = make_watcher(
+            self.sys, self.clock, apps=("TextEdit",), cooldown_ms=0, board=self.board,
+            notifier=Notifier(run=self.run, log=lambda s: None),
+            poster=lambda ev: self.posted.append(ev) or dict(self.answer),
+        )
+
+    def pause(self):
+        return drive(self.w, self.sys, self.clock, pause_after_typing())
+
+    def tick(self, n=1, idle=5000):
+        drive(self.w, self.sys, self.clock, [idle] * n)
+
+    def current(self):
+        return self.board.snapshot()["current"]
+
+    def test_offer_becomes_current_and_notifies_once(self):
+        self.pause()
+        self.tick()
+        self.assertEqual(self.current()["state"]["proposal"]["case_id"], "INV-204")
+        self.assertEqual(len(self.run.calls), 1)
+
+    def test_silent_answer_shows_nothing(self):
+        self.answer = SILENT
+        self.pause()
+        self.tick()
+        self.assertIsNone(self.current())
+        self.assertEqual(self.board.snapshot()["parked"], [])
+        self.assertEqual(self.run.calls, [])
+
+    def test_leaving_parks_and_coming_back_unchanged_unparks_without_a_new_call(self):
+        self.pause()
+        self.tick()
+        oid = self.current()["offer_id"]
+        self.sys.app, self.sys.title = "Messages", "chat"
+        self.tick(3, idle=100)
+        self.assertIsNone(self.current())
+        self.assertEqual(self.board.snapshot()["parked"][0]["offer_id"], oid)
+        self.sys.app, self.sys.title = "TextEdit", "note.txt"
+        self.pause()  # activity + pause in the window again
+        self.assertEqual(self.current()["offer_id"], oid)
+        self.assertEqual(len(self.posted), 1)  # no new model call
+        self.assertEqual(len(self.run.calls), 1)  # no second notification
+
+    def test_coming_back_to_changed_content_ends_the_offer(self):
+        self.pause()
+        self.tick()
+        oid = self.current()["offer_id"]
+        self.sys.app, self.sys.title = "Messages", "chat"
+        self.tick(2, idle=100)
+        self.sys.app, self.sys.title = "TextEdit", "note.txt"
+        self.sys.text = REPLY.replace("this Friday, 11 December", "next week")
+        self.answer = SILENT
+        self.tick(1, idle=100)
+        self.assertNotIn(oid, self.board.offers)
+        self.pause()
+        self.assertEqual(len(self.posted), 2)  # the changed window is asked about again
+        self.assertIsNone(self.current())
+
+    def test_typing_in_the_window_hides_then_unchanged_shows_again(self):
+        self.pause()
+        self.tick()
+        oid = self.current()["offer_id"]
+        self.sys.key_idle = 100
+        self.tick(1, idle=100)
+        self.assertIsNone(self.current())  # quiet while typing
+        self.sys.key_idle = 5000
+        self.tick(1)
+        self.assertEqual(self.current()["offer_id"], oid)
+
+    def test_typing_that_changes_the_text_ends_the_offer(self):
+        self.pause()
+        self.tick()
+        oid = self.current()["offer_id"]
+        self.sys.key_idle = 100
+        self.tick(1, idle=100)
+        self.sys.text = REPLY + " Edited."
+        self.sys.key_idle = 5000
+        self.tick(1)
+        self.assertNotIn(oid, self.board.offers)
+
+    def test_answer_for_an_older_notice_is_dropped(self):
+        self.pause()
+        self.w._latest[("TextEdit", "note.txt")] = 99  # a newer notice for this window is out
+        self.w._on_result(self.posted[0], dict(OFFER, proposal_id="late"), 1, FP)
+        self.assertIn("dropped", self.logs[-1])
+
+    def test_answer_after_leaving_is_parked_not_dropped(self):
+        self.pause()  # fired + answered synchronously, published parked
+        self.sys.app, self.sys.title = "Messages", "chat"
+        self.tick(2, idle=100)
+        snap = self.board.snapshot()
+        self.assertIsNone(snap["current"])
+        self.assertEqual(len(snap["parked"]), 1)
+
+    def test_max_age_ends_a_parked_offer(self):
+        self.pause()
+        self.tick()
+        self.sys.app, self.sys.title = "Messages", "chat"
+        self.tick(1, idle=100)
+        self.clock.t += 31 * 60 * 1000
+        self.tick(1)
+        self.assertEqual(self.board.offers, {})
+
+    def test_dismiss_waves_off_and_forwards_outcome(self):
+        sent = []
+        self.w.outcome = lambda *a: sent.append(a)
+        self.pause()
+        self.tick()
+        cur = self.current()
+        status, body = self.board.act("dismiss", cur["offer_id"], cur["revision"])
+        self.w.on_feed_action(status, body)
+        for _ in range(50):
+            if sent:
+                break
+            threading.Event().wait(0.01)
+        self.assertIn("INV-204", self.w.waved_off)
+        self.assertEqual(sent, [("s-test", "INV-204", "prop-1", "dismissed")])
+
+    def test_run_end_clears_the_feed(self):
+        self.pause()
+        self.w.run(duration_s=0.01, sleep=lambda s: None)
+        self.assertTrue(self.board.closed)
+        self.assertEqual(self.board.offers, {})
+
+    def test_logs_hold_no_window_or_offer_text(self):
+        logs = []
+        self.board.log = logs.append
+        self.w.log = logs.append
+        self.w.config.verbose = True
+        self.pause()
+        self.tick()
+        joined = "\n".join(logs + self.logs)
+        for secret in ("14 Dec", "11 December", "Fern", "note.txt"):
+            self.assertNotIn(secret, joined)
+
+
+class FeedHttpTests(unittest.TestCase):
+    def setUp(self):
+        self.acts = []
+        self.board = OfferBoard(session="11111111-2222-3333-4444-555555555555", log=lambda s: None)
+        self.feed = FeedServer(self.board, 0, on_act=lambda s, b: self.acts.append(b), log=lambda s: None).start()
+        self.host = f"127.0.0.1:{self.feed.port}"
+
+    def tearDown(self):
+        self.feed.stop()
+
+    def req(self, method, path, body=None, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.feed.port, timeout=5)
+        h = {"Host": self.host}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            h["Content-Type"] = "application/json"
+        h.update(headers or {})
+        conn.request(method, path, body=data, headers=h)
+        resp = conn.getresponse()
+        out = (resp.status, json.loads(resp.read() or b"{}"), dict(resp.getheaders()))
+        conn.close()
+        return out
+
+    def test_get_long_poll_and_act(self):
+        status, snap, headers = self.req("GET", "/v1/offer")
+        self.assertEqual((status, snap["current"], snap["parked"]), (200, None, []))
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+        rev = snap["revision"]
+        threading.Timer(0.1, lambda: self.board.publish(OFFER, *W, FP, front=True)).start()
+        status, snap, _ = self.req("GET", f"/v1/offer?after={rev}&wait=5")
+        cur = snap["current"]
+        self.assertEqual(cur["state"]["proposal"]["pill_text"], OFFER["pill_text"])
+        bad = {"action": "accept", "offer_id": cur["offer_id"], "revision": cur["revision"] + 5}
+        self.assertEqual(self.req("POST", "/v1/act", bad)[0], 409)
+        ok = {"action": "accept", "offer_id": cur["offer_id"], "revision": cur["revision"]}
+        status, body, _ = self.req("POST", "/v1/act", ok)
+        self.assertEqual((status, body["mode"]), (200, "accepted"))
+        self.assertEqual(self.req("POST", "/v1/act", ok)[0], 409)
+        self.assertEqual(len(self.acts), 1)
+        self.assertIsNone(self.req("GET", "/v1/offer")[1]["current"])
+        t0 = time.monotonic()
+        snap = self.req("GET", "/v1/offer?after=999&wait=5&session=old-run")[1]  # watcher restarted
+        self.assertLess(time.monotonic() - t0, 2)
+        self.assertEqual(snap["session"], self.board.session)
+
+    def test_rejects_foreign_host_origin_and_simple_posts(self):
+        self.board.publish(OFFER, *W, FP, front=True)
+        self.assertEqual(self.req("GET", "/v1/offer", headers={"Host": "evil.example:80"})[0], 403)
+        self.assertEqual(self.req("GET", "/v1/offer", headers={"Origin": "https://evil.example"})[0], 403)
+        self.assertEqual(self.req("GET", "/v1/offer", headers={"Origin": "null"})[0], 403)
+        self.assertEqual(self.req("GET", "/v1/offer", headers={"Origin": f"http://{self.host}"})[0], 200)
+        self.assertEqual(self.req("GET", "/v1/offer", headers={"Host": f"localhost:{self.feed.port}"})[0], 200)
+        conn = http.client.HTTPConnection("127.0.0.1", self.feed.port, timeout=5)
+        conn.request("POST", "/v1/act", body=b"action=accept", headers={"Host": self.host, "Content-Type": "text/plain"})
+        self.assertEqual(conn.getresponse().status, 415)
+        conn.close()
+        self.assertEqual(self.req("OPTIONS", "/v1/act")[0], 405)
+        self.assertEqual(self.req("POST", "/v1/act", {"action": "accept"})[0], 400)
+        self.assertEqual(self.req("GET", "/v1/other")[0], 404)
+        self.assertEqual(self.acts, [])
+
+    def test_binds_loopback_only(self):
+        self.assertEqual(self.feed.httpd.server_address[0], "127.0.0.1")
+
+
+class OutcomeTests(unittest.TestCase):
+    def test_missing_route_404_is_tolerated(self):
+        seen = []
+
+        class H(BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802
+                seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            logs = []
+            code = OutcomePoster(f"http://127.0.0.1:{srv.server_address[1]}", log=logs.append)("s", "INV-204", "prop-1", "dismissed")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(code, 404)
+        self.assertEqual(seen, [{"session_id": "s", "case_id": "INV-204", "kind": "waved_off", "proposal_id": "prop-1"}])
+        self.assertIn("route missing", logs[0])
+
+    def test_unreachable_api_is_tolerated(self):
+        logs = []
+        self.assertIsNone(OutcomePoster("http://127.0.0.1:9", timeout_s=0.5, log=logs.append)("s", "C-1", "", "accepted"))
+
+
+class CliFeedTests(unittest.TestCase):
+    def test_bad_feed_port(self):
+        logs = []
+        code = cli.main(["--on", "--apps", "Safari", "--feed-port", "70000"], env={}, log=logs.append, system_factory=FakeSystem)
+        self.assertEqual(code, 2)
+
+    def test_feed_serves_while_running_and_closes_on_quit(self):
+        seen = []
+
+        def probe(feed):
+            conn = http.client.HTTPConnection("127.0.0.1", feed.port, timeout=5)
+            conn.request("GET", "/v1/offer", headers={"Host": f"127.0.0.1:{feed.port}"})
+            seen.append(json.loads(conn.getresponse().read()))
+            conn.close()
+            seen.append(feed)
+
+        logs = []
+        code = cli.main(
+            ["--on", "--apps", "Safari", "--dry-run", "--feed-port", "0", "--notify", "--duration", "0.05",
+             "--interval-ms", "50", "--hint", "invoice-follow-up"],
+            env={}, log=logs.append, system_factory=FakeSystem, notify_run=FakeRun(), on_feed=probe,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(seen[0]["current"], None)
+        self.assertTrue(seen[1].board.closed)
+        self.assertTrue(any("Offer feed: http://127.0.0.1:" in line for line in logs))
+        self.assertTrue(any("notifications on, feed on" in line for line in logs))

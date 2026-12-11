@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
+import subprocess
 import sys
+import threading
 import time
 import uuid
 from typing import Callable, Dict, List, Optional, Tuple
@@ -22,6 +25,15 @@ from backend.watch.core import (
     check_base_url,
     default_base_url,
     parse_apps,
+    parse_hints,
+)
+from backend.watch.offers import (
+    DEFAULT_NOTIFY_GAP_S,
+    DEFAULT_MAX_AGE_S,
+    FeedServer,
+    Notifier,
+    OfferBoard,
+    OutcomePoster,
 )
 
 OFF_MSG = "Pip watch is OFF. Start it with --on or PIP_WATCH=1 (see backend/watch/README.md)."
@@ -55,6 +67,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--no-screenshots", action="store_true", help="text only, never a screenshot")
     p.add_argument("--check", action="store_true", help="show which permissions this launcher has, then exit")
+    p.add_argument(
+        "--hint", default="",
+        help='routine id when the window cannot say it, e.g. "invoice-follow-up" or "TextEdit=invoice-follow-up"',
+    )
+    p.add_argument("--notify", action="store_true", help="show offers as macOS notifications (osascript)")
+    p.add_argument("--notify-gap-s", type=float, default=DEFAULT_NOTIFY_GAP_S, help="same offer not shown twice within")
+    p.add_argument("--feed-port", type=int, default=None, help="serve the current offer on 127.0.0.1:N (0 = any free port)")
+    p.add_argument("--offer-max-age-s", type=float, default=DEFAULT_MAX_AGE_S,
+                   help="an unanswered offer ends after this (parked or not); default 30 min")
     return p
 
 
@@ -64,6 +85,8 @@ def main(
     log: Callable[[str], None] = print,
     system_factory: Optional[Callable[[], object]] = None,
     responsible: Optional[Callable[[], Tuple[int, str]]] = None,
+    notify_run: Optional[Callable] = None,
+    on_feed: Optional[Callable[[FeedServer], None]] = None,
 ) -> int:
     args = build_parser().parse_args(argv)
     env = dict(os.environ if env is None else env)
@@ -80,6 +103,9 @@ def main(
         base_url = check_base_url(args.api or default_base_url(env), args.allow_remote)
     except ValueError as exc:
         log(f"Pip watch: {exc}")
+        return 2
+    if args.feed_port is not None and not 0 <= args.feed_port <= 65535:
+        log("Pip watch: --feed-port must be 0..65535")
         return 2
 
     system_factory = system_factory or mac_system_factory(log)
@@ -116,8 +142,13 @@ def main(
         verbose=args.verbose,
         min_text_chars=args.min_text_chars,
         no_screenshots=args.no_screenshots,
+        hints=parse_hints(args.hint),
     )
     shot = ScreencaptureShot(args.max_px, args.jpeg_quality) if (screen_ok and not args.no_screenshots) else None
+    board = OfferBoard(max_age_s=args.offer_max_age_s, log=log) if args.feed_port is not None else None
+    notifier = None
+    if args.notify:
+        notifier = Notifier(run=notify_run or subprocess.run, gap_s=args.notify_gap_s, log=log)
     watcher = Watcher(
         config,
         reader=system,
@@ -127,11 +158,44 @@ def main(
         screenshot=shot,
         poster=HttpPoster(base_url),
         log=log,
+        board=board,
+        notifier=notifier,
+        outcome=OutcomePoster(base_url, log=log) if board is not None else None,
     )
+    feed = None
+    if board is not None:
+        try:
+            feed = FeedServer(board, args.feed_port, on_act=watcher.on_feed_action, log=log).start()
+        except OSError as exc:
+            log(f"Pip watch: cannot open the offer feed on 127.0.0.1:{args.feed_port} ({exc.strerror or exc})")
+            return 2
+        log(f"Offer feed: http://127.0.0.1:{feed.port}/v1/offer (session {board.session}); loopback only.")
+        if on_feed is not None:
+            on_feed(feed)
     mode = "dry-run (text read locally; no screenshots, no posting)" if args.dry_run else f"posting to {base_url}/api/v1/notice"
-    log(f"Pip watch ON for {', '.join(apps)}; pause {watcher.detector.pause_ms} ms; {mode}. Ctrl-C stops.")
-    watcher.run(duration_s=args.duration)
+    extras = "".join([", notifications on" if notifier else "", ", feed on" if feed else ""])
+    log(f"Pip watch ON for {', '.join(apps)}; pause {watcher.detector.pause_ms} ms; {mode}{extras}. Ctrl-C stops.")
+    previous = stop_on_term()
+    try:
+        watcher.run(duration_s=args.duration)
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
+        if feed is not None:
+            feed.stop()
     return 0
+
+
+def stop_on_term():
+    """SIGTERM (how a desktop shell stops us) quits like Ctrl-C: the feed says closed, offers end.
+    Returns the previous handler (None off the main thread)."""
+    if threading.current_thread() is not threading.main_thread():
+        return None
+
+    def handler(signum, frame):
+        raise KeyboardInterrupt
+
+    return signal.signal(signal.SIGTERM, handler)
 
 
 def mac_system_factory(log: Callable[[str], None]) -> Optional[Callable[[], object]]:

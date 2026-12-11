@@ -1,0 +1,485 @@
+"""What the watcher does with the brain's answer: offers (one current, some parked),
+a macOS notification, and a loopback feed for the desktop pill.
+
+Pure Python stdlib. No macOS calls except `osascript` in Notifier (injectable),
+so this file is tested on Linux. The watcher never executes anything: accept and
+dismiss are only recorded, exposed on the feed and forwarded to the API's
+outcome route (if it exists).
+
+Shape follows the Chrome receiver in desktop-shell (PR #61): the current offer is
+{offer_id, revision, binding: "<session>/<case_id>", state} or null; an action names
+the exact offer and revision it answers, and anything else is refused (409).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from collections import OrderedDict
+from typing import Callable, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, urlsplit
+
+OFFER_DECISIONS = ("offer", "ask_mid_run")
+DEFAULT_MAX_AGE_S = 1800.0  # an offer nobody answered ends after 30 min
+DEFAULT_MAX_PARKED = 5  # parked offers kept; the oldest goes first
+DEFAULT_NOTIFY_GAP_S = 60.0  # the same offer is not shown twice within this time
+MAX_WAIT_S = 30.0  # long-poll cap
+MAX_BODY = 4096
+ACTIONS = {"accept": "accepted", "dismiss": "dismissed", "waveOff": "dismissed"}  # waveOff: Chrome receiver name
+OUTCOME_KIND = {"accepted": "accepted", "dismissed": "waved_off"}  # contracts OutcomeEvent.kind
+LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
+
+# "Follow up Mon 14 Dec? ⌥↑" -> "Follow up Mon 14 Dec?" (key hints belong to the pill, not a notification)
+_KEY_HINT = re.compile(r"\s*(?:[⌥⌘⇧⌃]+\s*\S{1,3}|\[[^\]\n]{1,12}\])\s*$")
+
+
+def strip_key_hint(pill: str) -> str:
+    return _KEY_HINT.sub("", pill or "").strip()
+
+
+def short_reason(text: str, limit: int = 90) -> str:
+    """First sentence of `why`, one line, at most `limit` chars."""
+    line = " ".join((text or "").split())
+    m = re.search(r"[.!?](?:\s|$)", line)
+    if m:
+        line = line[: m.start() + 1]
+    return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
+
+
+def content_fingerprint(text: str) -> str:
+    """What an offer is bound to: the window's text only (focus moves do not end an offer)."""
+    return hashlib.sha1((text or "").encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def window_binding(app: str, title: str, fp: str) -> str:
+    """Opaque id of the window state an offer was made for (no text)."""
+    return hashlib.sha1(f"{app}\n{title}\n{fp}".encode("utf-8", "replace")).hexdigest()[:12]
+
+
+def is_offer(result: Dict[str, object]) -> bool:
+    return result.get("decision") in OFFER_DECISIONS and bool(result.get("pill_text"))
+
+# ---------------------------------------------------------------- offers: current + parked
+
+
+class OfferBoard:
+    """Offers the brain made, each bound to its window + case + content fingerprint.
+
+    At most one offer is `current` (its window is in front and the user is not typing
+    there). Leaving the window or typing in it PARKS the offer: hidden from the
+    foreground, still listed. Coming back to the same window with unchanged content
+    makes it current again (no new model call; the watcher checks the fingerprint).
+    An offer ends only when its window's content changed, it was accepted or
+    dismissed, it is older than max_age_s, too many are parked, or the watcher quits.
+
+    `revision` is the board's change counter (never resets in one run; for long-poll).
+    Each offer keeps the revision it was published at: an action must name
+    offer_id + that revision, anything else is stale (409). Thread-safe.
+    """
+
+    def __init__(self, session: Optional[str] = None, clock_s: Callable[[], float] = time.monotonic,
+                 max_age_s: float = DEFAULT_MAX_AGE_S, max_parked: int = DEFAULT_MAX_PARKED,
+                 log: Callable[[str], None] = print):
+        self.session = session or str(uuid.uuid4())
+        self.clock_s = clock_s
+        self.max_age_s = max(1.0, float(max_age_s))
+        self.max_parked = max(0, int(max_parked))
+        self.log = log
+        self.revision = 0
+        self.offers: "OrderedDict[str, Dict[str, object]]" = OrderedDict()  # oldest first
+        self.current_id: Optional[str] = None
+        self.closed = False
+        self.outcomes: List[Tuple[str, str, str]] = []  # (case_id, proposal_id, mode): ids only
+        self._cond = threading.Condition()
+
+    # -- internal (call with the lock held)
+    def _bump(self) -> int:
+        self.revision += 1
+        self._cond.notify_all()
+        return self.revision
+
+    def _drop(self, offer_id: str, reason: str) -> Optional[Dict[str, object]]:
+        off = self.offers.pop(offer_id, None)
+        if off is None:
+            return None
+        if self.current_id == offer_id:
+            self.current_id = None
+        self._bump()
+        self.log(f"[feed] offer {offer_id} case={off['case_id']} ended ({reason}) rev={self.revision}")
+        return off
+
+    def _trim_parked(self) -> None:
+        parked = [oid for oid in self.offers if oid != self.current_id]
+        for oid in parked[: max(0, len(parked) - self.max_parked)]:
+            self._drop(oid, "too_many_parked")
+
+    # -- writes
+    def publish(self, result: Dict[str, object], app: str, title: str, content_fp: str, front: bool) -> str:
+        """Store a brain offer for window (app, title) with this content. -> offer_id ('' if refused)."""
+        if not is_offer(result):
+            return ""
+        case_id = str(result.get("case_id") or "")
+        proposal = {
+            "proposal_id": str(result.get("proposal_id") or ""),
+            "case_id": case_id,
+            "decision": str(result.get("decision")),
+            "kind": str(result.get("kind") or ""),
+            "routine_name": str(result.get("routine_name") or ""),
+            "pill_text": str(result.get("pill_text") or ""),
+            "what": str(result.get("what") or ""),
+            "why": str(result.get("why") or ""),
+            "source_summary": str(result.get("source_summary") or ""),
+            "requires_send_confirmation": bool(result.get("requires_send_confirmation")),
+            "ghost_fields": [
+                {k: str(g.get(k) or "") for k in ("field_id", "label", "value")}
+                for g in (result.get("ghost_fields") or []) if isinstance(g, dict)
+            ][:4],
+            # evidence_quote is left out on purpose: it quotes the window, which stays in the window.
+        }
+        with self._cond:
+            if self.closed:
+                return ""
+            for oid, off in list(self.offers.items()):  # one offer per window state
+                if off["window_key"] == (app, title):
+                    self._drop(oid, "replaced")
+            offer_id = "offer-" + uuid.uuid4().hex[:12]
+            rev = self._bump()
+            self.offers[offer_id] = {
+                "offer_id": offer_id,
+                "revision": rev,
+                "binding": f"{self.session}/{case_id}",
+                "case_id": case_id,
+                "window_key": (app, title),
+                "content_fp": content_fp,
+                "window": window_binding(app, title, content_fp),
+                "since_s": self.clock_s(),
+                "proposal": proposal,
+            }
+            if front:
+                self.current_id = offer_id
+            self._trim_parked()
+        state = "current" if front else "parked"
+        self.log(f"[feed] offer {offer_id} case={case_id} {state} rev={rev} pill=<{len(proposal['pill_text'])} chars>")
+        return offer_id
+
+    def park_unless(self, key: Optional[Tuple[str, str]], typing: bool) -> Optional[str]:
+        """Hide the current offer if its window is not in front or the user types there."""
+        with self._cond:
+            off = self.offers.get(self.current_id) if self.current_id else None
+            if off is None:
+                return None
+            if off["window_key"] == key and not typing:
+                return None
+            self.current_id = None
+            rev = self._bump()
+            reason = "typing" if off["window_key"] == key else "left_window"
+        self.log(f"[feed] offer {off['offer_id']} parked ({reason}) rev={rev}")
+        return reason
+
+    def unpark(self, offer_id: str) -> bool:
+        with self._cond:
+            if offer_id not in self.offers or self.current_id == offer_id or self.closed:
+                return False
+            self.current_id = offer_id
+            self.offers.move_to_end(offer_id)
+            rev = self._bump()
+        self.log(f"[feed] offer {offer_id} current again rev={rev}")
+        return True
+
+    def find(self, key: Optional[Tuple[str, str]]) -> Optional[Dict[str, object]]:
+        """The live offer for window (app, title), current or parked."""
+        with self._cond:
+            for off in self.offers.values():
+                if off["window_key"] == key:
+                    return dict(off)
+        return None
+
+    def invalidate(self, offer_id: str, reason: str) -> bool:
+        with self._cond:
+            return self._drop(offer_id, reason) is not None
+
+    def expire(self) -> int:
+        """Drop offers older than max_age_s. -> how many."""
+        now = self.clock_s()
+        with self._cond:
+            old = [oid for oid, off in self.offers.items() if now - float(off["since_s"]) > self.max_age_s]
+            for oid in old:
+                self._drop(oid, "max_age")
+        return len(old)
+
+    def act(self, action: object, offer_id: object, revision: object) -> Tuple[int, Dict[str, object]]:
+        """-> (http status, body). Only a live offer named by its exact offer_id + revision counts."""
+        mode = ACTIONS.get(action) if isinstance(action, str) else None
+        if mode is None or not isinstance(offer_id, str) or type(revision) is not int:
+            return 400, {"error": "expected {action: accept|dismiss, offer_id: str, revision: int}"}
+        with self._cond:
+            off = self.offers.get(offer_id)
+            if off is None or off["revision"] != revision or self.closed:
+                live = self.revision
+                off = None
+            else:
+                self._drop(offer_id, mode)
+                proposal = dict(off["proposal"])
+                self.outcomes.append((proposal["case_id"], proposal["proposal_id"], mode))
+                live = self.revision
+        if off is None:
+            self.log(f"[feed] {action} {offer_id} rev={revision} refused: stale")
+            return 409, {"error": "stale", "revision": live}
+        return 200, {"ok": True, "revision": live, "mode": mode, "offer_id": offer_id,
+                     "case_id": proposal["case_id"], "proposal_id": proposal["proposal_id"]}
+
+    def close(self, reason: str = "quit") -> None:
+        with self._cond:
+            for oid in list(self.offers):
+                self._drop(oid, reason)
+            self.closed = True
+            self._cond.notify_all()
+
+    # -- reads
+    def snapshot(self) -> Dict[str, object]:
+        with self._cond:
+            return self._snapshot()
+
+    def _snapshot(self) -> Dict[str, object]:
+        now = self.clock_s()
+        current = None
+        parked = []
+        for oid, off in self.offers.items():
+            age = round(now - float(off["since_s"]), 1)
+            if oid == self.current_id:
+                current = {
+                    "offer_id": oid,
+                    "revision": off["revision"],
+                    "binding": off["binding"],
+                    "window": off["window"],
+                    "age_s": age,
+                    "expires_in_s": round(max(0.0, self.max_age_s - age), 1),
+                    "state": {"mode": "offer", "watching": True, "executes": False,
+                              "proposal": dict(off["proposal"])},
+                }
+            else:
+                p = off["proposal"]
+                parked.append({"offer_id": oid, "revision": off["revision"], "case_id": off["case_id"],
+                               "routine_name": p["routine_name"], "pill_text": p["pill_text"], "age_s": age})
+        parked.reverse()  # newest first
+        return {"session": self.session, "revision": self.revision, "closed": self.closed,
+                "current": current, "parked": parked}
+
+    def wait(self, after: int, timeout_s: float) -> Dict[str, object]:
+        """Return as soon as revision > after (or closed), else after timeout_s."""
+        deadline = time.monotonic() + max(0.0, min(MAX_WAIT_S, timeout_s))
+        with self._cond:
+            while self.revision <= after and not self.closed:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                self._cond.wait(left)
+            return self._snapshot()
+
+# ---------------------------------------------------------------- macOS notification
+
+_OSA = ["-e", "on run argv",
+        "-e", "display notification (item 1 of argv) with title (item 2 of argv) subtitle (item 3 of argv)",
+        "-e", "end run"]
+
+
+def notification_text(result: Dict[str, object]) -> Tuple[str, str, str]:
+    """(title, subtitle, body) for an offer: Pip / routine name / pill without key hint + reason."""
+    pill = strip_key_hint(str(result.get("pill_text") or ""))
+    reason = short_reason(str(result.get("why") or ""))
+    body = pill + ("\n" + reason if reason and reason != pill else "")
+    return "Pip", str(result.get("routine_name") or ""), body
+
+
+class Notifier:
+    """`display notification` via osascript. Text goes in as argv, never into the script."""
+
+    def __init__(self, run=subprocess.run, clock_s: Callable[[], float] = time.monotonic,
+                 gap_s: float = DEFAULT_NOTIFY_GAP_S, log: Callable[[str], None] = print):
+        self.run = run
+        self.clock_s = clock_s
+        self.gap_s = max(0.0, float(gap_s))
+        self.log = log
+        self._last: Dict[str, float] = {}
+        self.shown = 0
+
+    def __call__(self, result: Dict[str, object]) -> Optional[int]:
+        """Show one offer. -> osascript exit code, or None if nothing was shown."""
+        if not is_offer(result):
+            return None
+        title, subtitle, body = notification_text(result)
+        key = hashlib.sha1(f"{result.get('case_id')}\n{body}".encode("utf-8", "replace")).hexdigest()
+        now = self.clock_s()
+        if now - self._last.get(key, -1e18) < self.gap_s:
+            self.log(f"[notify] duplicate for {result.get('case_id')} skipped")
+            return None
+        self._last = {k: t for k, t in self._last.items() if now - t < self.gap_s}  # stay bounded
+        self._last[key] = now
+        try:
+            done = self.run(["osascript", *_OSA, "--", body, title, subtitle],
+                            capture_output=True, timeout=5, check=False)
+            code = int(getattr(done, "returncode", 1))
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.log(f"[notify] osascript failed: {type(exc).__name__}")
+            return None
+        self.shown += code == 0
+        self.log(f"[notify] {result.get('case_id')} body=<{len(body)} chars> osascript exit={code}")
+        return code
+
+
+# ---------------------------------------------------------------- outcome forwarding
+
+
+class OutcomePoster:
+    """POST /api/v1/outcome (contracts OutcomeEvent). A missing route (404) is fine today."""
+
+    def __init__(self, base_url: str, timeout_s: float = 5.0, log: Callable[[str], None] = print):
+        self.url = base_url.rstrip("/") + "/api/v1/outcome"
+        self.timeout_s = timeout_s
+        self.log = log
+
+    def __call__(self, session_id: str, case_id: str, proposal_id: str, mode: str) -> Optional[int]:
+        body = {"session_id": session_id, "case_id": case_id, "kind": OUTCOME_KIND.get(mode, mode)}
+        if proposal_id:
+            body["proposal_id"] = proposal_id
+        req = urllib.request.Request(self.url, data=json.dumps(body).encode("utf-8"), method="POST",
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:  # noqa: S310 (loopback checked)
+                status = resp.status
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+        except (OSError, ValueError) as exc:
+            self.log(f"[feed] outcome {case_id} not forwarded: {type(exc).__name__}")
+            return None
+        note = " (route missing; recorded locally only)" if status == 404 else ""
+        self.log(f"[feed] outcome {case_id} {body['kind']} -> HTTP {status}{note}")
+        return status
+
+
+# ---------------------------------------------------------------- loopback feed
+
+
+def _loopback_host(value: str, port: int) -> bool:
+    return value in {f"{name}:{port}" for name in LOOPBACK_NAMES}
+
+
+def _loopback_origin(origin: str) -> bool:
+    parts = urlsplit(origin)
+    return parts.scheme in ("http", "https") and parts.hostname in ("127.0.0.1", "localhost", "::1")
+
+
+def make_handler(board: OfferBoard, on_act: Callable[[int, Dict[str, object]], None],
+                 log: Callable[[str], None] = print):
+    class FeedHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        server_version = "pip-watch-feed"
+        sys_version = ""
+
+        def _guard(self) -> bool:
+            port = self.server.server_address[1]
+            if not _loopback_host(self.headers.get("Host", ""), port):
+                self._send(403, {"error": "host not allowed"})  # DNS rebinding
+                return False
+            origin = self.headers.get("Origin")
+            if origin is not None and not _loopback_origin(origin):
+                self._send(403, {"error": "origin not allowed"})  # web pages, file:// and "null"
+                return False
+            return True
+
+        def _send(self, status: int, body: Dict[str, object]) -> None:
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if status >= 400:  # an unread body must not be parsed as the next request
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()  # no Access-Control-Allow-Origin: browsers cannot read this cross-origin
+            self.wfile.write(data)
+
+        def do_GET(self):  # noqa: N802
+            if not self._guard():
+                return
+            url = urlsplit(self.path)
+            if url.path != "/v1/offer":
+                self._send(404, {"error": "unknown route"})
+                return
+            q = parse_qs(url.query)
+            try:
+                after = int(q.get("after", ["-1"])[0])
+                wait = float(q.get("wait", ["0"])[0])
+            except ValueError:
+                self._send(400, {"error": "after and wait must be numbers"})
+                return
+            same_run = q.get("session", [board.session])[0] == board.session  # a restarted watcher answers at once
+            snap = board.wait(after, wait) if wait > 0 and after >= 0 and same_run else board.snapshot()
+            self._send(200, snap)
+
+        def do_POST(self):  # noqa: N802
+            if not self._guard():
+                return
+            if urlsplit(self.path).path != "/v1/act":
+                self._send(404, {"error": "unknown route"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = -1
+            if length < 0 or length > MAX_BODY:
+                self._send(413, {"error": "body too large"})
+                return
+            raw = self.rfile.read(length)
+            if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+                self._send(415, {"error": "send application/json"})  # forces a CORS preflight in browsers
+                return
+            try:
+                body = json.loads(raw.decode("utf-8") or "{}")
+            except (UnicodeDecodeError, ValueError):
+                body = None
+            if not isinstance(body, dict):
+                self._send(400, {"error": "expected a JSON object"})
+                return
+            status, out = board.act(body.get("action"), body.get("offer_id"), body.get("revision"))
+            self._send(status, out)
+            if status == 200:
+                on_act(status, out)
+
+        def do_OPTIONS(self):  # noqa: N802  (no CORS preflight is ever granted)
+            self._send(405, {"error": "no cross-origin access"})
+
+        def log_message(self, *args):  # paths and clients stay out of the log
+            pass
+
+    return FeedHandler
+
+
+class FeedServer:
+    """Loopback-only HTTP feed. Port 0 picks a free port (see .port)."""
+
+    def __init__(self, board: OfferBoard, port: int, on_act: Callable[[int, Dict[str, object]], None] = lambda s, b: None,
+                 log: Callable[[str], None] = print):
+        self.board = board
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", int(port)), make_handler(board, on_act, log))
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        self._thread = threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
+
+    def start(self) -> "FeedServer":
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self.board.close("quit")
+        self.httpd.shutdown()
+        self.httpd.server_close()
