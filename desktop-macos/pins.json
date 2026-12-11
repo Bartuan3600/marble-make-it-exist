@@ -1,0 +1,16 @@
+{
+  "electron": {
+    "base": "https://github.com/electron/electron/releases/download/v45.7.0/",
+    "checksums": "SHASUMS256.txt",
+    "digest": "a04d985a0c34bad2136546036f81829eeed663423886b7cfab46595ea42da4fd",
+    "x64": ["electron-v45.7.0-darwin-x64.zip", "1c1610dd4f2176690ad8b89a4db62f1beef155c05db372bd5c5c4493f5bc3091"],
+    "arm64": ["electron-v45.7.0-darwin-arm64.zip", "6ccded869a1211225ae94258a0988429fe02aedbdafd979e09fb91c9445a01b3"]
+  },
+  "python": {
+    "base": "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/",
+    "checksums": "SHA256SUMS",
+    "digest": "e05f56ba039170d4c6353b8afa5511f4edda3be7bea13c8650676c52c6854133",
+    "x64": ["cpython-3.13.18+20261211-x86_64-apple-darwin-pgo+lto-full.tar.zst", "0ac89dc5f62234ffb2108a2447056c1dd57814750f902b10451d37d729f5a0da"],
+    "arm64": ["cpython-3.13.18+20261211-aarch64-apple-darwin-pgo+lto-full.tar.zst", "7fd2e4d0fee46ba2d4d4d26aae9259fb3934a6da412c6e8bb4978eec3fea486b"]
+  }
+}
