@@ -139,11 +139,14 @@ function buildTutorial() {
   T.pillActions = h("span", { class: "pip-actions" });
   T.pill = h("div", { class: "pip-pill", "data-pip-pill": "", role: "status", "aria-live": "polite" }, T.pillText, T.pillHint, T.pillBadge, T.pillActions);
   T.mascotWrap = h("button", { type: "button", class: "pip-mascot-btn", "aria-label": "Pip: open or close details", onclick: () => dispatch(state.card ? { type: "closeCard" } : { type: "review" }) }, buildMascot());
-  T.row = h("div", { class: "pip-row" }, T.mascotWrap, T.pill);
+  // Calm ambient pill: the bar never disappears. It rests here while the offer pill has nothing to say (Watch off / watching quietly).
+  T.ambientText = h("span", { class: "pip-text", text: "Watch off · Pip is asleep" });
+  T.ambient = h("div", { class: "site-pill tut-ambient", role: "status", "aria-live": "polite" }, T.ambientText);
+  T.row = h("div", { class: "pip-row" }, T.mascotWrap, T.pill, T.ambient);
   T.stage = h("div", { class: "pip-stage tut-dock", "data-mascot": "sleeping" }, T.card, T.row);
   T.watching = false;
   // The tutorial Pip is the real thing: spring-driven mascot that jumps up with a salto when Watch turns on and sinks away when it turns off.
-  T.live = attachLive({ dock: T.stage, row: T.row, mascot: T.mascotWrap.querySelector(".pip-mascot"), watching: false });
+  T.live = attachLive({ dock: T.stage, row: T.row, mascot: T.mascotWrap.querySelector(".pip-mascot"), watching: false, restOnSleep: true });
   T.reset = h("button", { type: "button", class: "btn ghost small", "data-act": "reset", text: "Reset", onclick: () => { clearTimeout(saveTimer); dispatch({ type: "reset" }); } });
 
   root.append(h("div", { class: "tutorial" },
@@ -234,6 +237,8 @@ function renderTutorial() {
 
   const pv = pillView(s);
   T.pill.hidden = !pv.visible;
+  T.ambient.hidden = pv.visible;
+  T.ambientText.textContent = s.watch ? "Watching · ready" : "Watch off · Pip is asleep";
   T.pillText.textContent = pv.text;
   T.pillBadge.hidden = !pv.badge; T.pillBadge.textContent = pv.badge || "";
   T.pillHint.hidden = !pv.hint; T.pillHint.textContent = pv.hint || "";

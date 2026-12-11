@@ -36,12 +36,28 @@ const pillRow = $("pill").querySelector(".pip-row");
 const pillMascot = buildMascot(document);
 pillMascot.id = "peek";
 pillRow.prepend(pillMascot);
-const pillLive = attachLivePip({ dock: $("pill"), row: pillRow, mascot: pillMascot, watching: true });
-function showPill() {
-  $("pill").hidden = false;
-  pillLive.state("peek");
+const pillLive = attachLivePip({ dock: $("pill"), row: pillRow, mascot: pillMascot, watching: false, restOnSleep: true });
+// The bar never disappears: it is a calm ambient status (Watch off · asleep / Watching · ready) and expands into the offer when one arrives.
+function syncPill() {
+  const offer = stage === "offer", sleepy = !watching;
+  $("offer").hidden = $("dismiss").hidden = !offer;
+  $("ambient").hidden = offer;
+  const text = !watching ? "Watch off · Pip is asleep"
+    : stage === "idle" ? "Watching · ready"
+    : stage === "preview" ? "Reviewing the suggestion · Esc to dismiss"
+    : stage === "receipt" ? "Saved · all done"
+    : stage === "ask" ? "Waiting for your choice"
+    : "Pip is working…";
+  if (!offer) $("ambient").textContent = text;
+  const mood = sleepy ? "sleeping" : offer ? "peek" : stage === "idle" ? "idle" : stage === "preview" ? "peek"
+    : stage === "receipt" ? "done" : stage === "ask" ? "asking" : "working";
+  const was = $("pill").dataset.mascot;
+  pillLive.state(mood);
+  if (mood === "done" && was !== "done") pillLive.salto();
+  $("pill").dataset.state = offer ? "offer" : "ambient";
   pillLive.invalidate();
 }
+function setStage(next) { stage = next; syncPill(); }
 
 async function api(path, body) {
   const response = await fetch("/api/v1/" + path, body === undefined ? {} : {
@@ -81,7 +97,7 @@ function panel(pose, title, copy, options = [], quote = "") {
 }
 
 function idle() {
-  stage = "idle";
+  setStage("idle");
   if (!watching) {
     panel("sleeping", "Pip is asleep", "Turn on watching to let Pip notice a task in this practice desk. You decide what gets saved.");
   } else if (purchase) {
@@ -107,7 +123,7 @@ function reset(waveOff = false) {
   }
   clearPreview();
   proposal = null;
-  $("pill").hidden = $("monitor").hidden = true;
+  $("monitor").hidden = true;
   idle();
 }
 
@@ -146,10 +162,9 @@ const detector = createNoticeDetector({
       const next = await api("notice", event);
       if (version !== generation || caseId() !== event.case_id || next.decision === "stay_silent") return;
       proposal = next;
-      stage = "offer";
+      setStage("offer");
       detector.setOfferActive(next.case_id);
       $("offer").textContent = purchase ? "Review " + next.case_id + "?" : shortPill(next.pill_text);
-      showPill();
       expiry = setTimeout(() => {
         detector.startCooldown(next.case_id);
         reset();
@@ -163,8 +178,7 @@ const detector = createNoticeDetector({
 function preview() {
   if (stage !== "offer") return;
   clearTimeout(expiry);
-  stage = "preview";
-  $("pill").hidden = true;
+  setStage("preview");
   if (!purchase) {
     const suggestion = proposal.ghost_fields[0];
     const input = findGhostElement(desk(), suggestion.field_id);
@@ -221,7 +235,7 @@ async function execute(answer) {
     Object.assign(edited_values, ghost.session.values());
     clearPreview();
   }
-  stage = "running";
+  setStage("running");
   panel("working", "Working on " + case_id, "You can stop at any time.");
   const steps = element("ol", "");
   steps.id = "live-steps";
@@ -265,7 +279,7 @@ async function execute(answer) {
 
 async function update(path, body) {
   if (stage === "updating") return;
-  stage = "updating";
+  setStage("updating");
   const version = generation;
   try {
     const result = await api(path, body);
@@ -279,10 +293,10 @@ function receipt(result, answer) {
   $("monitor").hidden = true;
   if (result.status === "failed") return fail(new Error(result.receipt_text));
   if (result.case_id !== caseId()) return reset();
-  stage = "receipt";
+  setStage("receipt");
   $("mode").textContent = result.driver;
   if (result.status === "needs_user_input") {
-    stage = "ask";
+    setStage("ask");
     const choices = ["Vendor review", "Budget review", "Purchasing"].map(q => [q, () => execute(q)]);
     panel("handup", result.mid_run_question, "Choose a queue for this request only.",
           [...choices, ["Dismiss", () => reset(true)]], proposal.evidence_quote);
@@ -375,7 +389,9 @@ $("watch").onclick = () => {
   $("watch").setAttribute("aria-checked", String(watching));
   $("watch").querySelector("b").textContent = watching ? "on" : "off";
   reset();
-  pips.pet?.watch(watching); // Watch ON: Jump-Flip Salto · Watch OFF: slow settle back to sleep
+  pips.pet?.watch(watching);
+  pillLive.watch(watching);
+  syncPill(); // Watch ON: Jump-Flip Salto · Watch OFF: slow settle back to sleep
 };
 $("invoices").onclick = () => switchDesk(false);
 $("purchases").onclick = () => switchDesk(true);
@@ -400,6 +416,7 @@ window.addEventListener("pagehide", () => {
     headers: { "Content-Type": "application/json" }, body: JSON.stringify({ proposal_id: proposal.proposal_id }) });
 });
 sprite("logo", "header");
+syncPill();
 idle();
 try {
   const [health] = await Promise.all([api("health"), loadDesk("invoice"), loadDesk("purchase")]);

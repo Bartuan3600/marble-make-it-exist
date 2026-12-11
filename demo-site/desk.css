@@ -65,7 +65,7 @@ h1{font-size:clamp(36px,3.8vw,48px);font-weight:710;line-height:1.12;letter-spac
 .dbar-switch .track:after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2);transition:left .3s cubic-bezier(.34,1.56,.64,1)}
 .dbar-switch[aria-pressed=true] .track{background:#6b4e08;box-shadow:0 0 0 3px rgba(244,211,107,.55)}
 .dbar-switch[aria-pressed=true] .track:after{left:15px}
-body:has(.pip-dock:not([hidden])) .dbar{visibility:hidden}
+body:has(.dbar) .pip-dock:not(.inline){bottom:calc(max(14px,env(safe-area-inset-bottom)) + 66px)}
 @media (max-width:520px){.dbar-pill{padding-left:14px;font-size:13px;gap:8px}.dbar-switch span{display:none}.dbar-switch{padding:4px 6px}}
 #hint{gap:14px;margin:-6px 0 20px;font-size:14px;line-height:1.5;background:#fbf6dd;border-radius:15px;border:1px solid #e7d9b4;padding:6px 9px 6px 18px}
 #step{white-space:nowrap;color:#6b4e08;font-variant-numeric:tabular-nums}
@@ -248,3 +248,4 @@ progress{height:5px;accent-color:#b08734;width:100%;border:0}
   .pip-dock.inline{margin-top:10px}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+.brand .sprite[data-size=mini]{margin-top:16px}

@@ -28,6 +28,7 @@ export function attachLivePip({ dock, row, mascot, doc = document, win = window,
     doc.addEventListener("pointerout", onOut);
   }
   let prevState = dock.dataset.mascot;
+  motion.invalidate(); // start the loop now: resting mascots (sleeping, idle) must be drawn without waiting for a pointer move
   return {
     motion,
     /** Switch the mascot state (accessory + motion change spring-blended; nothing jumps). */

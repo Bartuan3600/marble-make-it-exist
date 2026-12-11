@@ -18,7 +18,7 @@
 //   POST /api/v1/undo {undo_token}                                                         (contract)
 
 import { buildMascot } from "./pip-ui.mjs";
-import { attachLivePip } from "./pip-live.mjs";
+import { attachLivePip, mountLivePip } from "./pip-live.mjs";
 
 export const PERIODS = Object.freeze([
   { id: "today", label: "Today" },
@@ -420,6 +420,25 @@ export function createInsightsApp({ api, doc, root, win = null, now = () => new 
     pipMood = mood;
     return pipNode;
   }
+  // The calm ambient bar: a warm floating pill with its own live Pip, docked at the bottom of every screen. It never disappears; it only changes its words.
+  let barNode = null, barLive = null, barText = null, barMood = null;
+  const BAR_TEXT = { idle: "Watching · ready", done: "Day wrapped up · nice work", peek: "Looking over your routines", working: "Reviewing a draft with you" };
+  function ambientBar() {
+    if (!(win && typeof win.requestAnimationFrame === "function")) return null;
+    const mood = wantMood();
+    if (!barNode) {
+      barNode = h(doc, "div", { class: "pip-bar ins-bar", "data-t": "pip-bar" });
+      barLive = mountLivePip(barNode, { doc, win, state: mood, watching: true, restOnSleep: true });
+      barText = h(doc, "span", { class: "pip-text" });
+      barNode.append(h(doc, "div", { class: "pip-pill", role: "status", "aria-live": "polite" }, barText));
+    } else if (mood !== barMood) {
+      barLive.state(mood);
+      if (mood === "done") barLive.salto();
+    }
+    barMood = mood;
+    barText.textContent = BAR_TEXT[mood] || BAR_TEXT.idle;
+    return barNode;
+  }
   const byId = (id) => state.routines.find((r) => r.id === id);
   const say = (t) => { state.notice = t; };
 
@@ -690,7 +709,7 @@ export function createInsightsApp({ api, doc, root, win = null, now = () => new 
     const header = h(doc, "header", { class: "top" }, h(doc, "div", { class: "brand" }, h(doc, "span", { class: "dotlogo", "aria-hidden": "true" }), h(doc, "b", { text: "Pip" })), tabs);
     const live = h(doc, "div", { class: "sr-only", "data-t": "notice", role: "status", "aria-live": "polite", text: state.notice });
     const visibleNotice = state.notice ? h(doc, "div", { class: "notice", "data-t": "notice-visible", text: state.notice }) : null;
-    root.replaceChildren(...[header, h(doc, "main", { class: "page", "data-tab": state.tab }, visibleNotice, state.tab === "insights" ? renderInsights() : renderRoutines()), live, renderDone()].filter(Boolean));
+    root.replaceChildren(...[header, h(doc, "main", { class: "page", "data-tab": state.tab }, visibleNotice, state.tab === "insights" ? renderInsights() : renderRoutines()), live, renderDone(), ambientBar()].filter(Boolean));
     if (active) { const n = root.querySelector('[data-focus="' + active + '"]'); if (n && n.focus) { n.focus(); if (caret != null && n.setSelectionRange) { try { n.setSelectionRange(caret, caret); } catch { /* ignore */ } } } }
     if (pipLive) pipLive.invalidate();
     if (state.tab === "routines" && state.focusRoutine) { const c = root.querySelector('[data-t="routine-card"][data-focused="true"]'); if (c && c.scrollIntoView && !state._scrolled) { state._scrolled = state.focusRoutine; c.scrollIntoView({ block: "center" }); } }

@@ -27,6 +27,7 @@ export function attachLive({ dock, row, mascot, win = window, doc = document, wa
   win.addEventListener("pointermove", onMove, { passive: true });
   win.addEventListener("pointerleave", onReset);
   win.addEventListener("blur", onReset);
+  motion.invalidate(); // start the loop now so resting mascots are drawn without a pointer move
   return {
     motion,
     state(next) { if (dock.dataset.mascot !== next) dock.dataset.mascot = next; motion.invalidate(); },
