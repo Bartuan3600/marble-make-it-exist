@@ -11,6 +11,33 @@ function svg(doc, tag, attrs = {}, cls = "") {
 const add = (p, ...kids) => { p.append(...kids); return p; };
 let seq = 0;
 
+import { createMotionEngine } from "./motion.mjs";
+
+/**
+ * Attach the 60 fps spring engine (Jump-Flip Salto, slow Watch-OFF descent, Lupe / Brille fly-in, breathing, ear twitch and mouse eye-tracking)
+ * to a .pip-stage / .pip-row / .pip-mascot trio. restOnSleep keeps a sleeping Pip visible (drooped ears) instead of sinking away.
+ * Returns { state, watch, salto, invalidate, destroy }.
+ */
+export function attachLive({ dock, row, mascot, win = window, doc = document, watching = true, restOnSleep = false }) {
+  let isWatching = Boolean(watching);
+  const motion = createMotionEngine({ win, doc, dock, row, mascot, controller: { getState: () => ({ watching: isWatching }) }, restOnSleep });
+  const reduced = () => Boolean(win.matchMedia && win.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const onMove = (e) => { if (reduced()) motion.pointerReset(); else motion.pointer(e.clientX, e.clientY); };
+  const onReset = () => motion.pointerReset();
+  win.addEventListener("pointermove", onMove, { passive: true });
+  win.addEventListener("pointerleave", onReset);
+  win.addEventListener("blur", onReset);
+  motion.invalidate(); // start the loop now so resting mascots are drawn without a pointer move
+  return {
+    motion,
+    state(next) { if (dock.dataset.mascot !== next) dock.dataset.mascot = next; motion.invalidate(); },
+    watch(on) { on = Boolean(on); if (on === isWatching) return; isWatching = on; if (on) motion.launch(); else motion.sink(); motion.invalidate(); },
+    salto() { motion.launch(); },
+    invalidate() { motion.invalidate(); },
+    destroy() { motion.stop(); win.removeEventListener("pointermove", onMove); win.removeEventListener("pointerleave", onReset); win.removeEventListener("blur", onReset); },
+  };
+}
+
 export function buildMascot(doc = document) {
   const uid = "pipw" + ++seq;
   const mascot = el(doc, "div", "pip-mascot");

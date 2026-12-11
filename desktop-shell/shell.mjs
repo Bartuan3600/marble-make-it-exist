@@ -1,3 +1,4 @@
+import { mountLivePip } from "/desktop/pip-live.mjs";
 const el = selector => document.querySelector(selector);
 const bridge = window.pipDesk;
 const preferences = await bridge.preferences();
@@ -7,6 +8,22 @@ let finished = false;
 let lastMode;
 let warnTimer;
 const activity = [];
+// Live, spring-animated Pip (same engine as the overlay): logo minis, welcome scene, home hero. Honors the motion preference.
+const pips = [];
+function pipHosts() {
+  for (const host of document.querySelectorAll("[data-pip]")) {
+    const mini = host.dataset.pip === "mini";
+    const live = mountLivePip(host, { state: mini ? "idle" : "peek", watching: true, restOnSleep: true, className: mini ? "pip-mini" : "pip-scene" });
+    if (mini) host.querySelector("svg:not(.pip-mascot svg)")?.setAttribute("hidden", "");
+    pips.push(live);
+  }
+}
+function pipSet(on) {
+  while (pips.length) pips.pop().remove();
+  for (const host of document.querySelectorAll("[data-pip]")) host.querySelector(".pip-dock")?.remove();
+  if (on && window.requestAnimationFrame) pipHosts();
+}
+function pipSalto() { for (const live of pips) live.salto(); }
 bridge.onChromeActivity?.(({ caseId, title, detail }) => logActivity(caseId + " · " + title, detail));
 
 function save() {
@@ -93,6 +110,7 @@ export function startShell(onPageChange) {
     page = destination;
     finished = false;
     document.body.dataset.page = page;
+    pipSalto();
     const setup = ["welcome", "privacy", "preferences"].includes(page);
     const practice = ["guide", "desk"].includes(page);
     el("#setup").hidden = !setup;
@@ -137,10 +155,11 @@ export function startShell(onPageChange) {
   for (const key of ["motion", "hover", "shortcuts"]) {
     const input = el("#" + key);
     input.checked = preferences[key];
-    input.addEventListener("change", () => { preferences[key] = input.checked; save(); });
+    input.addEventListener("change", () => { preferences[key] = input.checked; save(); if (key === "motion") pipSet(input.checked); });
   }
   if (bridge.mac) for (const key of document.querySelectorAll("kbd")) key.textContent = key.textContent.replace("Alt", "⌥");
   document.body.dataset.motion = preferences.motion ? "on" : "off";
+  pipSet(preferences.motion);
   history();
   go(preferences.setup ? "home" : "welcome");
 }

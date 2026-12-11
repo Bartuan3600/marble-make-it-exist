@@ -17,6 +17,9 @@
 //   POST /api/v1/outcome {kind: confirm_learning|undo_learning, learned_id}                (contract)
 //   POST /api/v1/undo {undo_token}                                                         (contract)
 
+import { buildMascot } from "./pip-ui.mjs";
+import { attachLivePip, mountLivePip } from "./pip-live.mjs";
+
 export const PERIODS = Object.freeze([
   { id: "today", label: "Today" },
   { id: "7d", label: "7 days" },
@@ -360,35 +363,16 @@ function normalizePreview(out, routine) {
 // ---------------------------------------------------------------------------------------------
 // DOM app (safe DOM only: textContent / createElement, never innerHTML)
 // ---------------------------------------------------------------------------------------------
-const SVG_NS = "http://www.w3.org/2000/svg";
-function svgEl(doc, tag, attrs = {}, cls = "") {
-  const n = doc.createElementNS ? doc.createElementNS(SVG_NS, tag) : doc.createElement(tag);
-  if (cls) n.setAttribute("class", cls);
-  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
-  return n;
-}
-/** Static German Shepherd Pip (same shapes + palette as pip-ui.mjs; the states are painted by pip.css via [data-mascot]). */
+/** German Shepherd Pip: the real mascot from pip-ui.mjs (ears, face, Lupe + Brille). pip.css paints the [data-mascot] states;
+ *  attachLivePip() (pip-live.mjs) adds the spring motion (eye tracking, ear twitch, salto) in a real browser. */
 export function buildPipAvatar(doc, mascotState = "idle") {
   const wrap = doc.createElement("div");
-  wrap.className = "pip-dock ins-pip";
+  wrap.className = "pip-dock pip-inline ins-pip";
   wrap.setAttribute("data-mascot", mascotState);
   wrap.setAttribute("data-t", "pip");
   const row = doc.createElement("div"); row.className = "pip-row";
-  const mascot = doc.createElement("div"); mascot.className = "pip-mascot"; mascot.setAttribute("role", "img"); mascot.setAttribute("aria-label", "Pip, the German Shepherd");
-  const ears = svgEl(doc, "svg", { viewBox: "0 0 56 56", "aria-hidden": "true", focusable: "false" }, "pip-ears");
-  for (const side of ["l", "r"]) {
-    const ear = svgEl(doc, "g", {}, "ear " + side);
-    const shape = svgEl(doc, "g", side === "r" ? { transform: "translate(56 0) scale(-1 1)" } : {});
-    shape.append(
-      svgEl(doc, "path", { d: "M3.5 19 C-0.5 9 1.5 -6 8.5 -20 C10.5 -22.5 13.5 -20 14.5 -17 C16.5 -9 21 -1.5 27 6.5 Z", fill: "#b08734", stroke: "#3b2d03", "stroke-width": 2.4, "stroke-linejoin": "round" }, "ear-out"),
-      svgEl(doc, "path", { d: "M8.5 9 C6.5 0 8 -9 10.5 -14.5 C13 -8.5 17 -3 21 2.5 C17 4.5 12.5 7 8.5 9 Z", fill: "#6b4e08" }, "ear-in"),
-      svgEl(doc, "path", { d: "M10.5 -4 C10.5 -8 11 -10.5 11.8 -12.5", fill: "none", stroke: "#f4d36b", "stroke-width": 1.3, "stroke-linecap": "round", opacity: ".7" }, "ear-hi"));
-    ear.append(shape); ears.append(ear);
-  }
-  const face = doc.createElement("div"); face.className = "pip-face";
-  for (const c of ["eye l", "eye r", "nose"]) { const s = doc.createElement("span"); s.className = c; face.append(s); }
-  const body = doc.createElement("div"); body.className = "pip-body";
-  body.append(ears, face); mascot.append(body); row.append(mascot); wrap.append(row);
+  const mascot = buildMascot(doc); mascot.setAttribute("role", "img"); mascot.setAttribute("aria-label", "Pip, the German Shepherd");
+  row.append(mascot); wrap.append(row);
   return wrap;
 }
 
@@ -414,6 +398,47 @@ export function createInsightsApp({ api, doc, root, win = null, now = () => new 
     focusRoutine: null, drafts: {}, previews: {}, deleting: null, notice: "", busy: {},
   };
   const app = { state, api };
+
+  // One persistent, live Pip. Every render() moves it into the screen that shows it, so it never restarts: it keeps tracking the
+  // mouse, and its accessory follows the screen: Normal (Insights) · Lupe (Routines) · Brille (an edit preview is open) · happy hop on the end-of-day line.
+  let pipNode = null, pipLive = null, pipMood = null;
+  const wantMood = () => state.tab === "insights"
+    ? (state.lineMode === "day" ? "done" : "idle")
+    : (Object.values(state.previews).some((p) => p && p.ok) ? "working" : "peek");
+  function pipAvatar() {
+    const mood = wantMood();
+    if (!pipNode) {
+      pipNode = buildPipAvatar(doc, mood);
+      if (win && typeof win.requestAnimationFrame === "function" && pipNode.querySelector) {
+        const row = pipNode.querySelector(".pip-row"), mascot = pipNode.querySelector(".pip-mascot");
+        if (row && mascot) pipLive = attachLivePip({ dock: pipNode, row, mascot, doc, win, restOnSleep: true });
+      }
+    } else if (mood !== pipMood) {
+      pipNode.setAttribute("data-mascot", mood);
+      if (pipLive) { pipLive.state(mood); if (mood === "done") pipLive.salto(); }
+    }
+    pipMood = mood;
+    return pipNode;
+  }
+  // The calm ambient bar: a warm floating pill with its own live Pip, docked at the bottom of every screen. It never disappears; it only changes its words.
+  let barNode = null, barLive = null, barText = null, barMood = null;
+  const BAR_TEXT = { idle: "Watching · ready", done: "Day wrapped up · nice work", peek: "Looking over your routines", working: "Reviewing a draft with you" };
+  function ambientBar() {
+    if (!(win && typeof win.requestAnimationFrame === "function")) return null;
+    const mood = wantMood();
+    if (!barNode) {
+      barNode = h(doc, "div", { class: "pip-bar ins-bar", "data-t": "pip-bar" });
+      barLive = mountLivePip(barNode, { doc, win, state: mood, watching: true, restOnSleep: true });
+      barText = h(doc, "span", { class: "pip-text" });
+      barNode.append(h(doc, "div", { class: "pip-pill", role: "status", "aria-live": "polite" }, barText));
+    } else if (mood !== barMood) {
+      barLive.state(mood);
+      if (mood === "done") barLive.salto();
+    }
+    barMood = mood;
+    barText.textContent = BAR_TEXT[mood] || BAR_TEXT.idle;
+    return barNode;
+  }
   const byId = (id) => state.routines.find((r) => r.id === id);
   const say = (t) => { state.notice = t; };
 
@@ -553,7 +578,7 @@ export function createInsightsApp({ api, doc, root, win = null, now = () => new 
     // Pip + quiet line (no pop-ups: plain text next to the mascot)
     const line = state.lines[state.lineMode];
     wrap.append(h(doc, "div", { class: "card pip-card-row", "data-t": "pip-line-card" },
-      buildPipAvatar(doc, state.lineMode === "day" ? "done" : "idle"),
+      pipAvatar(),
       h(doc, "div", { class: "pip-say" },
         h(doc, "div", { class: "lbl", text: state.lineMode === "day" ? "End of day" : "This morning" }),
         h(doc, "p", { class: "line", "data-t": "pip-line", "data-mode": state.lineMode, text: line && line.text ? line.text : "Pip has nothing to say yet." }),
@@ -649,8 +674,8 @@ export function createInsightsApp({ api, doc, root, win = null, now = () => new 
 
   function renderRoutines() {
     const wrap = h(doc, "section", { class: "screen", "data-t": "routines", "aria-labelledby": "rt-h" });
-    wrap.append(h(doc, "div", { class: "screen-head" }, h(doc, "div", {}, h(doc, "h1", { id: "rt-h", text: "Routines" }),
-      h(doc, "p", { class: "sub", text: "Pip's habits in plain sentences. Type one sentence to change one. Nothing is sent without your Confirm & Send." })), sourceChip(state.routinesSource)));
+    wrap.append(h(doc, "div", { class: "screen-head" }, h(doc, "div", { class: "head-pip" }, pipAvatar(), h(doc, "div", {}, h(doc, "h1", { id: "rt-h", text: "Routines" }),
+      h(doc, "p", { class: "sub", text: "Pip's habits in plain sentences. Type one sentence to change one. Nothing is sent without your Confirm & Send." }))), sourceChip(state.routinesSource)));
     if (state.questions.length) wrap.append(h(doc, "div", { class: "card questions", "data-t": "questions", "aria-labelledby": "q-h" },
       h(doc, "h2", { id: "q-h", text: "Pip is wondering" }), h(doc, "p", { class: "muted", text: "No pop-ups: questions wait here until you answer." }),
       h(doc, "ul", {}, state.questions.map((q) => h(doc, "li", { "data-t": "question", "data-question": q.id },
@@ -666,7 +691,10 @@ export function createInsightsApp({ api, doc, root, win = null, now = () => new 
   function renderDone() {
     if (!state.done) return null;
     const d = state.done;
-    return h(doc, "div", { class: "done-note", "data-t": "done-note", role: "status", "aria-live": "polite" },
+    const fresh = state.doneShown !== d; // the bar springs up once per new note, not on every re-render
+    state.doneShown = d;
+    if (fresh && pipLive) pipLive.salto();
+    return h(doc, "div", { class: "done-note" + (fresh ? " fresh" : ""), "data-t": "done-note", role: "status", "aria-live": "polite" },
       h(doc, "span", { class: "dot", "aria-hidden": "true" }),
       h(doc, "span", { class: "txt", text: state.doneUndone ? "Undone: " + d.text.replace(/^Done:\s*/, "") : d.text }),
       d.simulated ? h(doc, "span", { class: "chip sim", text: "example" }) : null,
@@ -681,8 +709,9 @@ export function createInsightsApp({ api, doc, root, win = null, now = () => new 
     const header = h(doc, "header", { class: "top" }, h(doc, "div", { class: "brand" }, h(doc, "span", { class: "dotlogo", "aria-hidden": "true" }), h(doc, "b", { text: "Pip" })), tabs);
     const live = h(doc, "div", { class: "sr-only", "data-t": "notice", role: "status", "aria-live": "polite", text: state.notice });
     const visibleNotice = state.notice ? h(doc, "div", { class: "notice", "data-t": "notice-visible", text: state.notice }) : null;
-    root.replaceChildren(...[header, h(doc, "main", { class: "page", "data-tab": state.tab }, visibleNotice, state.tab === "insights" ? renderInsights() : renderRoutines()), live, renderDone()].filter(Boolean));
+    root.replaceChildren(...[header, h(doc, "main", { class: "page", "data-tab": state.tab }, visibleNotice, state.tab === "insights" ? renderInsights() : renderRoutines()), live, renderDone(), ambientBar()].filter(Boolean));
     if (active) { const n = root.querySelector('[data-focus="' + active + '"]'); if (n && n.focus) { n.focus(); if (caret != null && n.setSelectionRange) { try { n.setSelectionRange(caret, caret); } catch { /* ignore */ } } } }
+    if (pipLive) pipLive.invalidate();
     if (state.tab === "routines" && state.focusRoutine) { const c = root.querySelector('[data-t="routine-card"][data-focused="true"]'); if (c && c.scrollIntoView && !state._scrolled) { state._scrolled = state.focusRoutine; c.scrollIntoView({ block: "center" }); } }
   }
   app.render = render;

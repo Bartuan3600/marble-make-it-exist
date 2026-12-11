@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 export const deskPath = "docs/marble-reference/upstream/app/index.html";
 export const modules = [
   "desktop/keys.mjs",
-  "desktop/pill-state.mjs", "desktop/pip-ui.mjs", "desktop/pip.css",
+  "desktop/pill-state.mjs", "desktop/pip-ui.mjs", "desktop/pip-live.mjs", "desktop/pip.css",
   "browser/notice.js", "browser/ghost-overlay.js", "browser/pip-browser.js", "browser/api-client.js",
   "desktop-shell/desk.mjs", "desktop-shell/overlay.mjs", "desktop-shell/overlay.css",
   "desktop-shell/shell.mjs", "desktop-shell/shell.css",

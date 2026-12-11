@@ -40,6 +40,33 @@ h1{font-size:clamp(36px,3.8vw,48px);font-weight:710;line-height:1.12;letter-spac
 .watching #watchStatus:before{background:#b08734;box-shadow:0 0 0 4px rgba(244,211,107,.45)}
 .scenery{position:absolute;width:61%;right:0;bottom:0;z-index:-1;mask-image:linear-gradient(to right,transparent,#000 29%)}
 #pet{position:absolute;left:46.5%;bottom:18%;width:18%;filter:drop-shadow(0 3px 0 rgba(59,45,3,.14))}
+/* Live Pip (rescoped pip.css above): inline docks instead of the fixed bottom-edge one */
+.dpip{align-items:flex-start;position:relative;left:auto;bottom:auto;transform:none;z-index:auto;display:inline-flex;flex-direction:row;gap:0;width:max-content;max-width:none;pointer-events:auto;vertical-align:middle}
+.dpip .pip-mascot{margin:0}
+.dpip .pip-row{max-width:none}
+.dpip svg{fill:initial;stroke:none;stroke-linejoin:miter;stroke-linecap:butt}
+.dpip .pip-row::before{left:-36px;bottom:-48px}
+.dpip-mini{width:38px;height:38px}
+.dpip-mini .pip-row{transform:scale(.68);transform-origin:0 0}
+.dpip-mini .pip-row::before{display:none}
+.sprite[data-size=mini],.brand .sprite[data-size=mini],#explanation .sprite[data-size=mini],#buddy[data-size=mini]{width:38px;height:38px}
+#pet.sprite{position:absolute}
+#pet .dpip{position:absolute;left:0;bottom:auto;top:0;transform-origin:0 0}
+#pet .dpip .pip-mascot{transform-origin:50% 85%}
+#pet{aspect-ratio:1}
+/* The Soft Ambient status bar docked at the bottom: Pip + a warm pill with the Watch toggle */
+.dbar{position:fixed;left:50%;bottom:max(14px,env(safe-area-inset-bottom));transform:translateX(-50%);z-index:8;display:flex;align-items:flex-end;max-width:calc(100vw - 16px);width:max-content;pointer-events:none}
+.dbar>*{pointer-events:auto}
+.dbar-pip{display:block;width:56px;height:56px;margin-right:-6px;margin-bottom:-2px;position:relative;z-index:2}
+.dbar-pill{display:flex;align-items:center;gap:10px;min-height:46px;margin-bottom:4px;padding:6px 8px 6px 18px;background:#fffdf6;border:1px solid #eae1bf;border-radius:999px;font-size:14px;font-weight:650;white-space:nowrap;box-shadow:0 16px 36px rgba(59,45,3,.16),0 2px 6px rgba(59,45,3,.06),0 0 0 5px rgba(244,211,107,.28);animation:pip-spring-up .6s cubic-bezier(.34,1.56,.64,1) both}
+.dbar-switch{display:inline-flex;align-items:center;gap:8px;min-height:34px;padding:4px 6px 4px 12px;border-radius:999px;background:#f7f1d8;font-size:13px}
+.dbar-switch:hover:enabled{background-color:#f5efa6}
+.dbar-switch .track{width:30px;height:17px;border-radius:999px;background:#ddd3b4;position:relative;transition:background .25s}
+.dbar-switch .track:after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2);transition:left .3s cubic-bezier(.34,1.56,.64,1)}
+.dbar-switch[aria-pressed=true] .track{background:#6b4e08;box-shadow:0 0 0 3px rgba(244,211,107,.55)}
+.dbar-switch[aria-pressed=true] .track:after{left:15px}
+body:has(.dbar) .pip-dock:not(.inline){bottom:calc(max(14px,env(safe-area-inset-bottom)) + 66px)}
+@media (max-width:520px){.dbar-pill{padding-left:14px;font-size:13px;gap:8px}.dbar-switch span{display:none}.dbar-switch{padding:4px 6px}}
 #hint{gap:14px;margin:-6px 0 20px;font-size:14px;line-height:1.5;background:#fbf6dd;border-radius:15px;border:1px solid #e7d9b4;padding:6px 9px 6px 18px}
 #step{white-space:nowrap;color:#6b4e08;font-variant-numeric:tabular-nums}
 #endGuide,#dismiss{margin-left:auto;min-width:40px;padding:0;align-self:start}
@@ -122,7 +149,7 @@ body:has(.pip-dock:not([hidden])) footer{visibility:hidden}
 .pip-dock.inline{position:relative;inset:auto;transform:none;margin:16px auto 0;max-width:100%;z-index:1}
 .inline .pip-pill{box-shadow:0 8px 20px rgba(59,45,3,.14),0 0 0 4px rgba(244,211,107,.28)}
 .pip-pill,#progress{display:flex;align-items:center;gap:8px}
-.pip-pill{background:#fffdf6;padding:7px 8px 7px 14px;border:1px solid #eae1bf;border-radius:999px;box-shadow:0 16px 36px rgba(59,45,3,.16),0 2px 6px rgba(59,45,3,.06),0 0 0 5px rgba(244,211,107,.28);animation:peek .25s ease-out}
+.pip-pill{background:#fffdf6;padding:7px 8px 7px 14px;border:1px solid #eae1bf;border-radius:999px;box-shadow:0 16px 36px rgba(59,45,3,.16),0 2px 6px rgba(59,45,3,.06),0 0 0 5px rgba(244,211,107,.28);animation:pip-spring-up .5s cubic-bezier(.34,1.56,.64,1) both}
 @keyframes peek{from{opacity:0;transform:translateY(12px)}}
 #buddy{width:40px;cursor:pointer}
 #offer{gap:16px;padding:0 0 0 2px;font-size:15px;white-space:nowrap;border-radius:22px}
@@ -221,3 +248,4 @@ progress{height:5px;accent-color:#b08734;width:100%;border:0}
   .pip-dock.inline{margin-top:10px}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+.brand .sprite[data-size=mini]{margin-top:16px}

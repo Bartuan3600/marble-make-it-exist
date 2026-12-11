@@ -6,11 +6,11 @@ button { font: inherit; font-weight: 550; color: inherit; background: transparen
 button:hover { background: #f7f1d8 }
 button:focus-visible { outline: 3px solid #b08734; outline-offset: 3px }
 button:disabled { opacity: .6; cursor: default }
-header, .brand, nav, #watch, .cap, #tools, #pill, #monitor > div { display: flex; align-items: center }
+header, .brand, nav, #watch, .cap, #tools, #monitor > div { display: flex; align-items: center }
 header { background: #fffdf7; padding: 15px max(4%, (100% - 1150px)/2); border-bottom: 1px solid var(--line); justify-content: space-between; gap: 12px }
 canvas { width: 30px; height: 38px; flex: none }
 .brand { font-size: 23px; letter-spacing: -.05em; font-weight: 750; gap: 8px }
-.brand span { font-size: 14px; letter-spacing: normal; font-weight: 480; color: #6b5832; border-left: 1px solid var(--line); padding-left: 16px; margin-left: 8px }
+.brand > span { font-size: 14px; letter-spacing: normal; font-weight: 480; color: #6b5832; border-left: 1px solid var(--line); padding-left: 16px; margin-left: 8px }
 nav { background: #f7f1d8; border-radius: 16px; padding: 4px; font-size: 14px; gap: 4px }
 nav button { padding: 6px 20px; color: #6b5832 }
 nav [aria-pressed=true] { background: white; color: var(--bronze); box-shadow: 0 1px 5px rgba(59,45,3,.12) }
@@ -41,10 +41,15 @@ blockquote { border-left: 3px solid #6b4e08; padding: 4px 0 4px 14px; margin: 16
 #tools button { color: var(--bronze); padding: 0; font-size: 14px }
 #tools button:hover { text-decoration: underline }
 .fine { font-size: 13px; color: #6b5832 }
-#pill { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); max-width: 94%; background: #fffdf6; color: #3b2d03; border: 1px solid #eae1bf; border-radius: 999px; padding: 6px 10px 6px 14px; box-shadow: 0 16px 36px rgba(59,45,3,.16), 0 2px 6px rgba(59,45,3,.06), 0 0 0 5px rgba(244,211,107,.28) }
-#pill button:hover { background: #f5efa6 }
-#offer { white-space: nowrap }
-#dismiss { color: #6b5832; padding: 0 10px; font-size: 23px }
+/* The offer pill is the shared Soft Ambient Pip bar (desktop/pip.css: .pip-dock + .pip-pill, springs up with a warm glow) with the live German Shepherd Pip (desktop/pip-live.mjs). */
+#pill { z-index: 30 }
+#pill .pip-pill { max-width: min(720px, calc(100vw - 96px)); }
+#offer { white-space: normal; text-align: left; max-width: 46ch }
+#dismiss { font-size: 20px; padding: 7px 12px; line-height: 1 }
+#logo, #pet { display: inline-flex; flex: none }
+#logo { margin: 12px 2px 0 0 }
+#pet { min-width: 56px; margin-top: 16px }
+.cap { min-height: 56px }
 #monitor { position: absolute; inset: 0; background: #3b2d03; color: #fffdf7; display: flex; flex-direction: column; padding: 12px 18px }
 #monitor > div { gap: 10px; padding-bottom: 10px }
 #stop { margin-left: auto }
@@ -70,6 +75,10 @@ dialog img { display: block; max-width: 100%; max-height: 80vh }
   main { grid-template-columns: 1fr; margin-top: 18px; gap: 12px }
   aside { padding: 0 4px }
   section { margin: 10px 0; padding: 16px 0 }
-  .brand span { display: none }
+  .brand > span { display: none }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important } }
+#pill [hidden] { display: none !important }
+#pill .pip-pill { transition: padding .3s var(--pip-spring, ease), box-shadow .3s }
+main { padding-bottom: 96px }
+#pill { bottom: max(14px, env(safe-area-inset-bottom)) }

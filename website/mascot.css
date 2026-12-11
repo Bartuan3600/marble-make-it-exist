@@ -149,3 +149,41 @@
 @keyframes pip-lupe-float { 0%, 100% { rotate: 0deg; } 50% { rotate: -4deg; } }
 @keyframes pip-sheen { 0%, 55% { translate: 0 0; opacity: 0; } 62% { opacity: .85; } 92% { translate: 34px 0; opacity: .85; } 100% { translate: 34px 0; opacity: 0; } }
 @keyframes pip-glint { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+
+/* ---------- Live spring motion (website/motion.mjs, same rules as desktop/pip.css) ---------- */
+/* ---------- Salto on Watch OFF -> ON (spring physics, WWDC23 10158) ----------
+   The outer .pip-mascot is the spring layer: desktop/pip-ui.mjs integrates y / rotation / squash with
+   damped springs (bouncy preset) and writes --pip-sp-*. Individual transform properties compose with the
+   visibility transform and never touch the state animations, which live on the inner .pip-body.
+   Springs settle continuously to 0, so there is no jump when the standard animation takes over. */
+.pip-mascot { translate: 0 var(--pip-sp-y, 0px); rotate: var(--pip-sp-rot, 0deg); scale: var(--pip-sp-sx, 1) var(--pip-sp-sy, 1); }
+.pip-mascot.pip-salto { opacity: 1 !important; transition: opacity .18s ease-out; }
+.pip-mascot.pip-salto .ear.l { rotate: calc((1 - var(--pip-sp-amp, 1)) * -22deg); }
+.pip-mascot.pip-salto .ear.r { rotate: calc((1 - var(--pip-sp-amp, 1)) * 22deg); }
+
+/* ---------- Live motion mode ----------
+   When desktop/pip-ui.mjs runs its unified rAF motion loop it marks the dock with .pip-live and writes
+   inline transforms for the mascot, body, face, eyes and ears every frame. All CSS animations and
+   transitions on those moving layers are switched off here so nothing competes with the loop.
+   CSS keeps only micro-details that do not collide: eye blink (scaleY via animation on .eye is kept? no)
+   and the Lupe glass sheen / Brille glint. */
+.pip-stage.pip-live .pip-mascot, .pip-stage.pip-live .pip-body, .pip-stage.pip-live .pip-face,
+.pip-stage.pip-live .pip-ears .ear { animation: none !important; transition: none !important; }
+.pip-stage.pip-live .pip-mascot .eye { transition: none !important; } /* blink stays: it uses the independent scale property */
+/* accessories are driven by the engine springs (fly off / spring up from below) */
+.pip-stage.pip-live .pip-gear .acc { transition: none !important; }
+.pip-stage.pip-live .pip-gear .acc { opacity: 0; }
+.pip-stage.pip-live .pip-mascot { will-change: transform; rotate: none; scale: none; }
+.pip-stage.pip-live .pip-body, .pip-stage.pip-live .pip-face, .pip-stage.pip-live .pip-ears .ear { will-change: transform; }
+.pip-stage.pip-live .pip-face { translate: none; }
+.pip-stage.pip-live .pip-mascot .eye { translate: none; }
+.pip-stage.pip-live .pip-mascot.pip-salto .ear.l, .pip-stage.pip-live .pip-mascot.pip-salto .ear.r { rotate: none; }
+/* visibility (hidden/sleeping/sinking) moves to the independent translate property so the inline transform stays free */
+/* live mode: going down is driven by the engine spring (slow, ~0.8 s); CSS only fades opacity */
+.pip-stage.pip-live[data-mascot=hidden] .pip-mascot, .pip-stage.pip-live[data-mascot=sleeping] .pip-mascot { transform: none; translate: none; }
+.pip-stage.pip-live[data-mascot=sinking] .pip-mascot { transform: none; translate: none; }
+.pip-stage.pip-live .pip-mascot { transition: opacity .3s ease-out; }
+.pip-stage.pip-live[data-mascot=hidden] .pip-mascot, .pip-stage.pip-live[data-mascot=sleeping] .pip-mascot, .pip-stage.pip-live[data-mascot=sinking] .pip-mascot { transition: opacity .8s cubic-bezier(.22, 1, .36, 1); }
+/* NOTE: never set transform:none here - it would override the inline spring transform and hide the salto */
+.pip-stage.pip-live .pip-mascot.pip-salto { translate: none !important; }
+

@@ -1,6 +1,6 @@
 // Wires the static page: router, hero mascot, tutorial, guides search and downloads. DOM via textContent only.
 import { resolveRoute } from "./router.mjs";
-import { buildMascot, trackEyes } from "./mascot.mjs";
+import { buildMascot, trackEyes, attachLive } from "./mascot.mjs";
 import { CASES, caseById } from "./data.mjs";
 import { initialState, reduce, pillView, mascotState, guideStep, keyToAction, canSave, GUIDE, MIN_PAUSE_MS } from "./tutorial.mjs";
 import { GUIDES, CATEGORIES, searchGuides } from "./docs.mjs";
@@ -29,6 +29,7 @@ function route(focus) {
     else a.removeAttribute("aria-current");
   }
   document.body.dataset.route = view;
+  if (typeof siteDock !== "undefined") { siteDock.dock.hidden = view === "tutorial"; siteDock.live.invalidate(); }
   document.title = ({ home: "Pip · A little help with your next step", tutorial: "Tutorial · Pip", docs: "Guides · Pip", downloads: "Get Pip" })[view];
   if (view === "docs" && sub) {
     const target = document.getElementById("guide-" + sub);
@@ -40,13 +41,49 @@ function route(focus) {
 // ---------- Hero mascot ----------
 function initHero() {
   const stage = $("[data-mascot-slot=hero]");
-  stage.append(buildMascot());
+  const row = h("div", { class: "pip-row" });
+  const mascot = buildMascot();
+  row.append(mascot);
+  stage.append(row);
+  const live = attachLive({ dock: stage, row, mascot, restOnSleep: true });
   for (const b of document.querySelectorAll("[data-look]")) {
     b.addEventListener("click", () => {
-      stage.dataset.mascot = b.dataset.look;
+      live.state(b.dataset.look);
+      if (b.dataset.look !== "idle") live.salto();
       for (const o of document.querySelectorAll("[data-look]")) o.setAttribute("aria-pressed", String(o === b));
     });
   }
+}
+
+// ---------- Site dock: the same animated Soft Ambient Pip bar, docked at the bottom of every page except the tutorial (which has its own) ----------
+function initSiteDock() {
+  const dock = h("div", { class: "pip-stage site-dock", "data-mascot": "sleeping", "data-site-watch": "off" });
+  const row = h("div", { class: "pip-row" });
+  const mascot = buildMascot();
+  const text = h("span", { class: "pip-text", text: "Hi, I'm Pip. Wake me up!" });
+  const go = h("a", { class: "pip-btn primary site-go", href: "#/tutorial", text: "Try the tutorial", hidden: true });
+  const sw = h("button", { type: "button", class: "site-watch", role: "switch", "aria-checked": "false", "aria-label": "Wake Pip: Watch", onclick: () => toggle() },
+    h("span", { class: "label", text: "Watch off" }), h("span", { class: "track", "aria-hidden": "true" }));
+  row.append(mascot, h("div", { class: "site-pill", role: "status", "aria-live": "polite" }, text, go, sw));
+  dock.append(row);
+  document.body.append(dock);
+  const live = attachLive({ dock, row, mascot, watching: false, restOnSleep: true });
+  let on = false;
+  function toggle() {
+    on = !on;
+    live.watch(on);                       // OFF -> ON: Jump-Flip Salto · ON -> OFF: slow descent
+    live.state(on ? "idle" : "sleeping");
+    dock.dataset.siteWatch = on ? "on" : "off";
+    sw.setAttribute("aria-checked", String(on));
+    sw.setAttribute("aria-label", on ? "Put Pip to sleep: Watch" : "Wake Pip: Watch");
+    sw.querySelector(".label").textContent = on ? "Watch on" : "Watch off";
+    text.textContent = on ? "Watching quietly." : "Hi, I'm Pip. Wake me up!";
+    go.hidden = !on;
+  }
+  // Searching the guides makes Pip look closer (Lupe); clearing the search puts it back to normal.
+  const search = document.getElementById("doc-search");
+  if (search) search.addEventListener("input", () => { if (on) live.state(search.value.trim() ? "peek" : "idle"); });
+  return { dock, live };
 }
 
 // ---------- Tutorial ----------
@@ -102,7 +139,14 @@ function buildTutorial() {
   T.pillActions = h("span", { class: "pip-actions" });
   T.pill = h("div", { class: "pip-pill", "data-pip-pill": "", role: "status", "aria-live": "polite" }, T.pillText, T.pillHint, T.pillBadge, T.pillActions);
   T.mascotWrap = h("button", { type: "button", class: "pip-mascot-btn", "aria-label": "Pip: open or close details", onclick: () => dispatch(state.card ? { type: "closeCard" } : { type: "review" }) }, buildMascot());
-  T.stage = h("div", { class: "pip-stage tut-dock", "data-mascot": "sleeping" }, T.card, h("div", { class: "pip-row" }, T.mascotWrap, T.pill));
+  // Calm ambient pill: the bar never disappears. It rests here while the offer pill has nothing to say (Watch off / watching quietly).
+  T.ambientText = h("span", { class: "pip-text", text: "Watch off · Pip is asleep" });
+  T.ambient = h("div", { class: "site-pill tut-ambient", role: "status", "aria-live": "polite" }, T.ambientText);
+  T.row = h("div", { class: "pip-row" }, T.mascotWrap, T.pill, T.ambient);
+  T.stage = h("div", { class: "pip-stage tut-dock", "data-mascot": "sleeping" }, T.card, T.row);
+  T.watching = false;
+  // The tutorial Pip is the real thing: spring-driven mascot that jumps up with a salto when Watch turns on and sinks away when it turns off.
+  T.live = attachLive({ dock: T.stage, row: T.row, mascot: T.mascotWrap.querySelector(".pip-mascot"), watching: false, restOnSleep: true });
   T.reset = h("button", { type: "button", class: "btn ghost small", "data-act": "reset", text: "Reset", onclick: () => { clearTimeout(saveTimer); dispatch({ type: "reset" }); } });
 
   root.append(h("div", { class: "tutorial" },
@@ -189,9 +233,12 @@ function renderTutorial() {
   T.watch.querySelector(".label").textContent = s.watch ? "Watch on" : "Watch off";
   T.stage.dataset.mascot = mascotState(s);
   T.stage.dataset.watch = s.watch ? "on" : "off";
+  if (T.live) { T.live.watch(s.watch); T.live.invalidate(); }
 
   const pv = pillView(s);
   T.pill.hidden = !pv.visible;
+  T.ambient.hidden = pv.visible;
+  T.ambientText.textContent = s.watch ? "Watching · ready" : "Watch off · Pip is asleep";
   T.pillText.textContent = pv.text;
   T.pillBadge.hidden = !pv.badge; T.pillBadge.textContent = pv.badge || "";
   T.pillHint.hidden = !pv.hint; T.pillHint.textContent = pv.hint || "";
@@ -254,6 +301,7 @@ function initDownloads() {
 
 // ---------- Boot ----------
 initHero();
+const siteDock = initSiteDock();
 buildTutorial();
 renderTutorial();
 initDocs();
