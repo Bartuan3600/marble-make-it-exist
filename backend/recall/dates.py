@@ -1,0 +1,146 @@
+"""Deterministic payment-date parsing for customer replies.
+
+Code, not the model, owns dates: find a concrete payment date in a reply,
+resolve its year against `today`, and compute the next workday after it.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import date, timedelta
+from typing import Optional
+
+MONTHS = {
+    "january": 1, "jan": 1,
+    "february": 2, "feb": 2,
+    "march": 3, "mar": 3,
+    "april": 4, "apr": 4,
+    "may": 5,
+    "june": 6, "jun": 6,
+    "july": 7, "jul": 7,
+    "august": 8, "aug": 8,
+    "september": 9, "sept": 9, "sep": 9,
+    "october": 10, "oct": 10,
+    "november": 11, "nov": 11,
+    "december": 12, "dec": 12,
+}
+WEEKDAYS = {
+    "monday": 0, "mon": 0,
+    "tuesday": 1, "tue": 1, "tues": 1,
+    "wednesday": 2, "wed": 2,
+    "thursday": 3, "thu": 3, "thurs": 3,
+    "friday": 4, "fri": 4,
+    "saturday": 5, "sat": 5,
+    "sunday": 6, "sun": 6,
+}
+_MONTH = r"(?P<month>" + "|".join(sorted(MONTHS, key=len, reverse=True)) + r")\.?"
+_WEEKDAY_FULL = r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
+_DAY = r"(?P<day>\d{1,2})(?:st|nd|rd|th)?"
+_YEAR = r"(?:,?\s+(?P<year>\d{4}))?"
+
+# "11 December", "Friday, 11 Dec 2026", "11th of December"
+DAY_MONTH_RE = re.compile(
+    r"\b(?:" + _WEEKDAY_FULL + r",?\s+)?" + _DAY + r"\s+(?:of\s+)?" + _MONTH + r"(?![a-z])" + _YEAR,
+    re.I,
+)
+# "December 11", "Dec 11th, 2026"
+MONTH_DAY_RE = re.compile(r"\b" + _MONTH + r"\s+" + _DAY + r"\b" + _YEAR, re.I)
+ISO_RE = re.compile(r"\b(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})\b")
+# bare weekday without a day number: "on Friday", "next Tuesday"
+BARE_WEEKDAY_RE = re.compile(
+    r"\b(?:(?P<qual>this|next|on|by|coming)\s+)?(?P<wd>" + _WEEKDAY_FULL + r")\b", re.I
+)
+RELATIVE_RE = re.compile(r"\b(?P<rel>today|tomorrow)\b", re.I)
+
+# Roll a month/day without a year into next year if it would be this far in the past.
+ROLLOVER_DAYS = 183
+
+
+@dataclass
+class DateMatch:
+    value: date
+    start: int
+    end: int
+    kind: str  # "explicit" | "weekday" | "relative" | "iso"
+
+
+def _resolve_year(month: int, day: int, year: Optional[int], today: date) -> Optional[date]:
+    try:
+        if year:
+            return date(year, month, day)
+        candidate = date(today.year, month, day)
+    except ValueError:
+        return None
+    if (today - candidate).days > ROLLOVER_DAYS:
+        try:
+            candidate = date(today.year + 1, month, day)
+        except ValueError:
+            return None
+    return candidate
+
+
+def find_payment_date(text: str, today: date) -> Optional[DateMatch]:
+    """Return the first concrete date named in `text`, or None for vague replies."""
+    if not text:
+        return None
+    candidates: list[DateMatch] = []
+
+    for rx in (DAY_MONTH_RE, MONTH_DAY_RE):
+        for m in rx.finditer(text):
+            month = MONTHS[m.group("month").lower().rstrip(".")]
+            year = int(m.group("year")) if m.group("year") else None
+            value = _resolve_year(month, int(m.group("day")), year, today)
+            if value:
+                candidates.append(DateMatch(value, m.start(), m.end(), "explicit"))
+    for m in ISO_RE.finditer(text):
+        try:
+            value = date(int(m.group("year")), int(m.group("month")), int(m.group("day")))
+        except ValueError:
+            continue
+        candidates.append(DateMatch(value, m.start(), m.end(), "iso"))
+    if candidates:
+        return min(candidates, key=lambda c: c.start)
+
+    for m in RELATIVE_RE.finditer(text):
+        offset = 0 if m.group("rel").lower() == "today" else 1
+        candidates.append(DateMatch(today + timedelta(days=offset), m.start(), m.end(), "relative"))
+    for m in BARE_WEEKDAY_RE.finditer(text):
+        target = WEEKDAYS[m.group("wd").lower()]
+        qual = (m.group("qual") or "").lower()
+        ahead = (target - today.weekday()) % 7
+        if ahead == 0 and qual != "this":
+            ahead = 7
+        candidates.append(DateMatch(today + timedelta(days=ahead), m.start(), m.end(), "weekday"))
+    if candidates:
+        return min(candidates, key=lambda c: c.start)
+    return None
+
+
+def next_workday(after: date) -> date:
+    """First Monday-Friday strictly after `after`."""
+    d = after + timedelta(days=1)
+    while d.weekday() >= 5:
+        d += timedelta(days=1)
+    return d
+
+
+def short_label(d: date) -> str:
+    """'Mon 14 Dec' (locale independent)."""
+    return f"{d.strftime('%a')} {d.day} {d.strftime('%b')}"
+
+
+_BOUNDARY = re.compile(r"[.!?\n]")
+
+
+def sentence_around(text: str, start: int, end: int) -> str:
+    """Verbatim sentence of `text` containing [start, end). Always a substring of text."""
+    left = 0
+    for m in _BOUNDARY.finditer(text, 0, start):
+        left = m.end()
+    right = len(text)
+    # end-1: a match may already include the sentence's final dot ("11 December.")
+    m = _BOUNDARY.search(text, max(start, end - 1))
+    if m:
+        right = m.end() if m.group() != "\n" else m.start()
+    sentence = text[left:right].strip()
+    return sentence or text.strip()
