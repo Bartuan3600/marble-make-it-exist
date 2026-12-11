@@ -13,12 +13,13 @@ import re
 import threading
 import time
 import urllib.request
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from typing import Callable, Deque, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from backend.watch.axtext import TextBounds, TextResult, fingerprint, preview, want_screenshot
+from backend.watch.offers import content_fingerprint
 
 DEFAULT_PAUSE_MS = 2000  # rollouts: people pause ~2.58 s after reading; fire a bit earlier
 FLOOR_MS = 600  # below this the user is typing or moving: never fire
@@ -83,6 +84,50 @@ def extract_case_id(title: str, regex: "re.Pattern[str]") -> str:
     if not m:
         return ""
     return (m.group(1) if m.groups() else m.group(0)) or ""
+
+
+def case_id_from_text(text: str, regex: "re.Pattern[str]") -> str:
+    """The case the window text is about: the id seen most often; a tie means we cannot tell ('')."""
+    counts: Dict[str, int] = {}
+    for m in regex.finditer(text or ""):
+        cid = (m.group(1) if m.groups() else m.group(0)) or ""
+        if cid:
+            counts[cid] = counts.get(cid, 0) + 1
+    if not counts:
+        return ""
+    ranked = sorted(counts.items(), key=lambda kv: -kv[1])
+    if len(ranked) > 1 and ranked[0][1] == ranked[1][1]:
+        return ""
+    return ranked[0][0]
+
+
+def pick_case_id(title: str, focus: Optional[Tuple[str, str]], text: str, regex: "re.Pattern[str]") -> str:
+    """Window title first, then the focused control's title (the row or button just clicked), then the text."""
+    return (
+        extract_case_id(title, regex)
+        or extract_case_id((focus or ("", ""))[1], regex)
+        or case_id_from_text(text, regex)
+    )
+
+
+# ---------------------------------------------------------------- routine hints
+
+def parse_hints(text: Optional[str]) -> Dict[str, str]:
+    """--hint "invoice-follow-up" (all apps) or "TextEdit=invoice-follow-up,Numbers=log-new-orders"."""
+    hints: Dict[str, str] = {}
+    for part in (text or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        app, sep, hint = part.rpartition("=")
+        hint = hint.strip()
+        if hint:
+            hints[app.strip().lower() if sep else ""] = hint
+    return hints
+
+
+def hint_for(hints: Dict[str, str], app: str) -> str:
+    return hints.get((app or "").strip().lower(), hints.get("", ""))
 
 
 def fallback_case_id(window: WindowState) -> str:
@@ -186,18 +231,29 @@ def build_notice_event(
     waved_off: Iterable[str] = (),
     screenshot: Optional[bytes] = None,
     visible_text: str = "",
+    routine_hint: str = "",
 ) -> Dict[str, object]:
-    """contracts/schemas.json#/$defs/NoticeEvent with surface 'desktop'."""
+    """contracts/schemas.json#/$defs/NoticeEvent with surface 'desktop'.
+
+    app + window_title + visible_text are what the brain scores a card's `where` block
+    against (case_id_pattern and signals). workflow_hint stays 'unknown' (a desktop
+    window does not name its desk); an explicit hint goes in routine_hint, which the
+    brain matches against any card id.
+    """
     event: Dict[str, object] = {
         "session_id": session_id,
         "surface": "desktop",
         "workflow_hint": "unknown",
         "case_id": case_id or fallback_case_id(window),
         "case_title": window.title or window.app,
+        "app": window.app,
+        "window_title": window.title,
         "idle_ms": max(0, int(idle_ms)),
         "user_typing": False,
         "waved_off_cases": sorted(set(waved_off)),
     }
+    if routine_hint:
+        event["routine_hint"] = routine_hint
     if visible_text:
         event["visible_text"] = visible_text
     if screenshot:
@@ -208,19 +264,28 @@ def build_notice_event(
 
 
 def describe_event(event: Dict[str, object]) -> str:
-    """One-line JSON without the screenshot body or full text (for dry-run and logs)."""
-    shown = {k: v for k, v in event.items() if k != "screenshot_b64"}
-    if "visible_text" in event:
-        shown["visible_text"] = preview(str(event["visible_text"]))
+    """One-line JSON without the screenshot body, window text or title (for dry-run and logs)."""
+    shown = {k: v for k, v in event.items() if k not in ("screenshot_b64", "window_title")}
+    for key in ("visible_text", "case_title"):  # window text and titles can be private: lengths only
+        if key in event:
+            shown[key] = preview(str(event[key]))
     if "screenshot_b64" in event:
         shown["screenshot_b64"] = f"<{len(str(event['screenshot_b64']))} chars>"
     return json.dumps(shown, ensure_ascii=False)
 
 
 def describe_decision(case_id: str, result: Dict[str, object]) -> str:
+    """Ids and lengths only: the pill can quote what the window shows."""
     decision = result.get("decision", "?")
-    detail = result.get("reason_silent") or result.get("pill_text") or ""
-    return f"notice {case_id} -> {decision}" + (f" ({detail})" if detail else "")
+    if result.get("reason_silent"):
+        detail = str(result["reason_silent"])
+    elif result.get("pill_text"):
+        detail = f"pill <{len(str(result['pill_text']))} chars>"
+    else:
+        detail = ""
+    routine = result.get("workflow_id")
+    tail = f" routine={routine}" if routine and routine != "unknown" else ""
+    return f"notice {case_id} -> {decision}" + (f" ({detail})" if detail else "") + tail
 
 
 # ---------------------------------------------------------------- API target
@@ -357,6 +422,7 @@ class WatchConfig:
     min_text_chars: int = DEFAULT_MIN_TEXT_CHARS
     no_screenshots: bool = False
     text_bounds: TextBounds = field(default_factory=TextBounds)
+    hints: Dict[str, str] = field(default_factory=dict)  # app (lowercase, "" = any) -> routine id
 
 
 class Watcher:
@@ -372,6 +438,10 @@ class Watcher:
       idle_ms()             -> int ms since last keyboard/mouse input
       screenshot(window_id) -> bytes or None
       poster(event)         -> decision dict
+      reader.key_idle_ms()  -> ms since the last key press (optional; typing parks an offer)
+      board                 -> offers.OfferBoard: current + parked offers for the feed (optional)
+      notifier(result)      -> shows an offer on screen (optional)
+      outcome(session, case, proposal, mode) -> forwards accept/dismiss (optional)
     """
 
     def __init__(
@@ -386,6 +456,9 @@ class Watcher:
         sink: Optional[StepSink] = None,
         log: Callable[[str], None] = print,
         async_post: bool = True,
+        board=None,
+        notifier: Optional[Callable[[Dict[str, object]], object]] = None,
+        outcome: Optional[Callable[[str, str, str, str], object]] = None,
     ):
         self.config = config
         self.reader = reader
@@ -414,10 +487,17 @@ class Watcher:
         self._posting = threading.Lock()
         self._last_reason: Optional[str] = None
         self._warned_no_shot = False
+        self.board = board
+        self.notifier = notifier
+        self.outcome = outcome
+        self.read_keys = getattr(reader, "key_idle_ms", None)
+        self._seq = 0
+        self._latest: "OrderedDict[Tuple[str, str], int]" = OrderedDict()  # window -> newest notice seq
+        self._checked: Optional[Tuple[str, str]] = None  # window whose parked offer was re-checked
 
     def wave_off(self, case_id: str) -> None:
         if case_id:
-            self.waved_off.add(case_id)
+            self.waved_off = self.waved_off | {case_id}  # copy: the feed thread may call this
 
     def read_window(self) -> Tuple[Optional[WindowState], bool]:
         front = self.reader.front_app()
@@ -457,6 +537,7 @@ class Watcher:
         idle = int(self.idle_ms())
         focus = self.reader.focused(window.pid) if (window and allowed) else None
         self.steps.observe(window, allowed, focus)
+        self._guard_offer(window if allowed else None)
         case_id = ""
         if window and allowed:
             case_id = extract_case_id(window.title, self.regex) or fallback_case_id(window)
@@ -473,12 +554,103 @@ class Watcher:
             return None
         return self._notice(window, idle, case_id, focus)
 
+    # ------------------------------------------------------------ offers
+    def _typing(self, key: Optional[Tuple[str, str]]) -> bool:
+        """A key press in the last FLOOR_MS (which key is never read). Needs reader.key_idle_ms."""
+        if key is None or self.read_keys is None:
+            return False
+        try:
+            return int(self.read_keys()) < self.detector.floor_ms
+        except Exception:
+            return False
+
+    def _guard_offer(self, window: Optional[WindowState]) -> None:
+        """Every tick. Park the current offer when its window is left or typed in; when the user is
+        back in a window with a parked offer (and not typing), check the content once: unchanged ->
+        current again (no new model call); changed -> the offer ends."""
+        key = window.key if window is not None else None
+        typing = self._typing(key)
+        if self.board is None:
+            return
+        self.board.expire()
+        self.board.park_unless(key, typing)
+        if typing or key != self._checked:
+            self._checked = None
+        if window is None or typing or self.board.current_id is not None or self._checked == key:
+            return
+        off = self.board.find(key)
+        if off is None:
+            return
+        self._checked = key
+        if content_fingerprint(self._read_content(window).text) == off["content_fp"]:
+            self.board.unpark(str(off["offer_id"]))
+        else:
+            self.board.invalidate(str(off["offer_id"]), "content_changed")
+
+    def _on_result(self, event: Dict[str, object], result: Dict[str, object], seq: int, content_fp: str) -> None:
+        if result.get("decision") not in ("offer", "ask_mid_run") or not result.get("pill_text"):
+            return  # held back / silent: nothing on screen
+        key = (str(event.get("app") or ""), str(event.get("window_title") or ""))
+        if self._latest.get(key) != seq:
+            self.log(f"[watch] answer for {event['case_id']} dropped: that window has a newer notice")
+            return
+        if self.board is not None:
+            # Published parked: the next tick re-reads the window once and shows the offer only if
+            # its window is in front with the same content as at the notice.
+            if not self.board.publish(result, key[0], key[1], content_fp, front=False):
+                return
+            self._checked = None
+        if self.notifier is not None:  # once per offer; un-parking never notifies again
+            try:
+                self.notifier(result)
+            except Exception as exc:  # a notification must never stop the loop
+                self.log(f"[notify] failed: {type(exc).__name__}")
+
+    def on_feed_action(self, status: int, body: Dict[str, object]) -> None:
+        """Called by the feed after a valid accept/dismiss. Records only; never executes."""
+        case_id, mode = str(body.get("case_id") or ""), str(body.get("mode") or "")
+        if mode == "dismissed":
+            self.wave_off(case_id)  # same as a wave-off on the web desk: Pip leaves this case alone
+        if self.outcome is not None:
+            args = (self.config.session_id, case_id, str(body.get("proposal_id") or ""), mode)
+            threading.Thread(target=self._forward_outcome, args=args, daemon=True).start()
+
+    def _forward_outcome(self, *args) -> None:
+        try:
+            self.outcome(*args)
+        except Exception as exc:
+            self.log(f"[feed] outcome not forwarded: {type(exc).__name__}")
+
     def _notice(
         self, window: WindowState, idle: int, case_id: str, focus: Optional[Tuple[str, str]] = None
-    ) -> Dict[str, object]:
+    ) -> Optional[Dict[str, object]]:
         content = self._read_content(window)
         text = content.text
         self._fp_at_notice = fingerprint(text, focus)
+        better = pick_case_id(window.title, focus, text, self.regex)
+        if better:
+            case_id = better
+            if case_id in self.waved_off:
+                if self.config.verbose:
+                    self.log(f"[watch] case_waved_off {case_id}")
+                return None
+        content_fp = content_fingerprint(text)
+        if self.board is not None:
+            off = self.board.find(window.key)
+            if off is not None and off["content_fp"] == content_fp:
+                self.board.unpark(str(off["offer_id"]))  # same window, same content: no new model call
+                self._checked = window.key
+                if self.config.verbose:
+                    self.log(f"[watch] offer for {off['case_id']} still valid; no new notice")
+                return None
+            if off is not None:
+                self.board.invalidate(str(off["offer_id"]), "content_changed")
+        self._seq += 1
+        seq = self._seq
+        self._latest[window.key] = seq
+        self._latest.move_to_end(window.key)
+        while len(self._latest) > 64:
+            self._latest.popitem(last=False)
         shot = None
         # A screenshot would include the secure controls the tree walk skipped.
         if not content.skipped_secure and want_screenshot(
@@ -498,27 +670,33 @@ class Watcher:
                 f" stop={content.stopped or 'complete'}; screenshot={'yes' if shot else 'no'}"
             )
         event = build_notice_event(
-            self.config.session_id, window, idle, case_id, self.waved_off, shot, text
+            self.config.session_id, window, idle, case_id, self.waved_off, shot, text,
+            hint_for(self.config.hints, window.app),
         )
         self.notice_count += 1
         if self.poster is None:
             self.log("[dry-run] " + describe_event(event))
             return event
+        args = (event, seq, content_fp)
         if self.async_post:
             if not self._posting.acquire(blocking=False):
                 self.log("[watch] previous notice still in flight; skipped")
                 return event
-            threading.Thread(target=self._post, args=(event, True), daemon=True).start()
+            threading.Thread(target=self._post, args=(*args, True), daemon=True).start()
         else:
-            self._post(event, False)
+            self._post(*args, False)
         return event
 
-    def _post(self, event: Dict[str, object], release: bool) -> None:
+    def _post(self, event: Dict[str, object], seq: int, content_fp: str, release: bool) -> None:
         try:
-            result = self.poster(event)
+            try:
+                result = self.poster(event)
+            except Exception as exc:  # network, HTTP 4xx/5xx, bad JSON: never kill the loop
+                self.log(f"notice {event['case_id']} -> post failed: {type(exc).__name__}: {exc}")
+                return
             self.log(describe_decision(str(event["case_id"]), result))
-        except Exception as exc:  # network, HTTP 4xx/5xx, bad JSON: never kill the loop
-            self.log(f"notice {event['case_id']} -> post failed: {exc}")
+            if isinstance(result, dict):
+                self._on_result(event, result, seq, content_fp)
         finally:
             if release:
                 self._posting.release()
@@ -533,6 +711,8 @@ class Watcher:
         except KeyboardInterrupt:
             pass
         finally:
+            if self.board is not None:
+                self.board.close("quit")  # a stopped watcher leaves no offer behind
             self.log(self.stats())
             self.sink.close()
 
