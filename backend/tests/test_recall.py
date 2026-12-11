@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import unittest
 import urllib.error
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -1721,7 +1722,7 @@ class Recall3Tests(unittest.TestCase):
         return outs
 
     # 1. trust ladder ------------------------------------------------------
-    def test_option_does_it_on_its_own_after_three_accepts_and_undo_drops_back(self) -> None:
+    def test_trust_marks_eligibility_without_claiming_a_save_and_undo_drops_back(self) -> None:
         engine = self.engine()
         outs = self.accept_followups(engine, 3)
         self.assertEqual([o["trust"]["streak"] for o in outs], [1, 2, 3])
@@ -1729,14 +1730,16 @@ class Recall3Tests(unittest.TestCase):
         self.assertEqual(outs[-1]["trust"]["backtest"]["summary"], "Right on 3 of 3 past cases.")
         shown = engine.popups_last_hour("s1")
         p = self.run_ev(engine, self.ev("INV-950", "We will pay on 23 December."))
-        self.assertEqual((p["decision"], p["kind"], p["pill_text"]), ("offer", "learned_note",
-                                                                      "Done: Follow up Mon 28 Dec · Undo"))
+        self.assertEqual((p["decision"], p["kind"], p["pill_text"]),
+                         ("offer", "offer", "Follow up Mon 28 Dec? ⌥↑"))
         self.assertEqual((p["learned_id"], p["ghost_fields"][0]["value"]), ("trust:invoice-follow-up:promises_date",
                                                                             "2026-12-28"))
-        self.assertTrue(p["source_summary"].startswith("Does this on its own"))
+        self.assertIn("Review before saving", p["source_summary"])
+        self.assertEqual(engine.stats("s1")["tasks_done"], 3)
+        self.assertEqual(engine.stats("s1")["done_without_asking"], 0)
         meta = self.span_meta()
         self.assertEqual((meta["auto_run_allowed"], meta["trust_state"]), (True, "auto"))
-        self.assertEqual(engine.popups_last_hour("s1"), shown)  # work is not an interruption
+        self.assertEqual(engine.popups_last_hour("s1"), shown + 1)
         learned = {i["id"]: i for i in engine.list_learned()}
         self.assertEqual(learned["trust:invoice-follow-up:promises_date"]["state"], "auto")
         self.assertEqual(engine.get_routine("invoice-follow-up")["trust_state"]["promises_date"]["state"], "auto")
@@ -1788,7 +1791,8 @@ class Recall3Tests(unittest.TestCase):
         engine = self.engine()
         self.assertTrue(engine.set_trust("invoice-follow-up", "promises_date", "do_it_yourself")["ok"])
         p = self.run_ev(engine, self.ev("INV-204", INV204_REPLY))
-        self.assertEqual(p["kind"], "learned_note")
+        self.assertEqual(p["kind"], "offer")
+        self.assertEqual(self.span_meta()["trust_state"], "auto")
         engine.set_trust("invoice-follow-up", "promises_date", "always_ask")
         p = self.run_ev(engine, self.ev("INV-317", "Payment is scheduled for 18 December."))
         self.assertEqual(p["kind"], "offer")
@@ -1930,14 +1934,16 @@ class Recall3Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "diary.sqlite")
             engine = self.engine(diary=diary_mod.SessionDiary(path))
-            for cid in ("INV-1", "INV-2", "INV-3"):
-                p = self.run_ev(engine, self.ev(cid, secret))
-                engine.record_outcome("s1", cid, "accepted", proposal_id=p["proposal_id"])
-            bt = engine.backtest("invoice-follow-up")
-            self.assertEqual(bt["cases"], 3)
-            engine.diary._conn.commit()
+            with closing(engine.diary._conn) as conn:
+                for cid in ("INV-1", "INV-2", "INV-3"):
+                    p = self.run_ev(engine, self.ev(cid, secret))
+                    engine.record_outcome("s1", cid, "accepted", proposal_id=p["proposal_id"])
+                bt = engine.backtest("invoice-follow-up")
+                self.assertEqual(bt["cases"], 3)
+                stats, summary = engine.stats(), engine.day_summary("s1")
+                conn.commit()
             self.assertNotIn(b"PINEAPPLE", Path(path).read_bytes())
-        blob = json.dumps([bt, engine.stats(), engine.day_summary("s1"),
+        blob = json.dumps([bt, stats, summary,
                            [s for s in self.telemetry.local_spans if s["name"] in ("past_case_test", "trust_ladder")]],
                           default=str)
         self.assertNotIn("PINEAPPLE", blob)
@@ -2088,7 +2094,8 @@ class Recall3Tests(unittest.TestCase):
         pv = engine.preview_edit("invoice-follow-up", "Do the follow-up yourself")
         self.assertIn("Does this on its own.", " ".join(pv["after_sentences"]))
         engine.apply_edit("invoice-follow-up", pv["preview_token"])
-        self.assertEqual(self.run_ev(engine, self.ev("INV-204", INV204_REPLY))["kind"], "learned_note")
+        self.assertEqual(self.run_ev(engine, self.ev("INV-204", INV204_REPLY))["kind"], "offer")
+        self.assertEqual(self.span_meta()["trust_state"], "auto")
         reply = "We'll settle this after our board meeting next week."
         for cid in ("INV-301", "INV-302"):
             self.run_ev(engine, self.ev(cid, reply))
@@ -2109,7 +2116,7 @@ class Recall3Tests(unittest.TestCase):
         now = engine.budget_now("s1")
         self.assertEqual((now["base"], now["limit"], now["shown_last_hour"], now["left"]), (3, 4, 3, 1))
         self.clock.ms += 3_601_000
-        engine.set_trust("invoice-follow-up", "promises_date", "always_ask")  # pop-ups again, not done-notes
+        engine.set_trust("invoice-follow-up", "promises_date", "always_ask")
         for cid, text in FOLLOWUP_TEXTS[:2]:
             self.run_ev(engine, self.ev(cid, text, session="s2"))
             engine.record_outcome("s2", cid, "waved_off")
@@ -2119,14 +2126,16 @@ class Recall3Tests(unittest.TestCase):
             engine.record_outcome("s3", cid, "waved_off")
         self.assertEqual(engine.budget_now("s3")["limit"], 3)  # quiet decisions are not pop-ups: nothing to wave
 
-    def test_auto_work_never_waits_for_the_budget(self) -> None:
+    def test_trusted_offers_still_count_as_prompts_until_the_executor_runs(self) -> None:
         engine = self.engine(popup_budget=1)
         engine.set_trust("invoice-follow-up", "promises_date", "do_it_yourself")
         for cid, text in FOLLOWUP_TEXTS[:4]:
             p = self.run_ev(engine, self.ev(cid, text))
-            self.assertEqual(p["kind"], "learned_note")
-        self.assertEqual(engine.popups_last_hour("s1"), 0)
-        self.assertEqual(self.span_meta()["popup_budget_left"] if "popup_budget_left" in self.span_meta() else 1, 1)
+            self.assertEqual(p["kind"], "offer")
+            self.assertNotIn("Done", p["pill_text"])
+        self.assertEqual(engine.popups_last_hour("s1"), 4)
+        self.assertEqual(self.span_meta()["popup_budget_left"], 0)
+        self.assertEqual(engine.stats("s1")["tasks_done"], 0)
 
     # 8. faster decisions -------------------------------------------------
     SLOW_FIELDS = ("decision", "action_type", "reason_silent", "pill_text", "what", "why", "ghost_fields",
@@ -2207,7 +2216,7 @@ class Recall3Tests(unittest.TestCase):
         self.run_ev(engine, self.ev("INV-342", "We paid this on Tuesday, can you check?"))
         s = engine.stats("s1", "today")
         self.assertEqual((s["tasks_done"], s["done_without_asking"], s["asked"], s["undone"], s["undo_rate"]),
-                         (4, 1, 3, 1, 0.25))
+                         (4, 0, 4, 1, 0.25))
         self.assertEqual(s["held_back"].get("payment_already_made"), 1)
         self.assertEqual(s["manual_time_sources"], {"recorded_run": 3})  # demo-02 trace, no invented numbers
         self.assertAlmostEqual(s["minutes_saved"], round((5.217 * 3 - 1.2) / 60, 1), places=1)
@@ -2215,8 +2224,7 @@ class Recall3Tests(unittest.TestCase):
         self.assertEqual(s["top_routines"], [{"routine_id": "invoice-follow-up", "name": "Invoice follow-up",
                                               "done": 3}])
         self.assertEqual(s["day_streak"], 1)
-        self.assertEqual(engine.day_summary("s1"), "Today I set 4 follow-ups for you, 1 of them without asking. "
-                                                   "You undid 1.")
+        self.assertEqual(engine.day_summary("s1"), "Today I set 4 follow-ups for you. You undid 1.")
         tomorrow = self.engine(today=lambda: date(2026, 12, 12))
         self.assertEqual((tomorrow.stats("s1")["tasks_done"], tomorrow.stats("s1", "week")["tasks_done"],
                           tomorrow.stats("s1")["day_streak"]), (0, 4, 1))

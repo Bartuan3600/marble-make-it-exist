@@ -236,9 +236,10 @@ app.recall.day_summary(session_id=None)             # one line or None when noth
 ### Trust ladder
 Per option, state `ask_first` -> `auto` after `trust_after` (3) accepted offers in a row on
 different cases without an edit (retries of one offer and the same case again count once), when
-the past-case test passes and the action is undoable. Auto offers come as `kind: learned_note`,
-`auto_run_allowed: true`, pill "Done: Follow up Mon 28 Dec · Undo"; they are done-notes, not
-pop-ups. An undo, an edit, a note, a wave-off or another answer drops the option back to
+the past-case test passes and the action is undoable. The trust state and `auto_run_allowed`
+record eligibility only. The notice endpoint returns an ordinary offer for review and counts it
+as a prompt. Only a verified executor receipt can show completion and provide an Undo token.
+An undo, an edit, a note, a wave-off or another answer drops the option back to
 `ask_first`. Never auto: drafts that send, actions that cannot be undone, `always_ask` /
 `operator_must_confirm` options, suggested (draft) routines, the unsure tier, and any card change
 since the last accept (`blocked_by: card_changed`). State lives in the overlay (`trust`).
