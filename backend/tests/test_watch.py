@@ -360,7 +360,7 @@ class WatcherTests(unittest.TestCase):
         w, logs, _ = make_watcher(sys_, clock, poster=poster)
         drive(w, sys_, clock, pause_after_typing())
         self.assertTrue(any("post failed" in line for line in logs))
-        self.assertEqual(len(w.events), 1)
+        self.assertEqual(w.notice_count, 1)
 
     def test_waved_off_case_is_not_sent_but_listed(self):
         sys_, clock = FakeSystem(), FakeClock()
@@ -612,9 +612,8 @@ class AxTextTests(unittest.TestCase):
         self.assertTrue(want_screenshot("   " + "x" * 10 + "   ", 20, screen_ok=True))
 
     def test_preview_never_shows_full_text(self):
-        p = preview("secret plan " * 20)
-        self.assertTrue(p.startswith("<240 chars: "))
-        self.assertLess(len(p), 70)
+        self.assertEqual(preview("secret plan " * 20), "<240 chars>")
+        self.assertEqual(preview("short"), "<5 chars>")
 
 
 class TextSystem(FakeSystem):
@@ -629,6 +628,32 @@ class TextSystem(FakeSystem):
 
 
 class TextWatcherTests(unittest.TestCase):
+    def test_secure_field_prevents_screenshot_fallback(self):
+        sys_, clock = TextSystem(), FakeClock()
+        sys_.window_text = unittest.mock.Mock(return_value=TextResult(text="Login", skipped_secure=1))
+        shot = unittest.mock.Mock(return_value=b"jpeg")
+        w, _, _ = make_watcher(sys_, clock, shot=shot, poster=lambda ev: {"decision": "stay_silent"})
+        fired = drive(w, sys_, clock, pause_after_typing())
+        self.assertEqual(fired[0][1]["visible_text"], "Login")
+        shot.assert_not_called()
+        self.assertNotIn("screenshot_b64", fired[0][1])
+
+    def test_watcher_does_not_keep_payloads_or_log_window_text(self):
+        sys_, clock = TextSystem(), FakeClock()
+        sys_.text = "synthetic short note"
+        w, logs, _ = make_watcher(
+            sys_, clock, shot=lambda wid: b"jpeg", verbose=True,
+            poster=lambda ev: {"decision": "stay_silent", "evidence_quote": sys_.text},
+        )
+        fired = drive(w, sys_, clock, pause_after_typing())
+        event = fired[0][1]
+        self.assertIn("screenshot_b64", event)
+        self.assertEqual(event["visible_text"], sys_.text)
+        self.assertNotIn(sys_.text, "\n".join(logs))
+        self.assertNotIn(sys_.text, repr(vars(w)))
+        self.assertNotIn(event["screenshot_b64"], repr(vars(w)))
+        self.assertIn("notices: 1", w.stats())
+
     def test_text_is_sent_and_no_screenshot_when_long_enough(self):
         sys_, clock = TextSystem(), FakeClock()
         shot = unittest.mock.Mock(return_value=b"jpeg")
@@ -679,8 +704,8 @@ class TextWatcherTests(unittest.TestCase):
         w, logs, _ = make_watcher(sys_, clock, dry_run=True)
         drive(w, sys_, clock, pause_after_typing())
         line = next(l for l in logs if l.startswith("[dry-run]"))
-        self.assertIn("chars: ", line)
-        self.assertNotIn("line of the invoice line of the invoice", line)
+        self.assertIn(f"<{len(sys_.text)} chars>", line)
+        self.assertNotIn("Due 12 Dec", line)
 
     def run_refire(self, change):
         sys_, clock = TextSystem(), FakeClock()

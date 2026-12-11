@@ -148,7 +148,6 @@ def want_screenshot(
     return len(text.strip()) < max(0, min_chars)
 
 
-def preview(text: str, n: int = 40) -> str:
-    """Length + first n chars, for logs. Never the full text."""
-    head = _clean(text)[:n]
-    return f"<{len(text)} chars: {head!r}>"
+def preview(text: str) -> str:
+    """Log the text length without disclosing even short field values."""
+    return f"<{len(text)} chars>"

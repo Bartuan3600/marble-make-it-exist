@@ -402,11 +402,13 @@ class Watcher:
         self.log = log
         self.async_post = async_post
         self.waved_off: Set[str] = set(config.waved_off)
-        self.events: List[Dict[str, object]] = []
-        self.decisions: List[Dict[str, object]] = []
-        self.tick_costs_ms: List[float] = []
-        self.shot_costs: List[Tuple[float, int]] = []
-        self.text_costs: List[Tuple[float, int]] = []
+        # Keep counters and bounded timing samples only. A single notice may
+        # contain both window text and a multi-megabyte image.
+        self.notice_count = 0
+        self.tick_count = 0
+        self.tick_costs_ms: Deque[float] = deque(maxlen=2000)
+        self.shot_costs: Deque[Tuple[float, int]] = deque(maxlen=500)
+        self.text_costs: Deque[Tuple[float, int]] = deque(maxlen=500)
         self._fp_at_notice: Optional[str] = None
         self._content: Optional[TextResult] = None  # read during this tick, reused by _notice
         self._posting = threading.Lock()
@@ -432,6 +434,8 @@ class Watcher:
         try:
             return self._tick()
         finally:
+            self._content = None
+            self.tick_count += 1
             self.tick_costs_ms.append((time.perf_counter() - start) * 1000)
 
     def _read_content(self, window: WindowState) -> TextResult:
@@ -476,7 +480,8 @@ class Watcher:
         text = content.text
         self._fp_at_notice = fingerprint(text, focus)
         shot = None
-        if want_screenshot(
+        # A screenshot would include the secure controls the tree walk skipped.
+        if not content.skipped_secure and want_screenshot(
             text, self.config.min_text_chars, self.screenshot is not None,
             self.config.no_screenshots, self.config.dry_run,
         ):
@@ -495,7 +500,7 @@ class Watcher:
         event = build_notice_event(
             self.config.session_id, window, idle, case_id, self.waved_off, shot, text
         )
-        self.events.append(event)
+        self.notice_count += 1
         if self.poster is None:
             self.log("[dry-run] " + describe_event(event))
             return event
@@ -511,7 +516,6 @@ class Watcher:
     def _post(self, event: Dict[str, object], release: bool) -> None:
         try:
             result = self.poster(event)
-            self.decisions.append(result)
             self.log(describe_decision(str(event["case_id"]), result))
         except Exception as exc:  # network, HTTP 4xx/5xx, bad JSON: never kill the loop
             self.log(f"notice {event['case_id']} -> post failed: {exc}")
@@ -538,7 +542,7 @@ class Watcher:
             return "ticks: 0"
         avg = sum(costs) / len(costs)
         p95 = costs[min(len(costs) - 1, int(len(costs) * 0.95))]
-        line = f"ticks: {len(costs)} avg {avg:.1f} ms, p95 {p95:.1f} ms, max {costs[-1]:.1f} ms; notices: {len(self.events)}"
+        line = f"ticks: {self.tick_count} avg {avg:.1f} ms, p95 {p95:.1f} ms, max {costs[-1]:.1f} ms; notices: {self.notice_count}"
         if self.shot_costs:
             ms = sum(c for c, _ in self.shot_costs) / len(self.shot_costs)
             size = sum(b for _, b in self.shot_costs) // len(self.shot_costs)
@@ -546,5 +550,5 @@ class Watcher:
         if self.text_costs:
             ms = sum(c for c, _ in self.text_costs) / len(self.text_costs)
             chars = sum(n for _, n in self.text_costs) // len(self.text_costs)
-            line += f"; ax text reads {len(self.text_costs)} avg {ms:.0f} ms, {chars} chars"
+            line += f"; ax text samples {len(self.text_costs)} avg {ms:.0f} ms, {chars} chars"
         return line

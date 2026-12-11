@@ -63,10 +63,14 @@ The watcher only checks permissions (no prompts) and never changes settings.
 
 - Captured, for allowed apps only: app name, window title, focused control role/title, idle ms;
   at a moment the window's AX text (including values of normal text fields) and, only when that
-  text is too short, one screenshot. Other apps appear only as `(other app)`.
+  text is too short, one screenshot. The watcher skips the screenshot when the tree walk
+  detects a secure field. Other apps appear only as `(other app)`.
 - Step events (app/window switches, focus changes) stay in memory (last 500) behind `StepSink`;
   the default sink only logs counts. A future sink can post them to `/api/v1/observe`.
-- Not captured: keystrokes, password fields, clipboard, other apps' titles or text.
+- The watcher skips secure fields reported by Accessibility. Use `--no-screenshots` to
+  disable image capture even when an app exposes no Accessibility information.
+- The watcher keeps counts and bounded timing samples. It discards notice payloads and
+  API replies after processing. Use synthetic data only.
 - Nothing is written to disk except the screenshot temp file, deleted right after reading.
   `--dry-run` reads text locally, takes no screenshots, posts nothing, and logs only the text's
-  length and first 40 characters.
+  length alongside the notice metadata.
