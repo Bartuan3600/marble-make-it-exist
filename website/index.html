@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="robots" content="noindex">
+<meta name="description" content="Pip is a small desktop companion that notices when you pause on a customer reply and offers the next step. You review, edit and approve.">
+<title>Pip · A little help with your next step</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./mascot.css">
+<link rel="stylesheet" href="./styles.css">
+<script type="module" src="./app.mjs"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <a class="brand" href="#/" data-route-link="home" aria-label="Pip home"><span class="brand-mark" aria-hidden="true"></span><span>Pip</span></a>
+  <nav aria-label="Main">
+    <ul class="nav">
+      <li><a href="#/" data-route-link="home">Home</a></li>
+      <li><a href="#/tutorial" data-route-link="tutorial">Tutorial</a></li>
+      <li><a href="#/docs" data-route-link="docs">Guides</a></li>
+      <li><a href="#/downloads" data-route-link="downloads">Downloads</a></li>
+    </ul>
+  </nav>
+  <a class="btn primary small get" href="#/downloads">Get Pip</a>
+</header>
+
+<main id="main" tabindex="-1">
+  <section class="view" data-view="home" aria-labelledby="home-title">
+    <div class="hero">
+      <svg class="landscape" viewBox="0 0 1200 420" preserveAspectRatio="xMidYMax slice" aria-hidden="true" focusable="false">
+        <defs>
+          <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFDF7"/><stop offset="1" stop-color="#F5EFA6" stop-opacity=".55"/></linearGradient>
+          <radialGradient id="sun" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#F4D36B"/><stop offset=".6" stop-color="#F4D36B" stop-opacity=".45"/><stop offset="1" stop-color="#F4D36B" stop-opacity="0"/></radialGradient>
+        </defs>
+        <rect width="1200" height="420" fill="url(#sky)"/>
+        <circle cx="900" cy="150" r="150" fill="url(#sun)"/>
+        <circle cx="900" cy="150" r="46" fill="#F4D36B"/>
+        <path d="M0 300 C180 230 330 250 480 290 C640 330 780 250 960 240 C1080 234 1150 260 1200 270 L1200 420 L0 420 Z" fill="#F5EFA6"/>
+        <path d="M0 340 C200 300 360 330 540 350 C720 370 880 310 1040 312 C1120 313 1170 330 1200 336 L1200 420 L0 420 Z" fill="#F4D36B" opacity=".55"/>
+        <path d="M0 380 C240 360 420 384 640 392 C860 400 1000 372 1200 378 L1200 420 L0 420 Z" fill="#B08734" opacity=".35"/>
+      </svg>
+      <div class="hero-inner">
+        <div class="hero-copy">
+          <p class="eyebrow">Pip · desktop companion</p>
+          <h1 id="home-title" tabindex="-1">A little help with your next step</h1>
+          <p class="lead">Pip waits quietly at the bottom of your screen. When you pause on a customer reply, it offers the next step, shows the exact quote behind it and lets you edit before anything is saved.</p>
+          <div class="cta">
+            <a class="btn primary" href="#/tutorial" data-cta="tutorial">Take the tutorial</a>
+            <a class="btn" href="https://pip-desk.pages.dev/" data-cta="demo" rel="noopener" target="_blank">Try the demo<span class="sr-only"> (opens the judge demo in a new tab)</span></a>
+            <a class="btn ghost" href="#/docs" data-cta="docs">Read the guides</a>
+            <a class="btn ghost" href="#/downloads" data-cta="downloads">Get Pip</a>
+          </div>
+        </div>
+        <div class="hero-pip">
+          <div class="pip-stage hero-stage" data-mascot="idle" data-mascot-slot="hero"></div>
+          <div class="acc-switch" role="group" aria-label="Pip's look">
+            <button type="button" class="chip" data-look="idle" aria-pressed="true">Normal</button>
+            <button type="button" class="chip" data-look="peek" aria-pressed="false">Lupe</button>
+            <button type="button" class="chip" data-look="working" aria-pressed="false">Brille</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="wrap">
+      <h2 class="section-title">How Pip helps</h2>
+      <ol class="steps">
+        <li class="card"><span class="num">1</span><h3>Notices a pause</h3><p>With Watch on, Pip notices when you stop on a reply. It stays quiet while you type.</p></li>
+        <li class="card"><span class="num">2</span><h3>Shows its reasons</h3><p>Every offer quotes the reply it came from and says what it would change.</p></li>
+        <li class="card"><span class="num">3</span><h3>You decide</h3><p>Edit the value, save, or wave it off. Undo puts it back. Drafts are never sent for you.</p></li>
+      </ol>
+
+      <h2 class="section-title">Four ways in</h2>
+      <ul class="routes">
+        <li><a class="route card" href="https://pip-desk.pages.dev/" rel="noopener" target="_blank" data-route-card="demo"><h3>Try the demo</h3><p>The no-login judge desk with two synthetic invoices.<span class="sr-only"> Opens in a new tab.</span></p></a></li>
+        <li><a class="route card" href="#/tutorial" data-route-card="tutorial"><h3>Interactive tutorial</h3><p>Wake Pip, edit INV-204, Undo, and keep INV-118 as a draft. Right here.</p></a></li>
+        <li><a class="route card" href="#/docs" data-route-card="docs"><h3>Guides &amp; docs</h3><p>Searchable setup, practice, shortcuts, privacy and troubleshooting.</p></a></li>
+        <li><a class="route card" href="#/downloads" data-route-card="downloads"><h3>Get Pip</h3><p>Windows preview, Chrome practice kit and macOS status.</p></a></li>
+      </ul>
+
+      <p class="trust">No login · No API key · No real sends · Synthetic invoices only</p>
+    </div>
+  </section>
+
+  <section class="view" data-view="tutorial" aria-labelledby="tutorial-title" hidden>
+    <div class="wrap">
+      <h1 id="tutorial-title" tabindex="-1">Interactive tutorial</h1>
+      <p class="lead small">A practice Invoice Desk with two synthetic invoices. Everything stays in this tab. Reload or Reset to start over.</p>
+      <div id="tutorial-root"></div>
+    </div>
+  </section>
+
+  <section class="view" data-view="docs" aria-labelledby="docs-title" hidden>
+    <div class="wrap">
+      <h1 id="docs-title" tabindex="-1">Guides &amp; docs</h1>
+      <div class="search">
+        <label for="doc-search">Search the guides</label>
+        <input id="doc-search" type="search" autocomplete="off" placeholder="Try “offline replay”, “shortcuts” or “privacy”" aria-describedby="doc-count">
+        <p id="doc-count" class="muted" aria-live="polite"></p>
+      </div>
+      <nav class="doc-cats" aria-label="Guide categories"></nav>
+      <div id="doc-list" class="doc-list"></div>
+    </div>
+  </section>
+
+  <section class="view" data-view="downloads" aria-labelledby="downloads-title" hidden>
+    <div class="wrap">
+      <h1 id="downloads-title" tabindex="-1">Get Pip</h1>
+      <p class="lead small">Only approved, published files get a download button and checksum here. Nothing is published yet, so each card shows its real status and how to try Pip today.</p>
+      <div id="download-list" class="downloads"></div>
+      <div class="card offer-demo">
+        <h2>Try Pip without installing anything</h2>
+        <p>The tutorial and the judge demo run in your browser with synthetic invoices.</p>
+        <div class="cta"><a class="btn primary" href="#/tutorial">Take the tutorial</a><a class="btn" href="https://pip-desk.pages.dev/" rel="noopener" target="_blank">Try the demo<span class="sr-only"> (opens in a new tab)</span></a></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer"><div class="wrap"><p>Pip · Marble “Make it exist” hackathon project. Synthetic data only. This site makes no network requests after it loads.</p></div></footer>
+</body>
+</html>

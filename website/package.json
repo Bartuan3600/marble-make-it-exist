@@ -1,0 +1,14 @@
+{
+  "name": "pip-website",
+  "private": true,
+  "type": "module",
+  "description": "Pip product website: homepage, guided tutorial, searchable guides and download status. Static ESM, no build step.",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "start": "node serve.mjs",
+    "test": "node --test test/*.test.mjs",
+    "verify": "node verify.mjs"
+  }
+}
