@@ -16,3 +16,7 @@ build/
 artifacts/
 recordings/
 screenshots/
+
+# agent-chat hook state (per machine)
+.claude/.agent-chat-seen
+.claude/.agent-chat-me
