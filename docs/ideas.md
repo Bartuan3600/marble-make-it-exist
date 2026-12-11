@@ -24,6 +24,8 @@ Each team member adds their concise concept below so `@maxihuang123-svg` can eva
 
 Mock (clickable): https://claude.ai/artifact/DvP2VAd5S38gEd7SAvk23m (scenes + Mac app board)
 
+**The UI is the core of this idea → read [`docs/kai-ui/README.md`](kai-ui/README.md) (screenshots + exact UI spec) before combining.**
+
 - **Core workflow / user problem:**
   A tiny **mascot** on the Mac (Wispr Flow style) that autocompletes routines it learned from past runs. Demo on Marble's desks: invoice follow-up (`INV-204` clear date → follow-up, `INV-118` vague → reminder) and purchase routing (`P-104` trap). A small Mac app lists the learned routines, their rule, a **trust level per routine** ("Always ask" / "Run without asking", like Marble's "refunds under €500 without review"), history and settings.
 - **Notice trigger (surfaces vs. silent):**
