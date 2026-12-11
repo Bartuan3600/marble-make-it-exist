@@ -25,11 +25,20 @@ export function validNotice(event, submitted = null) {
 // payment date and computes the workday. It can pick the first of several dates.
 function clearEvidence(text, quote) {
   if (!/\b(pay(?:ing|ment|ments)?|wire|transfer|remit(?:tance)?|settle|funds)\b/i.test(quote)) return false;
-  if (/\?|\b(or|either|instead|whether|maybe|might|perhaps|hopefully|unless|if|could|cannot|possibly|pending|unsure|unconfirmed|paid|received|already|yesterday|not|never|won['’]t|can['’]t|may (?:be|pay|settle|send|transfer))\b/i.test(text)) return false;
+  if (/\b(cleared|went\s+through|settled|received|already|yesterday|copy|re-?send)\b/i.test(text)) return false;
+  if (/\?|\b(or|either|instead|whether|maybe|might|perhaps|hopefully|unless|if|could|cannot|possibly|pending|unsure|unconfirmed|never|won['’]t|can['’]t|may (?:be|pay|settle|send|transfer))\b/i.test(text)) return false;
+  // An unpaid status in a preceding sentence does not negate a separate
+  // commitment. Never remove a negation from the engine's evidence itself.
+  const start = text.indexOf(quote);
+  let before = text.slice(0, start);
+  if (/[.!]\s*$/.test(before) && /(?:\bwill|['’]ll)\s+(pay|wire|transfer|remit|settle)\b/i.test(quote)) {
+    before = before.replace(/\b(?:have\s+not|haven['’]t)\s+(?:yet\s+)?paid\b/gi, "");
+  }
+  if (/\b(not|paid)\b/i.test(before + text.slice(start))) return false;
   const mentions = text.match(/\b(?:today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{4}-\d\d-\d\d|\d{1,2}(?:st|nd|rd|th)?)\b/gi) || [];
   // A weekday followed immediately by its calendar date is one reference.
   return mentions.length <= 1 || (mentions.length === 2 &&
-    /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday),?\s+(?:[a-z]+\.?\s+)?\d/i.test(text));
+    /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday),?\s+\d/i.test(text));
 }
 
 // URLs are built at packaging time. Nothing supplied by the tab can choose a destination.

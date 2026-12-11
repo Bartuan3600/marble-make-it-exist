@@ -41,7 +41,7 @@ npm --prefix chrome-extension run verify
 npm --prefix chrome-extension run verify:paired
 ```
 
-Both flows start with new synthetic wording generated at test time. On one invoice they exercise two payment dates, a weekend, a draft, six withheld replies, a delayed notice and a changed reply after preview. They verify the edited save count. The paired test uses a disposable loopback presenter harness. The [receiver notes](bridge/README.md) distinguish this from native registration and Electron testing.
+Both flows start with new synthetic wording generated at test time. On one invoice they exercise two payment dates, a weekend, a draft, a delayed notice and a changed reply after preview. Thirteen replies stay silent, including completed transfers, an invoice-copy request and conflicting dates. Three unpaid invoices with a separate definite payment promise still get a review. The tests verify the edited save count. The paired test uses a disposable loopback presenter harness. The [receiver notes](bridge/README.md) distinguish this from native registration and Electron testing.
 
 Standalone also checks ZIP parity, original HTML, toolbar activation twice, no work with Watch off, a double-click plus keyboard retry yielding exactly one save, wave-off, typing, case switching, dismissal, draft-only approval, unsupported URLs and an unreachable API. Screenshots stay in ignored `chrome-extension/artifacts/`.
 

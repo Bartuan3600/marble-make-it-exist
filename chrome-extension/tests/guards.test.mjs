@@ -125,6 +125,30 @@ test("only a current offer with evidence from the submitted text can reach revie
   }, origin, () => live, submitted), null);
 });
 
+test("a completion, copy request or conflicting date vetoes even a plausible API offer", async () => {
+  for (const [text, quote = text] of [
+    ["The transfer went through today."], ["The payment cleared on Tuesday."],
+    ["Please send another copy of the invoice. " + words, words],
+    ["We will not pay on 18 December."],
+    ["We have not yet paid it. We will not pay on 18 December.", "We will not pay on 18 December."],
+    ["We will pay on Friday and 16 December."],
+    ["We have not yet paid the invoice. We might pay on 16 December.", "We might pay on 16 December."],
+  ]) {
+    const result = await recall({ ...custom, visible_text: text }, async url => json(url.endsWith("health")
+      ? health : { ...answer, evidence_quote: quote }), origin, () => true, { ...submitted, text });
+    assert.equal(result, null, text);
+  }
+});
+
+test("an earlier unpaid status leaves a separate definite promise and engine proposal intact", async () => {
+  for (const prefix of ["We have not yet paid it.", "We haven’t paid the invoice yet."]) {
+    const text = prefix + " " + words;
+    const result = await recall({ ...custom, visible_text: text }, async url => json(url.endsWith("health")
+      ? health : answer), origin, () => true, { ...submitted, text });
+    assert.equal(result.proposal, answer);
+  }
+});
+
 test("unavailable or unsafe API cannot substitute a canned action for typed text", async () => {
   for (const response of [{}, { ...health, mock_mode: false }, { ...health, langfuse_enabled: true }]) {
     const calls = [];

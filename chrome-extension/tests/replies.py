@@ -49,16 +49,39 @@ def exercise_replies(page, *, notices, waiting, resume, inspect_offer, cancelled
     expect(date).to_have_value("")
     expect(status).to_contain_text("Reply changed")
     cancelled(stale)
-    for text in (uncertain, "Friday is the management meeting, but we'll pay Monday.",
-                 "We will pay on 15 December or 18 December.",
-                 "We'll settle this after our board meeting next week.",
-                 "We have paid this invoice already.", "The workshop was postponed to Tuesday."):
+    withheld = (
+        uncertain, "Friday is the management meeting, but we'll pay Monday.",
+        "We will pay on 15 December or 18 December.",
+        "We'll settle this after our board meeting next week.",
+        "We have paid this invoice already.", "The workshop was postponed to Tuesday.",
+        "Our payment cleared today. Please check your records.",
+        "Our payment went through today. Please check your records.",
+        "Our payment cleared on 8 December. Please check your records.",
+        "Our payment went through on 8 December. Please check your records.",
+        "Please send another copy of this invoice so we can pay on 18 December.",
+        "We will not pay on 18 December. The invoice is disputed.",
+        "We will not pay on 11 December. We will pay on 18 December.",
+    )
+    for text in withheld:
         check(text)
         expect(status).to_have_text("No suggestion for this reply.")
         expect(page.locator(".pip-pill")).to_be_hidden()
         expect(date).to_have_value("")
         assert not saves()
-    print("PASS fresh reply · no implicit notice, late and reviewed edits revoked, six withheld replies", flush=True)
+    print(f"PASS fresh reply · no implicit notice, stale edits revoked, {len(withheld)} withheld replies", flush=True)
+
+    for context, promise, expected in (
+        ("We have not yet paid the invoice.", "We will pay on 18 December.", "2026-12-21"),
+        ("We haven’t paid it yet.", "We’ll pay on 18 December.", "2026-12-21"),
+        ("We have not yet paid it.", "We will pay tomorrow.", "2026-12-09"),
+    ):
+        check(context + " " + promise)
+        stale = inspect_offer("followup-date", expected, promise)
+        expect(date).to_have_value(expected)
+        reply.fill(uncertain)
+        expect(date).to_have_value("")
+        cancelled(stale)
+    print("PASS unpaid status followed by a definite commitment · 3 reviews, 0 saves", flush=True)
 
     check(f"{token}. Our accounts team expects to pay soon.")
     draft = inspect_offer("reminder-draft", None, "to pay soon")

@@ -178,6 +178,7 @@ def connected():
         invoke(ctx, page, pid, "Pip added")
         invoke(ctx, page, pid, "Pip is already here")
         expect(watch).to_have_attribute("aria-checked", "false")
+        expect(page.locator("#pip-extension-root .pip-tools, #pip-extension-root .pip-panel")).to_have_count(0)
         read()
         page.wait_for_timeout(900)
         assert not events, [path for _, path, _ in events]
@@ -204,7 +205,7 @@ def connected():
                                            inspect_offer=inspect_offer, cancelled=cancelled, saves=saves)
         assert token not in json.dumps(history)
         assert sum(1 for e in history if e.get("view") and e["view"]["state"]["mode"] == "offer"
-                   and not e["view"]["state"]["detailsOpen"]) == 3
+                   and not e["view"]["state"]["detailsOpen"]) == 6  # two dates, three unpaid + promise, one draft
         date.fill("")
         empty = view(details=True)
         paint(empty)
