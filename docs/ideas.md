@@ -37,3 +37,28 @@ Mock (clickable): https://claude.ai/artifact/DvP2VAd5S38gEd7SAvk23m (scenes + Ma
 - **7-second demo hook:**
   You write an email — nothing happens. You open INV-204 and read "we will pay Friday" → the mascot peeks up: "Follow up INV-204? ⌥→". ⌥→, and it does it in a background tab while you keep typing. Then P-104: it stops and asks instead of guessing.
 - **Feasibility note:** real computer use takes ~20–40 s per routine, not 7 s; the mock's times are placeholders. Riskiest part = fast, reliable Notice → spike first.
+
+---
+
+## Idea 4 — Mert Ayvazoglu (@mert-ayv)
+
+Design mock (canvas, 15 screens: full takeover flow + every trigger): https://claude.ai/artifact/NWrRLH1AfjSjNAmTSXeCct
+Reference research (judging criteria, Marble's own demo, Power Apps/Linear/Cursor patterns): `docs/marble-reference/event-and-judging.md`
+
+**Positioning:** "Cursor Tab for back-office work". Autocomplete the task *where you already are*, not a pill or chat that offers to do it.
+
+- **Core workflow / user problem:**
+  Invoice follow-up on the Marble desk: `INV-204` "we will pay Friday" → schedule follow-up; `INV-118` "expect to pay soon" (vague) → draft reminder. The clerk already knows the rule; they just repeat the same 5–6 clicks for every account.
+- **Notice trigger (surfaces vs. silent):**
+  - *Surfaces:* at the natural decision point (latest reply read, user idle), the agent's **next values appear as faded ghost text right in the real fields** (follow-up date shows `Fri 11 Dec`, or a reminder draft in the textarea) plus one hint: `Tab to finish · 3 steps left`. Same pattern as Marble's own "recognized task" demo and Power Apps form-fill.
+  - *Also:* **event trigger:** when a new customer reply arrives, the work is already prepared and waits behind a small badge (toolbar/menu-bar icon), nothing pops up.
+  - *Silent:* while typing or mid-step; on screens that match no learned routine; after a wave-off for that case/pattern. Ignoring a ghost costs nothing: keep working and it fades (Esc to dismiss explicitly).
+- **Recall → Ask → Finish flow:**
+  - **Recall:** past runs give the steps and a plain-language rule ("reply names a date → follow-up"). Shown as evidence on demand: ⓘ *Why this?* quotes the reply and says how many past runs matched (Linear "why this suggestion" / Business Central "frequent choice" pattern).
+  - **Ask:** only when the reply is vague or doesn't match past runs: recommended action + one alternative as quick-pick chips (one click), never free text.
+  - **Finish:** Tab → an **Agent-labelled cursor** does the steps on screen with a live checklist. Anything external (sending an email) stops at **Ready for review → Approve / Edit**. Ends with a receipt: "Done in 6 s · ~2 min by hand" + **Undo**, and control goes back to the user.
+  - **Scale (the ROI story):** after the user handles 2 accounts, the agent offers "8 more look like this: 5 reminders, 3 follow-ups. Prepare them?" It runs them in the background and hands back a **review list** (Approve all / edit one / answer the 2 it flagged). Optional per-pattern autonomy: "Auto-schedule follow-ups when the customer names a date" (Superhuman auto-reminders pattern, Marble's "refunds under €500 run without review").
+- **7-second demo hook:**
+  Open `INV-204`, read "we will pay Friday" → the follow-up date field already shows `Fri 11 Dec` in grey with a `Tab` hint. Press Tab → the agent clicks through it, receipt "Done in 6 s". Then "8 more like this?" → review list → "10 of 10 done, ~18 min saved". (Counts and times in this demo are placeholders.)
+- **Feasibility note:**
+  The ghost preview needs no computer use: a DOM snapshot + one structured LLM call fills it in about a second. Execution on the known desk is deterministic Playwright steps (fast, undoable); screenshot-based computer use only for unknown apps (stretch). Batch reuses the same executor over a case pack (the desk's "Load a case pack"). Fits Sparsh's engine (trigger rule, Langfuse, Undo) and Kai's per-routine trust levels and background tab.
