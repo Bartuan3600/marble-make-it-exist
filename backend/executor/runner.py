@@ -10,7 +10,7 @@ import uuid
 from datetime import date
 
 from backend.executor.browser_adapter import BrowserDesktop, probe_browser_runtime
-from backend.executor.cua_adapter import CuaDesktop, probe_cua_runtime
+from backend.executor.cua_adapter import BlankDesktop, CuaDesktop, probe_cua_runtime
 from backend.executor.desk import (
     CASES,
     FIELDS,
@@ -71,6 +71,9 @@ class ExecutorRunner:
         self.telemetry = telemetry
         self.mode = "mock" if is_mock_mode() else os.getenv("PIP_EXECUTOR", "cua")
         self.lock = threading.RLock()
+        self.frames = threading.Condition(self.lock)
+        self.standby = None
+        self.cua_slot = threading.Lock()
         self.offers = {}
         self.current = {}
         self.runs = {}
@@ -79,11 +82,25 @@ class ExecutorRunner:
         self.progress = {}
         self.outbox = {}
 
+    def prepare_live(self):
+        """Only the live launcher opts into preparing a disposable desktop early."""
+        if self.mode == "cua" and probe_cua_runtime()["cua_ready"]:
+            self.standby = BlankDesktop()
+            self.standby.start()
+
+    def close(self):
+        with self.frames:
+            self.offers.clear()
+            self.frames.notify_all()
+        if self.standby:
+            self.standby.close()
+
     def capabilities(self):
         return {
             "mock_mode": self.mode == "mock",
             "executor_mode": self.mode,
-            "cua": probe_cua_runtime() if self.mode != "mock" else {"cua_ready": False},
+            "standby": self.standby.status if self.standby else "off",
+            "cua": probe_cua_runtime() if self.mode == "cua" else {"cua_ready": False},
             "browser": probe_browser_runtime(),
         }
 
@@ -113,20 +130,32 @@ class ExecutorRunner:
                     "busy": False,
                     "trace_id": recall.last_trace_id,
                 }
+                if self.standby and not self.cua_slot.locked():
+                    self.standby.start()
         return proposal
 
     def cancel(self, proposal_id):
         with self.lock:
             offer = self.offers.pop(proposal_id, None)
             self.progress.pop(proposal_id, None)
+            self.frames.notify_all()
             session = next((s for s, pid in self.current.items() if pid == proposal_id), None)
             if session:
                 del self.current[session]
             return {"cancelled": bool(offer or session)}
 
-    def get_progress(self, proposal_id):
-        with self.lock:
-            return self.progress.get(proposal_id, {})
+    def get_progress(self, proposal_id, since=None):
+        # A long model call shouldn't resend the same full PNG or spin up
+        # hundreds of request threads. Ordinary GETs still return immediately.
+        with self.frames:
+            def changed():
+                item = self.progress.get(proposal_id, {})
+                return item.get("revision") != since or not self.offers.get(proposal_id, {}).get("busy")
+
+            if since and not self.frames.wait_for(changed, timeout=3):
+                return {}
+            item = self.progress.get(proposal_id, {})
+            return {} if since and item.get("revision") == since else item
 
     def get_run(self, run_id):
         with self.lock:
@@ -181,6 +210,7 @@ class ExecutorRunner:
             except (TypeError, ValueError):
                 return failure("Check the proposed date or reminder text.", case_id)
             offer["busy"] = True
+            self.progress.pop(pid, None)
 
         started = time.monotonic()
         run_id = offer.setdefault("run_id", identifier("run"))
@@ -196,32 +226,54 @@ class ExecutorRunner:
                 if self.offers.get(pid) is not offer:
                     raise RuntimeError("Stopped because the active case changed.")
 
-        def progress(label, frame=None):
+        def publish(label, frame=None, bounds=None):
+            with self.frames:
+                check_active()
+                if len(self.progress) >= 16 and pid not in self.progress:
+                    self.progress.pop(next(iter(self.progress)))
+                self.progress[pid] = {
+                    "revision": uuid.uuid4().hex,
+                    "label": label,
+                    "driver": driver,
+                    "index": len(steps),
+                    "completed": [s["label"] for s in steps if s["status"] == "done"],
+                    "bounds": bounds,
+                    "image": base64.b64encode(frame).decode() if frame else None,
+                }
+                self.frames.notify_all()
+
+        def progress(label, frame=None, bounds=None):
             check_active()
             if steps and steps[-1]["status"] == "running":
                 steps[-1]["status"] = "done"
             append_step(steps, label, "running")
-            with self.lock:
-                if len(self.progress) >= 16 and pid not in self.progress:
-                    self.progress.pop(next(iter(self.progress)))
-                self.progress[pid] = {
-                    "label": label,
-                    "driver": driver,
-                    "index": len(steps),
-                    "image": base64.b64encode(frame).decode() if frame else None,
-                }
+            publish(label, frame, bounds)
             self.telemetry.record_span(
                 "executor_step",
                 {"run_id": run_id, "case_id": case_id, "step": label, "executor_mode": mode},
                 trace_id=offer["trace_id"],
             )
 
+        def startup(label):
+            check_active()
+            if self.get_progress(pid).get("label") != label:
+                publish(label)
+
+        acquired = False
         try:
             if answer and mode != offer["mode"]:
                 raise RuntimeError("The original executor is unavailable. Reopen this case.")
             if desktop:
+                if mode == "cua":
+                    acquired = self.cua_slot.acquire(blocking=False)
+                    if not acquired:
+                        raise RuntimeError("The practice desktop is busy. Wait for the current run to finish.")
                 progress("Opening practice desktop")
                 with desktop:
+                    if mode == "cua" and self.standby:
+                        if not self.standby.take(desktop, startup):
+                            desktop.boot(startup)
+                        startup("Opening the practice form")
                     result = run_desk(desktop, case_id, action, value, queue, progress, check_active)
             else:
                 for _, label in actions(case_id, action, queue):
@@ -245,6 +297,9 @@ class ExecutorRunner:
                 steps[-1]["status"] = "failed"
             else:
                 append_step(steps, "Stopped before verification", "failed")
+        finally:
+            if acquired:
+                self.cua_slot.release()
 
         with self.lock:
             if self.offers.get(pid) is not offer:
@@ -267,6 +322,8 @@ class ExecutorRunner:
             }
             if status == "needs_user_input":
                 offer.update(paused=receipt, mode=mode, busy=False)
+                if mode == "cua" and self.standby:
+                    self.standby.start()
             else:
                 self.offers.pop(pid, None)
                 if status != "failed" and action in FIELDS:
@@ -280,6 +337,7 @@ class ExecutorRunner:
                     receipt.update(undo_token=token, record=record)
                     if field == "body":
                         receipt["confirm_send_prompt"] = "Send this reminder to the practice outbox?"
+            self.frames.notify_all()
             return self._record(receipt, "ask" if status == "needs_user_input" else "finish_execute")
 
     def confirm_send(self, request):

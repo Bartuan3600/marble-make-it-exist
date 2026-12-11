@@ -16,6 +16,9 @@ def probe_browser_runtime():
 class BrowserDesktop:
     agent = False
 
+    def __init__(self, watch=False):
+        self.watch = watch
+
     def __enter__(self):
         self.stack = ExitStack()
         return self
@@ -30,7 +33,7 @@ class BrowserDesktop:
         desk = Path(tmp) / "desk.html"
         desk.write_text(html, encoding="utf-8")
         pw = self.stack.enter_context(sync_playwright())
-        browser = pw.chromium.launch(channel="chrome", headless=True)
+        browser = pw.chromium.launch(channel="chrome", headless=not self.watch, slow_mo=450 if self.watch else 0)
         self.stack.callback(browser.close)
         self.page = browser.new_page(viewport={"width": 1200, "height": 960}, offline=True)
         self.page.goto(desk.as_uri())

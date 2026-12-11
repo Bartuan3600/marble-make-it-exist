@@ -10,10 +10,136 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from app.check_report import demonstrated_steps, load_plan
 from app.start_local import load_config
 from backend.api.server import PipApp, create_server
-from backend.executor.cua_adapter import CuaDesktop
-from backend.executor.desk import run_desk
+from backend.executor.cua_adapter import BlankDesktop, CuaDesktop
+from backend.executor.desk import (
+    PURCHASE_TRACES,
+    purchase_checks,
+    run_desk,
+    shared_sequence,
+)
+
+
+class StandbyTests(unittest.TestCase):
+    def test_blank_is_claimed_once_and_removed_by_its_only_consumer(self):
+        started = threading.Event()
+
+        def boot(desktop, report):
+            desktop.box = "only-this-box"
+            started.set()
+
+        standby = BlankDesktop()
+        with (
+            patch.object(CuaDesktop, "prepare", boot),
+            patch("backend.executor.cua_adapter.docker") as docker,
+        ):
+            try:
+                standby.start()
+                standby.start()
+                self.assertTrue(started.wait(2))
+                with CuaDesktop(agent=True) as used:
+                    self.assertTrue(standby.take(used, lambda _: None))
+                    self.assertEqual(used.box, "only-this-box")
+                    self.assertTrue(used.waiting)
+                    self.assertTrue(used.agent)
+                    self.assertFalse(standby.take(CuaDesktop(), lambda _: None))
+                    docker.assert_not_called()
+                docker.assert_called_once_with("rm", "-f", "only-this-box", timeout=60)
+            finally:
+                standby.close()
+
+    def test_idle_expiry_and_shutdown_clean_up_without_case_data(self):
+        def boot(desktop, report):
+            desktop.box = "empty"
+
+        for ttl in (0, 120):
+            with (
+                patch.object(CuaDesktop, "prepare", boot),
+                patch("backend.executor.cua_adapter.docker") as docker,
+            ):
+                standby = BlankDesktop(ttl)
+                try:
+                    standby.start()
+                    with standby.changed:
+                        self.assertTrue(
+                            standby.changed.wait_for(
+                                lambda pool=standby, timeout=ttl: (
+                                    pool.blank is not None if timeout else pool.worker is None
+                                ),
+                                2,
+                            )
+                        )
+                finally:
+                    standby.close()
+                docker.assert_called_once_with("rm", "-f", "empty", timeout=60)
+                self.assertIsNone(standby.blank)
+
+    def test_failed_background_preparation_is_recoverable(self):
+        standby = BlankDesktop()
+        with (
+            patch.object(CuaDesktop, "prepare", side_effect=RuntimeError("unavailable")),
+            self.assertWarnsRegex(UserWarning, "standby unavailable"),
+        ):
+            standby.start()
+            self.assertFalse(standby.take(CuaDesktop(), lambda _: None))
+            standby.close()
+
+    def test_standby_losing_focus_never_reloads_another_page(self):
+        desk = CuaDesktop()
+        desk.box, desk.waiting = "test", True
+        with (
+            patch.object(desk, "_write"),
+            patch.object(desk, "guest", return_value=b"Unrelated") as guest,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "lost focus"):
+                desk.open("test")
+            self.assertEqual(guest.call_count, 1)
+
+
+class TraceTests(unittest.TestCase):
+    def test_public_report_requires_agreement_between_clicks_and_procedure(self):
+        order, support = load_plan()
+        self.assertEqual(support, 4)
+        sop = '"Reports", "Bestsellers", "Period", "Year", "From", "To", "Show Report"'
+        elements = [
+            {"text": "REPORTS"},
+            {"text": "Bestsellers"},
+            {"xpath": "sales_report_period_type"},
+            {"xpath": "sales_report_period_type"},
+            {"xpath": "sales_report_from"},
+            {"xpath": "sales_report_to"},
+            {"text": "Show Report"},
+        ]
+        events = [
+            {
+                "type": "action",
+                "data": {"type": "mouseup", "element_attributes": {"element": el}},
+            }
+            for el in elements
+        ]
+        self.assertEqual(tuple(demonstrated_steps(sop, events)), order)
+        self.assertEqual(demonstrated_steps(sop, events[:-1]), [])
+        self.assertEqual(demonstrated_steps(sop.replace("Year", "Month"), events), [])
+
+    def test_plan_needs_repeated_agreement_on_every_allowed_step(self):
+        self.assertEqual(shared_sequence(["ba", "ab", "ba"], "ab"), (("b", "a"), 2))
+        for paths in (
+            [],
+            ["ab"],
+            ["ab", "ba"],
+            ["aa", "aa"],
+            ["abc", "abc"],
+            ["a", "a"],
+        ):
+            with self.assertRaises(RuntimeError):
+                shared_sequence(paths, "ab")
+
+    def test_excludes_current_purchase_and_works_without_a_recorded_answer(self):
+        self.assertNotIn("P-105", PURCHASE_TRACES)
+        self.assertEqual(purchase_checks("P-105"), (("budget", "vendor"), 4))
+        self.assertEqual(purchase_checks("P-104"), (("budget", "vendor"), 3))
 
 
 class ExecutorTests(unittest.TestCase):
@@ -69,12 +195,22 @@ class ExecutorTests(unittest.TestCase):
 
     def test_offline_never_probes_docker_or_sends_telemetry(self):
         with patch("backend.executor.runner.probe_cua_runtime", side_effect=AssertionError):
+            self.runner.prepare_live()
+            self.assertIsNone(self.runner.standby)
             health = self.app.handle("GET", "/api/v1/health")[1]
             self.assertFalse(health["langfuse_enabled"])
             receipt = self.post("execute", **self.request(), executor_mode="cua")
         self.assertTrue(receipt["mock_mode"])
         self.assertEqual(receipt["executor_mode"], "mock")
         self.assertEqual({s["trace_id"] for s in self.app.telemetry.local_spans}, {receipt["trace_id"]})
+
+    def test_browser_health_does_not_wait_for_docker(self):
+        self.runner.mode = "browser"
+        with patch("backend.executor.runner.probe_cua_runtime", side_effect=AssertionError):
+            status, health = self.app.handle("GET", "/api/v1/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["capabilities"]["executor_mode"], "browser")
+        self.assertFalse(health["capabilities"]["cua"]["cua_ready"])
 
     def test_no_forged_stale_or_repeated_approval(self):
         req = self.request()
@@ -164,6 +300,52 @@ class ExecutorTests(unittest.TestCase):
                 self.assertIn(queue, result["mid_run_question"])
                 result = self.post("execute", **req, operator_answer=queue)
             self.assertEqual(result["receipt_text"], f"{case} → {queue}")
+
+    def test_unseen_request_pauses_with_both_exceptions_before_operator_choice(self):
+        proposal = self.post(
+            "notice",
+            session_id="unseen",
+            case_id="P-105",
+            surface="browser",
+            workflow_hint="purchase-routing",
+            facts_visible=True,
+            idle_ms=700,
+            user_typing=False,
+            visible_text="€760 requested from River Pine. Budget €600 | River Pine: Inactive / North Maple: Active",
+        )
+        req = {key: proposal[key] for key in ("proposal_id", "case_id", "workflow_id", "action_type")}
+        pause = self.post("execute", **req)
+        self.assertEqual(pause["status"], "needs_user_input")
+        self.assertIn("€160", pause["mid_run_question"])
+        self.assertIn("River Pine is inactive", pause["mid_run_question"])
+        self.assertEqual(
+            self.post("execute", **req, operator_answer="Budget review")["receipt_text"],
+            "P-105 → Budget review",
+        )
+
+    def test_progress_drops_previous_phase_and_wakes_on_cancel(self):
+        req = self.request("P-104")
+        pid = req["proposal_id"]
+        self.post("execute", **req)
+        previous = self.runner.get_progress(pid)
+        self.assertEqual(self.runner.get_progress(pid, previous["revision"]), {})
+        original = self.runner._select_mode
+
+        def select(mode):
+            self.assertFalse(self.runner.get_progress(pid))
+            return original(mode)
+
+        with patch.object(self.runner, "_select_mode", side_effect=select):
+            self.post("execute", **req, operator_answer="Budget review")
+        self.assertNotEqual(previous["revision"], self.runner.get_progress(pid)["revision"])
+        req = self.request("INV-118")
+        pid = req["proposal_id"]
+        self.runner.offers[pid]["busy"] = True
+        self.runner.progress[pid] = previous
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.runner.get_progress, pid, previous["revision"])
+            self.post("cancel", proposal_id=pid)
+            self.assertEqual(pending.result(timeout=1), {})
 
     def test_unavailable_falls_back_but_failed_execution_is_never_success(self):
         self.runner.mode = "cua"

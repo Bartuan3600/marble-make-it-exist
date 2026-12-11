@@ -23,7 +23,12 @@
       <iframe id="purchase" title="Marble purchase desk" hidden></iframe>
       <div id="monitor" hidden>
         <div><span class="live"></span> Practice desktop <button id="stop">Stop</button></div>
-        <img id="screen" alt="Latest practice desktop screenshot" hidden>
+        <div id="frame" hidden>
+          <img id="screen" alt="Latest practice desktop screenshot" hidden>
+          <svg id="target" aria-hidden="true" viewBox="0 0 1200 960">
+            <rect rx="7" stroke="#006d5c" stroke-width="4" fill="#35deaa" fill-opacity=".12"/>
+          </svg>
+        </div>
         <p id="step" role="status"></p>
       </div>
     </div>
@@ -31,6 +36,7 @@
       <div class="cap"><canvas id="pet" width="18" height="18"></canvas><span>Pip</span><small id="mode">Connecting…</small></div>
       <section id="panel" aria-live="polite"></section>
       <div id="tools">
+        <button id="next-case" hidden>Try unseen P-105</button>
         <button id="view" hidden>View last screen ↗</button>
         <button id="restart">Restart practice</button>
       </div>

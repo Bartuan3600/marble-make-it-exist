@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Pip sales practice</title>
+<style>
+  * { box-sizing: border-box }
+  [hidden] { display: none }
+  body { margin: 0; background: #f4f6f3; color: #172f2b; font: 17px/1.5 system-ui, sans-serif }
+  main { width: min(940px,94%); margin: 8vh auto }
+  header, section, form { display: flex; align-items: center; gap: 16px; flex-wrap: wrap }
+  header { padding-bottom: 20px; border-bottom: 1px solid #ccd9d5 }
+  header strong { font-size: 23px; margin-right: auto }
+  h1 { font-size: 38px; letter-spacing: -.04em; margin: 48px 0 25px }
+  section { min-height: 100px }
+  button, input { font: inherit; border: 1px solid #acc1b9; border-radius: 9px; padding: 11px 16px; background: white; color: inherit }
+  button { cursor: pointer; font-weight: 600 }
+  button:hover, button:focus-visible { box-shadow: 0 0 0 3px #76d9b8 }
+  #show, [aria-pressed=true] { background: #086c56; color: white; border-color: #086c56 }
+  form { background: white; border: 1px solid #d5e0dc; padding: 28px; border-radius: 16px; align-items: end }
+  input { display: block; width: 174px; margin-top: 6px }
+  output { display: block; font-size: 30px; font-weight: 650; color: #086c56; margin: 32px 0 }
+  p, small { color: #536860 }
+</style>
+<main>
+  <header><strong>Pip · Store reports</strong><small>Fictional sales · Read only</small></header>
+  <h1>Sales overview</h1>
+  <section>
+    <button id="reports" type="button">Reports</button>
+    <button id="bestsellers" type="button" hidden>Bestsellers</button>
+  </section>
+  <form hidden>
+    <button id="period" type="button">Period</button>
+    <button id="year" type="button" hidden>Year</button>
+    <label>From<input id="start" placeholder="MM/DD/YYYY" disabled></label>
+    <label>To<input id="end" placeholder="MM/DD/YYYY" disabled></label>
+    <button id="show" type="button" disabled>Show Report</button>
+  </form>
+  <output></output>
+  <p>Annual totals for complete calendar years from 2024 to 2026.</p>
+</main>
+<script>
+  const sales = /*SALES*/ {};
+  const get = id => document.getElementById(id);
+  const output = document.querySelector("output");
+  const dates = () => ({start: get("start").value, end: get("end").value});
+  get("reports").onclick = () => { get("bestsellers").hidden = false; };
+  get("bestsellers").onclick = () => {
+    document.querySelector("form").hidden = false;
+    document.querySelector("h1").textContent = "Bestsellers";
+  };
+  get("period").onclick = () => { get("year").hidden = false; };
+  get("year").onclick = () => {
+    get("year").setAttribute("aria-pressed", "true");
+    get("start").disabled = get("end").disabled = false;
+  };
+  function year() {
+    const {start, end} = dates();
+    return Object.keys(sales).find(y => start === "01/01/"+y && end === "12/31/"+y);
+  }
+  document.addEventListener("input", () => {
+    get("show").disabled = !year();
+    output.textContent = "";
+  });
+  get("show").onclick = () => {
+    const y = year();
+    if (!y) return;
+    const [item, units] = Object.entries(sales[y]).sort((a,b) => b[1] - a[1])[0];
+    output.textContent = y + " · " + item + " · " + units + " units";
+  };
+  // Only expose the local form's visible bounds, entered dates and displayed result.
+  function snapshot() {
+    const controls = {};
+    for (const el of document.querySelectorAll("button:enabled,input:enabled")) {
+      if (!el.getClientRects().length) continue;
+      const r = el.getBoundingClientRect();
+      controls[el.id] = [r.left, r.top, r.right, r.bottom].map(Math.round);
+    }
+    document.title = "Pip " + JSON.stringify({controls, dates: dates(), receipt: output.innerText});
+  }
+  for (const event of ["click", "input", "resize", "load"]) window.addEventListener(event, snapshot);
+  snapshot();
+</script>
+</html>

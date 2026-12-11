@@ -14,7 +14,7 @@ from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend.api.server import create_server
+from backend.api.server import PipApp, create_server
 
 
 def exercise(page, mode, shots):
@@ -83,6 +83,7 @@ def exercise(page, mode, shots):
     print("Quiet gates, edited date and undo passed", flush=True)
 
     page.reload()
+    expect(watch).to_be_enabled(timeout=20000)
     watch.click()
     invoice.get_by_text("INV-118 · Alder Studio").click()
     invoice.locator("#read").click()
@@ -117,6 +118,24 @@ def exercise(page, mode, shots):
     assert not errors, errors
     print("Purchase pause, queue choice and verified receipt passed", flush=True)
 
+    page.locator("#next-case").click()
+    expect(watch).to_be_enabled(timeout=20000)
+    expect(purchase.locator("#item")).to_contain_text("P-105")
+    expect(watch).to_have_attribute("aria-checked", "false")
+    watch.click()
+    purchase.locator("#budget").click()
+    purchase.locator("#vendor").click()
+    offer.click()
+    panel.get_by_text("Check request").click()
+    expect(panel.locator("h2")).to_contain_text("€160 over budget", timeout=timeout)
+    expect(panel.locator("h2")).to_contain_text("inactive")
+    expect(purchase.locator("#receipt")).to_have_text("Not routed")
+    panel.get_by_role("button", name="Budget review").click()
+    expect(purchase.locator("#receipt")).to_have_text("P-105 → Budget review", timeout=timeout)
+    verify_mode()
+    assert not errors, errors
+    print("Unseen P-105, two exceptions and verified operator choice passed", flush=True)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -127,18 +146,22 @@ def main():
     for key in ("OPENAI_API_KEY", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
         os.environ.pop(key, None)
     os.environ.update(MOCK_MODE=str(args.mode == "mock"), PIP_EXECUTOR=args.mode)
-    with create_server(port=0, web=True) as server, sync_playwright() as pw:
+    app = PipApp()
+    with create_server(port=0, web=True, app=app) as server, sync_playwright() as pw:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         browser = pw.chromium.launch(channel="chrome")
         try:
             page = browser.new_page(viewport={"width": 1366, "height": 900})
+            if args.mode == "cua":
+                app.executor.prepare_live()
             page.goto(f"http://127.0.0.1:{server.server_port}/")
             exercise(page, args.mode, args.shots)
         except Exception:
             print(page.locator("aside").inner_text(), flush=True)
             raise
         finally:
+            app.executor.close()
             browser.close()
             server.shutdown()
             thread.join()

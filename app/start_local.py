@@ -60,6 +60,7 @@ def main():
         "--live", action="store_true", help="Cua desktop, with OpenAI vision when configured"
     )
     modes.add_argument("--browser", action="store_true", help="Playwright and installed Chrome")
+    parser.add_argument("--cold", action="store_true", help="Only start Docker after approval")
     parser.add_argument("--open", action="store_true", help="Open the desk in your browser")
     args = parser.parse_args()
     if args.live or args.browser:
@@ -82,14 +83,15 @@ def main():
         worker = threading.Thread(target=api.serve_forever, daemon=True)
         worker.start()
         try:
+            if args.live and not args.cold:
+                app.executor.prepare_live()
             if args.open:
                 webbrowser.open(url)
             web.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
-            with app.executor.lock:
-                app.executor.offers.clear()
+            app.executor.close()
             api.shutdown()
             worker.join()
             app.telemetry.flush()
