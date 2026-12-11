@@ -13,6 +13,7 @@ const purchaseId = new URLSearchParams(location.search).get("case") === "P-105" 
 const caseId = () => purchase ? field("item")?.textContent.split(" · ")[0] : field("heading")?.textContent.split(" / ")[1];
 let watching = false, purchase = false, stage = "idle", generation = 0;
 let expiry, proposal, snapshot, ghost, mode, lastFrame, lastRevision;
+let draftCorrection = null;
 
 // German Shepherd Pip (Soft Ambient Variant 4): the real animated mascot from desktop/pip-ui.mjs with its 60 fps spring motion
 // (mouse eye-tracking, Jump-Flip Salto when Watch turns on or Pip finishes, Lupe while Pip looks, Brille while it works, breathing, ear twitch).
@@ -107,6 +108,34 @@ function idle() {
   }
 }
 
+// A blank edited reminder must not reach confirm-send: the failed receipt would cancel the run
+// and hide Undo. Keep the saved draft, the confirmation choice and Undo exactly as they are.
+function clearDraftCorrection() {
+  draftCorrection?.remove();
+  draftCorrection = null;
+  try {
+    const body = field("body");
+    body?.removeAttribute("aria-invalid");
+    if (body?.getAttribute("aria-describedby") === "draft-correction") body.removeAttribute("aria-describedby");
+  } catch { /* The desk may be reloading. */ }
+}
+
+function showDraftCorrection(body) {
+  const details = body.closest("details");
+  if (details) details.open = true;
+  if (!draftCorrection?.isConnected) {
+    draftCorrection = element("p", "Write a reminder before keeping or sending this draft. Your saved draft and Undo stay available.");
+    draftCorrection.id = "draft-correction";
+    draftCorrection.className = "draft-correction";
+    draftCorrection.setAttribute("role", "status");
+    const actions = $("panel").querySelector(".actions");
+    if (actions) actions.before(draftCorrection);
+    else $("panel").append(draftCorrection);
+  }
+  body.setAttribute("aria-invalid", "true");
+  body.focus();
+}
+
 function clearPreview() {
   ghost?.session.dismiss();
   ghost = null;
@@ -122,6 +151,7 @@ function reset(waveOff = false) {
     api("cancel", { proposal_id: proposal.proposal_id }).catch(() => {});
   }
   clearPreview();
+  clearDraftCorrection();
   proposal = null;
   $("monitor").hidden = true;
   idle();
@@ -290,6 +320,7 @@ async function update(path, body) {
 }
 
 function receipt(result, answer) {
+  clearDraftCorrection();
   $("monitor").hidden = true;
   if (result.status === "failed") return fail(new Error(result.receipt_text));
   if (result.case_id !== caseId()) return reset();
@@ -316,9 +347,18 @@ function receipt(result, answer) {
   const options = [];
   if (result.undo_token) options.push(["Undo", () => update("undo", { undo_token: result.undo_token })]);
   if (result.status === "awaiting_send_confirmation") {
-    const choose = confirmed => update("confirm-send", {
-      run_id: result.run_id, confirmed, edited_body: field("body").value,
-    });
+    const choose = confirmed => {
+      if (stage !== "receipt") return;
+      const body = field("body");
+      if (!body || !body.value.trim()) {
+        if (body) showDraftCorrection(body);
+        return;
+      }
+      clearDraftCorrection();
+      update("confirm-send", {
+        run_id: result.run_id, confirmed, edited_body: body.value,
+      });
+    };
     panel("handup", result.confirm_send_prompt, "Review or edit the draft in the invoice. No real email will leave this desk.",
           [["Confirm & Send", () => choose(true)], ["Keep draft", () => choose(false)], ...options]);
   } else {
@@ -375,6 +415,7 @@ function loadDesk(id) {
         if (el !== frame()) return;
         if (ghost?.input === event.target || !watching) return;
         detector.noteActivity({ typing: true });
+        if (draftCorrection && event.target.id === "body" && event.target.value.trim()) clearDraftCorrection();
         if (stage !== "receipt") reset();
       });
       resolve();
