@@ -107,6 +107,7 @@ export function createFakeDocument() {
     listeners: {},
     activeElement: null,
     createElement: (tag) => new FakeElement(tag, doc),
+    createElementNS: (_ns, tag) => new FakeElement(tag, doc),
     addEventListener(type, fn) { (doc.listeners[type] ||= []).push(fn); },
     removeEventListener(type, fn) { doc.listeners[type] = (doc.listeners[type] || []).filter((f) => f !== fn); },
     querySelector: (sel) => doc.body.querySelector(sel),

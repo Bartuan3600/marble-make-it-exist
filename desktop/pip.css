@@ -1,96 +1,301 @@
-/* Pip desktop companion — bottom-edge mascot + slim dark pill (docs/kai-ui/README.md). */
+@property --pip-face-x { syntax: "<length>"; inherits: true; initial-value: 0px; }
+/* Pip desktop companion — "Soft Ambient Companion" (variant 4): white rounded pill + glowing German Shepherd Pip
+   + 3-band Trust Card (WHAT / WHY + quote / SOURCE). Behaviour lives in pill-state.mjs; this file only paints. */
 :root {
-  --pip-ink: #0c2620; --pip-teal: #3dd6b5; --pip-teal-dark: #1e9c82; --pip-pill: #17191d;
-  --pip-pill-line: #2a2e35; --pip-text: #f2f4f7; --pip-muted: #9aa3b2; --pip-warn: #f5b83d;
+  /* Sparsh's 5-color palette: 1 honey #F4D36B · 2 ochre #B08734 (Pip) · 3 bronze #6B4E08 · 4 butter #F5EFA6 · 5 espresso #3B2D03 */
+  --pip-ink: #3b2d03; --pip-bot: #b08734; --pip-honey: #f4d36b; --pip-bronze: #6b4e08; --pip-butter: #f5efa6;
+  --pip-bot: #b08734; --pip-bronze: #6b4e08; --pip-bronze: #6b4e08;
+  --pip-surface: #fffdf6; --pip-line: #eae1bf; --pip-text: #3b2d03; --pip-muted: #6b5832; --pip-soft: #f7f1d8;
+  --pip-warn-bg: #f5efa6; --pip-warn-text: #3b2d03;
+  --pip-spring: cubic-bezier(.34, 1.56, .64, 1);
   font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
-.pip-dock { position: fixed; left: 50%; bottom: 0; transform: translateX(-50%); z-index: 2147483000;
-  display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+.pip-dock { position: fixed; left: 50%; bottom: 0; transform: translateX(-50%); z-index: 2147483000; width: max-content; max-width: calc(100vw - 16px);
+  display: flex; flex-direction: column; align-items: center; gap: 12px; pointer-events: none; color: var(--pip-text); }
 .pip-dock > * { pointer-events: auto; }
-.pip-row { display: flex; align-items: flex-end; gap: 6px; }
+.pip-row { position: relative; isolation: isolate; display: flex; align-items: flex-end; }
+/* ambient honey-gold glow behind Pip, sits under pill + mascot */
+.pip-row::before { content: ""; position: absolute; z-index: 0; left: -36px; bottom: -72px; width: 128px; height: 128px; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle, rgba(244,211,107,.70) 0%, rgba(244,211,107,.30) 42%, rgba(244,211,107,0) 70%); opacity: 0; transition: opacity .5s; }
+.pip-dock[data-mascot=peek] .pip-row::before, .pip-dock[data-mascot=working] .pip-row::before, .pip-dock[data-mascot=asking] .pip-row::before { opacity: 1; animation: pip-glow 2.6s ease-in-out infinite; }
+.pip-dock[data-mascot=done] .pip-row::before { opacity: .7; }
 
-/* Mascot: round ball, half cut off by the bottom edge, two dot eyes */
-.pip-mascot { position: relative; width: 44px; height: 44px; margin-bottom: -22px; border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #a8f2e0 0 18%, var(--pip-teal) 19% 100%);
-  border: 2px solid var(--pip-ink); cursor: pointer; transition: transform .35s cubic-bezier(.3,.8,.3,1), opacity .3s; }
-.pip-mascot .eye { position: absolute; top: 12px; width: 5px; height: 5px; border-radius: 50%; background: var(--pip-ink); transition: height .2s; }
-.pip-mascot .eye.l { left: 12px; } .pip-mascot .eye.r { right: 12px; }
-.pip-dock[data-mascot=hidden] .pip-mascot, .pip-dock[data-mascot=sleeping] .pip-mascot { transform: translateY(40px); opacity: 0; }
-.pip-dock[data-mascot=peek] .pip-mascot { animation: pip-peek .45s cubic-bezier(.2,.9,.25,1.25); }
-.pip-dock[data-mascot=working] .pip-mascot { animation: pip-bob .5s steps(2) infinite; }
-.pip-dock[data-mascot=asking] .pip-mascot .eye { height: 7px; }
-.pip-dock[data-mascot=done] .pip-mascot .eye { height: 2px; top: 14px; }
-.pip-dock[data-mascot=listening] .pip-mascot { animation: pip-listen 1s ease-in-out infinite; }
-.pip-dock[data-mascot=listening] .pip-mascot .eye { height: 8px; width: 8px; }
-@keyframes pip-listen { 50% { transform: scale(1.12); } }
-.pip-dock[data-mascot=sinking] .pip-mascot { transform: translateY(26px); opacity: .5; transition-duration: 1.6s; }
-@keyframes pip-peek { from { transform: translateY(30px); } to { transform: none; } }
-@keyframes pip-bob { 50% { transform: translateY(-2px); } }
+/* ---------- Mascot: German Shepherd Pip (56 px ball, lower third cut off by the screen edge) ---------- */
+.pip-mascot { position: relative; z-index: 3; isolation: isolate; width: 56px; height: 56px; margin: 0 -6px -20px 0; border-radius: 50%; cursor: pointer;
+  transition: transform .45s var(--pip-spring), rotate .5s var(--pip-spring), opacity .3s; }
+.pip-body::before { content: ""; position: absolute; inset: 0; z-index: 1; border-radius: 50%; box-sizing: border-box; border: 2.5px solid var(--pip-ink);
+  background: radial-gradient(circle at 35% 30%, #f4d36b 0 14%, #c79a3f 15% 30%, var(--pip-bot) 31% 78%, #8f6b22 100%); }
+.pip-mascot svg { position: absolute; left: 0; top: 0; width: 56px; height: 56px; overflow: visible; pointer-events: none; }
+/* face layer: eyes + nose + accessories; moves as a group for head turns (state animation) and cursor look (--pip-look-*) */
+.pip-face { position: absolute; inset: 0; z-index: 2; pointer-events: none;
+  translate: calc(var(--pip-face-x, 0px) + var(--pip-look-x, 0) * 1.2px) calc(var(--pip-look-y, 0) * .9px);
+  transition: translate .35s cubic-bezier(.2,.8,.3,1); }
+.pip-mascot .eye { translate: calc(var(--pip-look-x, 0) * 2.6px) calc(var(--pip-look-y, 0) * 1.8px); }
+.pip-mascot { transform-origin: 50% 85%; }
+/* inner body: carries the head disc + state motion */
+.pip-body { position: absolute; inset: 0; z-index: 1; border-radius: 50%; transform-origin: 50% 85%; }
+.pip-ears { z-index: 0; }
+.pip-gear { z-index: 3; }
+.pip-mascot .eye, .pip-mascot .nose { position: absolute; z-index: 2; background: var(--pip-ink); }
+.pip-mascot .eye { top: 17px; width: 6px; height: 6px; border-radius: 50%; box-sizing: border-box; transform-origin: center;
+  transition: width .3s var(--pip-spring), height .3s var(--pip-spring), top .3s var(--pip-spring), left .3s var(--pip-spring), right .3s var(--pip-spring), background .2s, border-radius .2s;
+  animation: pip-blink 5.2s infinite; }
+.pip-mascot .eye.l { left: 15px; } .pip-mascot .eye.r { right: 15px; animation-delay: .06s; }
+.pip-mascot .nose { left: 23px; top: 29px; width: 10px; height: 6.5px; border-radius: 45% 45% 60% 60% / 40% 40% 65% 65%; }
 
-/* Slim dark pill growing out of the mascot */
-.pip-pill { display: flex; align-items: center; gap: 10px; max-width: 680px; min-height: 30px; padding: 6px 8px 6px 12px;
-  margin-bottom: 6px; background: var(--pip-pill); color: var(--pip-text); border: 1px solid var(--pip-pill-line);
-  border-radius: 999px; box-shadow: 0 10px 30px rgba(0,0,0,.35); font-size: 13px; white-space: nowrap;
-  animation: pip-grow .25s ease-out; }
+/* dock visibility per mascot state (tokens come from pill-state: sleeping/hidden/peek/working/asking/done/sinking) */
+.pip-dock[data-mascot=hidden] .pip-mascot, .pip-dock[data-mascot=sleeping] .pip-mascot { transform: translateY(44px); opacity: 0; }
+.pip-dock[data-mascot=sinking] .pip-mascot { transform: translateY(30px); opacity: .45; transition-duration: 1.6s; }
+
+/* --- Ears (base pose + independent rotate wiggle; translate gives opposite depth shift on head turns) --- */
+.pip-ears .ear { transform-box: view-box; transition: transform .5s var(--pip-spring), translate .4s cubic-bezier(.2,.8,.3,1); animation: pip-twitch 6.2s ease-in-out infinite; }
+.pip-ears .ear.l { transform-origin: 15px 10px; } .pip-ears .ear.r { transform-origin: 41px 10px; animation-delay: -2.7s; animation-duration: 7.9s; }
+.pip-dock[data-mascot=sleeping] .ear.l, .pip-dock[data-mascot=sinking] .ear.l { transform: rotate(-26deg) scaleY(.82); animation: none; }
+.pip-dock[data-mascot=sleeping] .ear.r, .pip-dock[data-mascot=sinking] .ear.r { transform: rotate(26deg) scaleY(.82); animation: none; }
+
+/* idle (Normal, visible): curious head-turn cycle + glances + micro-wiggle */
+.pip-dock[data-mascot=idle] .pip-body { animation: pip-idle-head 6.4s ease-in-out infinite; }
+.pip-dock[data-mascot=idle] .pip-face { animation: pip-idle-face 6.4s ease-in-out infinite; }
+.pip-dock[data-mascot=idle] .ear.l { animation: pip-idle-ear-l 6.4s ease-in-out infinite; }
+.pip-dock[data-mascot=idle] .ear.r { animation: pip-idle-ear-r 6.4s ease-in-out infinite; }
+
+/* offer = alert perk + classic German Shepherd curious head tilt */
+.pip-dock[data-mascot=peek] .pip-body { animation: pip-peek .55s var(--pip-spring), pip-tilt-curious 3.6s ease-in-out .55s infinite; }
+.pip-dock[data-mascot=peek] .pip-face { animation: pip-tilt-face 3.6s ease-in-out .55s infinite; }
+.pip-dock[data-mascot=peek] .ear.l { transform: rotate(-9deg) scaleY(1.1); } .pip-dock[data-mascot=peek] .ear.r { transform: rotate(9deg) scaleY(1.1); }
+.pip-dock[data-mascot=peek] .ear.l { animation: pip-alert-ear-l 1.8s ease-in-out infinite; }
+.pip-dock[data-mascot=peek] .ear.r { animation: pip-alert-ear-r 1.8s ease-in-out infinite; }
+/* asking / confirm = tilt the other way, ears forward */
+.pip-dock[data-mascot=asking] .pip-body { animation: pip-tilt-ask 3.2s ease-in-out infinite; }
+.pip-dock[data-mascot=asking] .pip-face { animation: pip-tilt-face-ask 3.2s ease-in-out infinite; }
+.pip-dock[data-mascot=asking] .ear.l { transform: rotate(-4deg) scaleY(1.06); } .pip-dock[data-mascot=asking] .ear.r { transform: rotate(14deg) scaleY(1.12); }
+.pip-dock[data-mascot=asking] .ear.r { animation: pip-alert-ear-r 2.2s ease-in-out infinite; }
+/* working = energetic focus wiggle + scanning head turns; ears counter-bob */
+.pip-dock[data-mascot=working] .pip-body { animation: pip-focus-wiggle .9s ease-in-out infinite; }
+.pip-dock[data-mascot=working] .pip-face { animation: pip-scan-face 1.8s ease-in-out infinite; }
+.pip-dock[data-mascot=working] .ear.l { animation: pip-counter-l .9s ease-in-out infinite; }
+.pip-dock[data-mascot=working] .ear.r { animation: pip-counter-r .9s ease-in-out infinite; }
+/* done = celebratory hop + happy body wiggle + ear flop */
+.pip-dock[data-mascot=done] .pip-body { animation: pip-celebrate 1.5s cubic-bezier(.3,.7,.3,1) 1, pip-happy-idle 3.2s ease-in-out 1.5s infinite; }
+.pip-dock[data-mascot=done] .pip-face { animation: pip-happy-face 3.2s ease-in-out 1.5s infinite; }
+.pip-dock[data-mascot=done] .ear.l { animation: pip-wiggle-l 1.5s ease-in-out 1, pip-flop-l 3.2s ease-in-out 1.5s infinite; }
+.pip-dock[data-mascot=done] .ear.r { animation: pip-wiggle-r 1.5s ease-in-out 1, pip-flop-r 3.2s ease-in-out 1.5s infinite; }
+
+/* hover: playful quick wiggle + ear perk (on the inner layers so state motion keeps running) */
+.pip-mascot:hover .pip-body::before { animation: pip-hover-wiggle .6s ease-in-out 1; }
+.pip-mascot:hover .pip-face { --pip-face-x: 0px; }
+.pip-mascot:hover .ear.l { transform: rotate(-7deg) scaleY(1.08); animation: pip-alert-ear-l .6s ease-in-out 1; }
+.pip-mascot:hover .ear.r { transform: rotate(7deg) scaleY(1.08); animation: pip-alert-ear-r .6s ease-in-out 1; }
+
+/* --- Eyes --- */
+.pip-dock[data-mascot=peek] .eye { width: 7px; height: 7px; top: 16.5px; }
+.pip-dock[data-mascot=peek] .eye.l { left: 14.5px; }
+.pip-dock[data-mascot=peek] .eye.r { width: 9.5px; height: 9.5px; top: 15.25px; right: 13.25px; } /* magnified behind the Lupe */
+.pip-dock[data-mascot=asking] .eye { height: 7.5px; top: 16.25px; }
+.pip-dock[data-mascot=asking] .eye.r { width: 8px; height: 8px; top: 16px; right: 14px; }
+.pip-dock[data-mascot=working] .eye { animation: pip-scan 1.8s ease-in-out infinite; }
+.pip-dock[data-mascot=sleeping] .eye, .pip-dock[data-mascot=sinking] .eye { height: 2px; top: 19px; animation: none; border-radius: 2px; }
+.pip-dock[data-mascot=done] .eye { width: 9px; height: 5px; top: 18px; border-radius: 9px 9px 0 0; background: transparent; border-top: 2.6px solid var(--pip-ink); animation: none; }
+.pip-dock[data-mascot=done] .eye.l { left: 13.5px; } .pip-dock[data-mascot=done] .eye.r { right: 13.5px; }
+
+/* --- Accessories: Normal = none · Lupe (offer / asking) · Brille (working) --- */
+.pip-gear .acc { opacity: 0; transform: scale(.3) rotate(-26deg); transform-box: view-box; transition: transform .55s var(--pip-spring), opacity .2s ease-out; }
+.pip-gear .acc.lupe { transform-origin: 38px 20px; }
+.pip-gear .acc.brille { transform-origin: 28px 20px; transform: scale(.4) rotate(14deg); }
+.pip-dock[data-mascot=peek] .acc.lupe, .pip-dock[data-mascot=asking] .acc.lupe,
+.pip-dock[data-mascot=working] .acc.brille { opacity: 1; transform: none; }
+.pip-gear .acc-in { transform-box: view-box; }
+.pip-gear .lupe .acc-in { transform-origin: 38px 20px; animation: pip-lupe-float 3.2s ease-in-out infinite; }
+.pip-gear .lupe .sheen { animation: pip-sheen 2.8s ease-in-out infinite; }
+.pip-gear .brille .glint { animation: pip-glint 2.4s ease-in-out infinite; }
+
+/* ---------- Pill ---------- */
+.pip-pill { position: relative; z-index: 2; display: flex; align-items: center; gap: 8px; max-width: 720px; min-height: 48px; box-sizing: border-box; padding: 0 8px 0 18px;
+  margin-bottom: 12px; background: var(--pip-surface); color: var(--pip-text); border: 1px solid var(--pip-line); border-radius: 999px; font-size: 14.5px; white-space: nowrap;
+  box-shadow: 0 16px 36px rgba(59,45,3,.16), 0 2px 6px rgba(59,45,3,.06), 0 0 0 5px rgba(244,211,107,.28); transform-origin: 30% 100%;
+  animation: pip-spring-up .5s var(--pip-spring) both; }
 .pip-pill[hidden] { display: none; }
 .pip-pill.fading { animation: pip-fade 2.2s ease-in forwards; }
-@keyframes pip-grow { from { opacity: 0; transform: scaleX(.6); transform-origin: left; } to { opacity: 1; transform: none; } }
-@keyframes pip-fade { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
-.pip-text { font-weight: 600; }
+.pip-dock[data-mascot=peek] .pip-pill, .pip-dock[data-mascot=working] .pip-pill { box-shadow: 0 16px 36px rgba(59,45,3,.16), 0 2px 6px rgba(59,45,3,.06), 0 0 0 5px rgba(244,211,107,.28); }
+.pip-text { font-weight: 700; margin-right: 4px; }
 .pip-sub { color: var(--pip-muted); max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
-.pip-hint { color: var(--pip-muted); font-size: 12px; }
-.pip-badge { padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; background: var(--pip-warn); color: var(--pip-ink); }
-.pip-progress { width: 80px; height: 3px; border-radius: 3px; background: #2a2e35; overflow: hidden; }
-.pip-progress i { display: block; height: 100%; background: var(--pip-teal); transition: width .3s; }
+.pip-hint { font-family: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; color: var(--pip-muted); padding: 3px 8px; border-radius: 8px; background: var(--pip-soft); }
+.pip-badge { padding: 2px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 700; background: var(--pip-warn-bg); color: var(--pip-warn-text); }
+.pip-progress { width: 84px; height: 5px; border-radius: 5px; background: #f3ead0; overflow: hidden; }
+.pip-progress i { display: block; height: 100%; border-radius: 5px; background: linear-gradient(90deg, var(--pip-honey), var(--pip-bronze)); transition: width .3s; }
 .pip-progress.indeterminate i { width: 35%; animation: pip-indet 1.1s ease-in-out infinite; }
-@keyframes pip-indet { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
-.pip-btn { all: unset; cursor: pointer; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
-  background: #2a2e35; color: var(--pip-text); }
-.pip-btn:hover { background: #353a43; }
-.pip-btn.primary { background: var(--pip-teal); color: var(--pip-ink); }
-.pip-btn:focus-visible { outline: 2px solid var(--pip-teal); outline-offset: 2px; }
+.pip-btn { all: unset; box-sizing: border-box; cursor: pointer; padding: 7px 14px; border-radius: 999px; font-size: 13px; font-weight: 650; white-space: nowrap;
+  background: var(--pip-soft); color: var(--pip-text); transition: transform .2s var(--pip-spring), box-shadow .2s, background .2s; }
+.pip-btn:hover { background: var(--pip-butter); transform: translateY(-1px); }
+.pip-btn:active { transform: translateY(0) scale(.97); }
+.pip-btn.primary { background: var(--pip-bronze); color: #fffdf6; box-shadow: 0 4px 12px rgba(107,78,8,.30); }
+.pip-btn.primary:hover { background: var(--pip-ink); box-shadow: 0 7px 16px rgba(59,45,3,.36); }
+.pip-btn:focus-visible { outline: 2px solid var(--pip-bronze); outline-offset: 2px; }
 
-/* 3-part details card (~230 px) */
-.pip-card { width: 240px; box-sizing: border-box; padding: 11px 12px; background: var(--pip-pill); color: var(--pip-text);
-  border: 1px solid var(--pip-pill-line); border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.45); font-size: 12.5px; line-height: 1.4; }
+/* ---------- Trust Card: three bands ---------- */
+.pip-card { width: 330px; max-width: calc(100vw - 24px); box-sizing: border-box; background: var(--pip-surface); color: var(--pip-text); border: 1px solid #eae1bf; border-radius: 22px;
+  overflow: hidden; font-size: 13px; line-height: 1.4; box-shadow: 0 22px 50px rgba(59,45,3,.16), 0 0 0 6px rgba(244,211,107,.22);
+  transform-origin: 50% 100%; animation: pip-spring-up .5s var(--pip-spring) both; }
 .pip-card[hidden] { display: none; }
-.pip-card .what { font-weight: 600; margin: 0 0 6px; }
-.pip-card .what div + div { font-weight: 400; color: #cfd5de; }
-.pip-card .why { margin: 0 0 6px; color: #cfd5de; }
-.pip-card blockquote { margin: 4px 0 0; padding-left: 8px; border-left: 2px solid var(--pip-teal); color: var(--pip-muted); font-style: italic; }
-.pip-card .src { font-size: 11px; color: #7e8796; }
-.pip-card ol { margin: 6px 0 0; padding-left: 18px; color: #cfd5de; }
-.pip-card li[data-status=paused] { color: var(--pip-warn); }
-.pip-card input { width: 100%; box-sizing: border-box; margin-top: 6px; padding: 4px 6px; border-radius: 6px; border: 1px solid #353a43; background: #0f1114; color: var(--pip-text); font: inherit; }
+.pip-card .band { padding: 11px 18px 12px; border-bottom: 1px solid rgba(107,78,8,.16); }
+.pip-card .band.last { border-bottom: 0; background: #fbf6e2; padding-top: 9px; padding-bottom: 10px; }
+.pip-card .lbl { font-size: 10.5px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: var(--pip-bronze); margin-bottom: 3px; }
+.pip-card .main { font-size: 15px; font-weight: 650; line-height: 1.3; }
+.pip-card .band.what .main + .main { font-size: 12.5px; font-weight: 450; color: var(--pip-muted); margin-top: 2px; }
+.pip-card .band.why .main { font-size: 14px; font-weight: 600; }
+.pip-card blockquote { margin: 8px 0 0; padding: 6px 12px; border-radius: 10px; background: #fbf6dd; border-left: 3px solid var(--pip-bronze); font-size: 13.5px; font-style: italic; color: #3b2d03; }
+.pip-card .src { font-size: 12.5px; color: var(--pip-muted); }
+.pip-card .src + .src { margin-top: 2px; }
+.pip-card ol { margin: 8px 0 0; padding-left: 18px; color: var(--pip-muted); font-size: 12.5px; }
+.pip-card li[data-status=paused] { color: var(--pip-warn-text); font-weight: 650; }
+.pip-card input { width: 100%; box-sizing: border-box; margin-top: 8px; padding: 7px 11px; border-radius: 999px; border: 1px solid var(--pip-line); background: #fff; color: var(--pip-text); font: inherit; font-size: 12.5px; }
+.pip-card input:focus { outline: 2px solid var(--pip-bot); outline-offset: 1px; }
 
-/* Watch switch (menu-bar style). Starts OFF. */
-.pip-watch { position: fixed; top: 12px; right: 14px; z-index: 2147483001; display: flex; align-items: center; gap: 8px;
-  padding: 5px 10px; border-radius: 999px; background: var(--pip-pill); color: var(--pip-text); border: 1px solid var(--pip-pill-line); font-size: 12px; cursor: pointer; }
-.pip-watch .track { width: 26px; height: 14px; border-radius: 999px; background: #3a3f48; position: relative; transition: background .2s; }
-.pip-watch .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: #fff; transition: left .2s; }
-.pip-watch[aria-checked=true] .track { background: var(--pip-teal-dark); }
-.pip-watch[aria-checked=true] .track::after { left: 14px; }
+/* ---------- Watch switch (rounded, menu-bar style). Starts OFF. ---------- */
+.pip-watch { position: fixed; top: 14px; right: 16px; z-index: 2147483001; display: flex; align-items: center; gap: 10px; box-sizing: border-box; padding: 6px 8px 6px 10px; border-radius: 999px;
+  background: var(--pip-surface); color: var(--pip-text); border: 1px solid var(--pip-line); font-size: 12.5px; font-weight: 650; cursor: pointer;
+  box-shadow: 0 8px 22px rgba(107,78,8,.16); transition: transform .2s var(--pip-spring), box-shadow .2s; }
+.pip-watch:hover { transform: translateY(-1px); box-shadow: 0 12px 26px rgba(107,78,8,.24); }
+.pip-watch .label { display: inline-flex; align-items: center; gap: 8px; }
+.pip-watch .label::before { content: ""; width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--pip-ink); box-sizing: border-box;
+  background: radial-gradient(circle at 35% 30%, #f4d36b 0 18%, var(--pip-bot) 19%); box-shadow: 0 0 0 3px rgba(244,211,107,.45); transition: filter .3s, box-shadow .3s; }
+.pip-watch[aria-checked=false] .label::before { filter: grayscale(1) opacity(.55); box-shadow: 0 0 0 3px rgba(107,78,8,.12); }
+.pip-watch .track { width: 30px; height: 17px; border-radius: 999px; background: #ddd3b4; position: relative; transition: background .25s; }
+.pip-watch .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: left .3s var(--pip-spring); }
+.pip-watch[aria-checked=true] .track { background: var(--pip-bronze); box-shadow: 0 0 0 3px rgba(244,211,107,.55); }
+.pip-watch[aria-checked=true] .track::after { left: 15px; }
+
+/* ---------- Keyframes ---------- */
+@keyframes pip-spring-up { from { opacity: 0; transform: translateY(20px) scale(.9); } 60% { opacity: 1; transform: translateY(-3px) scale(1.015); } to { opacity: 1; transform: none; } }
+@keyframes pip-fade { 0%, 60% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes pip-indet { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+@keyframes pip-glow { 0%, 100% { transform: scale(.92); opacity: .75; } 50% { transform: scale(1.08); opacity: 1; } }
+@keyframes pip-peek { from { transform: translateY(34px) scale(.9); } to { transform: none; } }
+@keyframes pip-focus { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
+@keyframes pip-hop { 0%, 100% { transform: translateY(0); } 22% { transform: translateY(-9px); } 40% { transform: translateY(0); } 62% { transform: translateY(-5px); } 80% { transform: translateY(0); } }
+@keyframes pip-blink { 0%, 93%, 100% { scale: 1 1; } 96% { scale: 1 .1; } }
+@keyframes pip-scan { 0%, 100% { translate: -1.6px 0; } 50% { translate: 1.6px 0; } }
+@keyframes pip-twitch { 0%, 88%, 100% { rotate: 0deg; } 91% { rotate: -9deg; } 94% { rotate: 3deg; } 97% { rotate: -4deg; } }
+@keyframes pip-perk { 0%, 100% { rotate: 0deg; } 45% { rotate: 0deg; } 52% { rotate: -5deg; } 60% { rotate: 2deg; } }
+@keyframes pip-ear-focus { 0%, 100% { rotate: 0deg; } 50% { rotate: 2.5deg; } }
+@keyframes pip-wiggle-l { 0%, 100% { rotate: 0deg; } 20% { rotate: -16deg; } 40% { rotate: 6deg; } 62% { rotate: -14deg; } 80% { rotate: 4deg; } }
+@keyframes pip-wiggle-r { 0%, 100% { rotate: 0deg; } 20% { rotate: 16deg; } 40% { rotate: -6deg; } 62% { rotate: 14deg; } 80% { rotate: -4deg; } }
+/* head turns & wiggles: rotate on the mascot, face parallax in the turn direction, ears shift the opposite way */
+@keyframes pip-idle-head {
+  0%, 12% { rotate: 0deg; translate: 0 0; }
+  22%, 40% { rotate: 4deg; translate: 1px 0; }
+  50%, 60% { rotate: -3deg; translate: -1px 0; }
+  66% { rotate: -5deg; translate: -1px -1px; } 70% { rotate: 3deg; } 74% { rotate: -2deg; } 78%, 100% { rotate: 0deg; translate: 0 0; } }
+@keyframes pip-idle-face {
+  0%, 12% { --pip-face-x: 0px; } 22%, 40% { --pip-face-x: 3.2px; } 50%, 78% { --pip-face-x: -2.4px; } 86%, 100% { --pip-face-x: 0px; } }
+@keyframes pip-idle-ear-l {
+  0%, 12% { translate: 0 0; rotate: 0deg; } 22%, 40% { translate: -1.6px 0; rotate: 3deg; } 30% { rotate: -7deg; }
+  50%, 78% { translate: 1.4px 0; rotate: -2deg; } 86%, 100% { translate: 0 0; rotate: 0deg; } }
+@keyframes pip-idle-ear-r {
+  0%, 12% { translate: 0 0; rotate: 0deg; } 22%, 40% { translate: -1.6px 0; rotate: -2deg; }
+  50%, 78% { translate: 1.4px 0; rotate: 2deg; } 62% { rotate: 8deg; } 86%, 100% { translate: 0 0; rotate: 0deg; } }
+@keyframes pip-tilt-curious {
+  0%, 100% { rotate: -11deg; translate: 0 -1px; scale: 1.03; }
+  30%, 45% { rotate: 7deg; translate: 1px 0; scale: 1.03; }
+  70% { rotate: -13deg; translate: -1px -2px; scale: 1.04; } 78% { rotate: -8deg; } }
+@keyframes pip-tilt-face {
+  0%, 100% { --pip-face-x: -2.6px; } 30%, 45% { --pip-face-x: 2.8px; } 70% { --pip-face-x: -3.2px; } }
+@keyframes pip-tilt-ask {
+  0%, 100% { rotate: 10deg; translate: 0 -1px; } 40%, 55% { rotate: -6deg; } 75% { rotate: 12deg; translate: 1px -2px; } }
+@keyframes pip-tilt-face-ask {
+  0%, 100% { --pip-face-x: 2.6px; } 40%, 55% { --pip-face-x: -2.4px; } 75% { --pip-face-x: 3px; } }
+@keyframes pip-alert-ear-l { 0%, 100% { rotate: 0deg; translate: 1.2px 0; } 20% { rotate: -10deg; } 36% { rotate: 3deg; } 50% { rotate: -5deg; } }
+@keyframes pip-alert-ear-r { 0%, 100% { rotate: 0deg; translate: 1.2px 0; } 20% { rotate: 10deg; } 36% { rotate: -3deg; } 50% { rotate: 5deg; } }
+@keyframes pip-focus-wiggle {
+  0%, 100% { rotate: -5deg; translate: -1px 0; } 25% { translate: -1px -2px; } 50% { rotate: 5deg; translate: 1px 0; } 75% { translate: 1px -2px; } }
+@keyframes pip-scan-face { 0%, 100% { --pip-face-x: -3.2px; } 50% { --pip-face-x: 3.2px; } }
+@keyframes pip-counter-l { 0%, 100% { rotate: 4deg; translate: 1px 0; } 50% { rotate: -5deg; translate: -1px -1px; } }
+@keyframes pip-counter-r { 0%, 100% { rotate: 5deg; translate: 1px -1px; } 50% { rotate: -4deg; translate: -1px 0; } }
+@keyframes pip-celebrate {
+  0% { transform: translateY(0); rotate: 0deg; }
+  15% { transform: translateY(-11px); rotate: -9deg; } 30% { transform: translateY(0); rotate: 8deg; }
+  45% { transform: translateY(-7px); rotate: -7deg; } 60% { transform: translateY(0); rotate: 6deg; }
+  75% { transform: translateY(-3px); rotate: -4deg; } 100% { transform: translateY(0); rotate: 0deg; } }
+@keyframes pip-happy-idle { 0%, 100% { rotate: -4deg; } 25% { rotate: 4deg; translate: 0 -2px; } 50% { rotate: -4deg; } 75% { rotate: 4deg; translate: 0 -2px; } }
+@keyframes pip-happy-face { 0%, 100% { --pip-face-x: -1.8px; } 50% { --pip-face-x: 1.8px; } }
+@keyframes pip-flop-l { 0%, 100% { rotate: -6deg; } 50% { rotate: 8deg; } }
+@keyframes pip-flop-r { 0%, 100% { rotate: 6deg; } 50% { rotate: -8deg; } }
+@keyframes pip-hover-wiggle { 0%, 100% { rotate: 0deg; } 25% { rotate: -7deg; scale: 1.04; } 50% { rotate: 6deg; } 75% { rotate: -3deg; } }
+@keyframes pip-lupe-float { 0%, 100% { rotate: 0deg; } 50% { rotate: -4deg; } }
+@keyframes pip-sheen { 0%, 55% { translate: 0 0; opacity: 0; } 62% { opacity: .85; } 92% { translate: 34px 0; opacity: .85; } 100% { translate: 34px 0; opacity: 0; } }
+@keyframes pip-glint { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+
+
+/* ---------- Salto on Watch OFF -> ON (spring physics, WWDC23 10158) ----------
+   The outer .pip-mascot is the spring layer: desktop/pip-ui.mjs integrates y / rotation / squash with
+   damped springs (bouncy preset) and writes --pip-sp-*. Individual transform properties compose with the
+   visibility transform and never touch the state animations, which live on the inner .pip-body.
+   Springs settle continuously to 0, so there is no jump when the standard animation takes over. */
+.pip-mascot { translate: 0 var(--pip-sp-y, 0px); rotate: var(--pip-sp-rot, 0deg); scale: var(--pip-sp-sx, 1) var(--pip-sp-sy, 1); }
+.pip-mascot.pip-salto { opacity: 1 !important; transition: opacity .18s ease-out; }
+.pip-mascot.pip-salto .ear.l { rotate: calc((1 - var(--pip-sp-amp, 1)) * -22deg); }
+.pip-mascot.pip-salto .ear.r { rotate: calc((1 - var(--pip-sp-amp, 1)) * 22deg); }
+
+/* ---------- Live motion mode ----------
+   When desktop/pip-ui.mjs runs its unified rAF motion loop it marks the dock with .pip-live and writes
+   inline transforms for the mascot, body, face, eyes and ears every frame. All CSS animations and
+   transitions on those moving layers are switched off here so nothing competes with the loop.
+   CSS keeps only micro-details that do not collide: eye blink (scaleY via animation on .eye is kept? no)
+   and the Lupe glass sheen / Brille glint. */
+.pip-dock.pip-live .pip-mascot, .pip-dock.pip-live .pip-body, .pip-dock.pip-live .pip-face,
+.pip-dock.pip-live .pip-ears .ear { animation: none !important; transition: none !important; }
+.pip-dock.pip-live .pip-mascot .eye { transition: none !important; } /* blink stays: it uses the independent scale property */
+/* accessories are driven by the engine springs (fly off / spring up from below) */
+.pip-dock.pip-live .pip-gear .acc { transition: none !important; }
+.pip-dock.pip-live .pip-gear .acc { opacity: 0; }
+.pip-dock.pip-live .pip-mascot { will-change: transform; rotate: none; scale: none; }
+.pip-dock.pip-live .pip-body, .pip-dock.pip-live .pip-face, .pip-dock.pip-live .pip-ears .ear { will-change: transform; }
+.pip-dock.pip-live .pip-face { translate: none; }
+.pip-dock.pip-live .pip-mascot .eye { translate: none; }
+.pip-dock.pip-live .pip-mascot.pip-salto .ear.l, .pip-dock.pip-live .pip-mascot.pip-salto .ear.r { rotate: none; }
+/* visibility (hidden/sleeping/sinking) moves to the independent translate property so the inline transform stays free */
+/* live mode: going down is driven by the engine spring (slow, ~0.8 s); CSS only fades opacity */
+.pip-dock.pip-live[data-mascot=hidden] .pip-mascot, .pip-dock.pip-live[data-mascot=sleeping] .pip-mascot { transform: none; translate: none; }
+.pip-dock.pip-live[data-mascot=sinking] .pip-mascot { transform: none; translate: none; }
+.pip-dock.pip-live .pip-mascot { transition: opacity .3s ease-out; }
+.pip-dock.pip-live[data-mascot=hidden] .pip-mascot, .pip-dock.pip-live[data-mascot=sleeping] .pip-mascot, .pip-dock.pip-live[data-mascot=sinking] .pip-mascot { transition: opacity .8s cubic-bezier(.22, 1, .36, 1); }
+/* NOTE: never set transform:none here - it would override the inline spring transform and hide the salto */
+.pip-dock.pip-live .pip-mascot.pip-salto { translate: none !important; }
+
+/* ---------- Issue #42: quiet notes, question choices, History + Routines (Soft Ambient warm palette only) ---------- */
+/* Listening (optional voice note): gentle pulse of the shepherd body + wide eyes */
+.pip-dock[data-mascot=listening] .pip-body { animation: pip-listen 1s ease-in-out infinite; }
+.pip-dock[data-mascot=listening] .pip-mascot .eye { height: 8px; width: 8px; }
+@keyframes pip-listen { 50% { scale: 1.06; } }
 /* Quiet notes ("Learned: … · Undo", "Done: … · Undo"): one muted line, never a pop-up */
-.pip-notes { display: flex; flex-direction: column; align-items: center; gap: 2px; margin-bottom: 4px; }
+.pip-notes { display: flex; flex-direction: column; align-items: center; gap: 2px; pointer-events: auto; }
 .pip-notes[hidden] { display: none; }
-.pip-note { padding: 2px 10px; border-radius: 999px; background: rgba(23,25,29,.82); color: var(--pip-muted); font-size: 11.5px; white-space: nowrap; }
-.pip-note-undo { all: unset; cursor: pointer; margin-left: 4px; color: var(--pip-teal); font-size: 11.5px; font-weight: 600; }
+.pip-note { padding: 3px 11px; border-radius: 999px; background: var(--pip-surface); color: var(--pip-muted); border: 1px solid var(--pip-line);
+  box-shadow: 0 4px 14px rgba(107,78,8,.12); font-size: 11.5px; white-space: nowrap; }
+.pip-note-undo { all: unset; cursor: pointer; margin-left: 4px; color: var(--pip-bronze); font-size: 11.5px; font-weight: 650; }
 .pip-note-undo:hover { text-decoration: underline; }
 .pip-choice { white-space: nowrap; }
 
 /* History + Routines (top right, below the watch switch) */
-.pip-tools { position: fixed; top: 46px; right: 14px; z-index: 2147483001; display: flex; gap: 6px; }
-.pip-tool { all: unset; cursor: pointer; padding: 3px 9px; border-radius: 999px; background: var(--pip-pill); color: var(--pip-muted); border: 1px solid var(--pip-pill-line); font-size: 11.5px; }
-.pip-tool[aria-pressed=true] { color: var(--pip-text); border-color: var(--pip-teal-dark); }
-.pip-panel { position: fixed; top: 78px; right: 14px; z-index: 2147483001; width: 320px; max-height: 60vh; overflow: auto; box-sizing: border-box; padding: 10px 12px;
-  background: var(--pip-pill); color: var(--pip-text); border: 1px solid var(--pip-pill-line); border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.45); font-size: 12.5px; line-height: 1.4; }
+.pip-tools { position: fixed; top: 50px; right: 16px; z-index: 2147483001; display: flex; gap: 6px; }
+.pip-tool { all: unset; cursor: pointer; padding: 3px 10px; border-radius: 999px; background: var(--pip-surface); color: var(--pip-muted);
+  border: 1px solid var(--pip-line); font-size: 11.5px; font-weight: 600; box-shadow: 0 4px 14px rgba(107,78,8,.12); }
+.pip-tool:hover { color: var(--pip-text); }
+.pip-tool[aria-pressed=true] { color: var(--pip-ink); background: var(--pip-butter); border-color: var(--pip-bronze); }
+.pip-panel { position: fixed; top: 82px; right: 16px; z-index: 2147483001; width: 320px; max-height: 60vh; overflow: auto; box-sizing: border-box; padding: 10px 12px;
+  background: var(--pip-surface); color: var(--pip-text); border: 1px solid var(--pip-line); border-radius: 14px; box-shadow: 0 12px 32px rgba(107,78,8,.18); font-size: 12.5px; line-height: 1.4; }
 .pip-panel[hidden] { display: none; }
 .pip-panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
 .pip-empty { color: var(--pip-muted); font-size: 12px; }
-.pip-hist { padding: 4px 0; border-top: 1px solid var(--pip-pill-line); color: #cfd5de; }
-.pip-routine { padding: 8px 0; border-top: 1px solid var(--pip-pill-line); }
-.pip-routine-title { font-weight: 600; margin-bottom: 4px; }
+.pip-hist { padding: 4px 0; border-top: 1px solid var(--pip-line); color: var(--pip-text); }
+.pip-routine { padding: 8px 0; border-top: 1px solid var(--pip-line); }
+.pip-routine-title { font-weight: 650; margin-bottom: 4px; }
 .pip-routine-title .pip-badge { margin-left: 6px; }
-.pip-rule { color: #cfd5de; margin-bottom: 3px; }
+.pip-rule { color: var(--pip-text); margin-bottom: 3px; }
 .pip-learned { color: var(--pip-muted); font-size: 12px; }
-@media (prefers-reduced-motion: reduce) { .pip-mascot, .pip-pill, .pip-progress i { animation: none !important; transition: none !important; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .pip-dock .pip-body, .pip-dock .pip-body::before { animation: none !important; transition: none !important; }
+  .pip-dock *, .pip-dock *::before, .pip-card, .pip-watch, .pip-watch * { animation: none !important; transition: none !important; }
+  .pip-dock .pip-mascot, .pip-dock .pip-pill, .pip-dock .pip-card, .pip-dock .pip-ears .ear { animation: none !important; transition: none !important; }
+}
