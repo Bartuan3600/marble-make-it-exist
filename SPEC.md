@@ -113,8 +113,11 @@ Scripts work out who is running them by matching the `gh` login against `members
 
 **Architect (p1 by default)**
 - Writes `MASTER_PLAN.md`, the Phase 0 contracts and `issues.json`.
-- Reviews contract PRs. Builders author them (section 9).
-- Takes builder slices only off the critical path: nothing that appears in another issue's `Blocked-By` chain. Also owns `type:integration` issues and the final demo build.
+- Builds the browser and mascot UI for Pip.
+
+**Integration lead (Maxi, p2)**
+- Reviews incoming PRs, tests them together and merges them into `main`. Builders leave their PRs open for integration.
+- Until `finish-pr.sh` stops at review, open PRs manually with `Closes #<issue-id>` and the verification results. This takes precedence over the generic auto-merge flow below.
 
 **Contract owners (Sparsh, Kai and Maxi)**
 - A PR that touches a protected path needs one approval from someone other than its author who is listed in the base branch's `harness/team.json`. This applies to roster changes too.
@@ -124,8 +127,7 @@ Scripts work out who is running them by matching the `gh` login against `members
 - Stay inside `Touches`. Propose contract changes by PR instead of waiting for the Architect.
 
 **Merging**
-- Merge through a PR after CI passes. For protected paths, verify independent owner approval before merging or enabling auto-merge.
-- The automated flow below assumes the ruleset and auto-merge are enabled. If review is unenforced, open protected PRs manually and check approval before squash merging.
+- The integration lead merges after CI and integration checks pass. For protected paths, verify independent owner approval before merging.
 - Branches are not required to be up to date with `main`. Section 8.5 covers the resulting risk.
 
 ## 5. Issues
