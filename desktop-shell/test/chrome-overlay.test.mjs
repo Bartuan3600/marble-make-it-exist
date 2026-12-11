@@ -173,6 +173,13 @@ test("native regions match the resting desk and Chrome controls, including the p
   });
   assert.deepEqual(entering, resting);
 
+  // Chromium 141 can retain a script-paused transform even after reduced motion is enabled.
+  await p.evaluate(() => {
+    for (const animation of document.getAnimations()) {
+      if (animation.animationName === "pip-spring-up" && animation.playState === "paused") animation.cancel();
+    }
+  });
+
   // Clip the card above the viewport and drop hidden regions on each handoff.
   await p.emulateMedia({ reducedMotion: "reduce" });
   await p.setViewportSize({ width: 800, height: 195 });
