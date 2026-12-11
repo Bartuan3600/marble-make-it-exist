@@ -4,6 +4,8 @@ const fs = require("node:fs");
 
 process.env.MOCK_MODE = "true";
 app.enableSandbox();
+app.commandLine.appendSwitch("disable-background-networking");
+app.commandLine.appendSwitch("disable-component-update");
 app.setName("Pip Practice");
 let desk, overlay, tray, backend, service;
 let hidden = false;
@@ -146,14 +148,6 @@ async function start() {
   ses.on("will-download", event => event.preventDefault());
   const local = url => url.startsWith(service.origin + "/");
   ses.webRequest.onBeforeRequest((request, callback) => callback({ cancel: !local(request.url) }));
-  ses.webRequest.onBeforeSendHeaders((request, callback) => {
-    const role = request.webContentsId === desk.webContents.id ? "desk" :
-      request.webContentsId === overlay.webContents.id ? "overlay" : null;
-    if (!role || !local(request.url)) return callback({ cancel: true });
-    request.requestHeaders["X-Pip-Session"] = service.keys[role];
-    callback({ requestHeaders: request.requestHeaders });
-  });
-
   Menu.setApplicationMenu(null);
   desk = makeWindow("desk", {
     width: 1130, height: 840, minWidth: 800, minHeight: 575, icon: icon(),
@@ -167,6 +161,14 @@ async function start() {
     fullscreenable: false, minimizable: false, maximizable: false,
   }, ses);
   overlay.setIgnoreMouseEvents(true, { forward: true });
+  // A paused request may resume during shutdown after a BrowserWindow was destroyed.
+  const roles = new Map([[desk.webContents.id, "desk"], [overlay.webContents.id, "overlay"]]);
+  ses.webRequest.onBeforeSendHeaders((request, callback) => {
+    const role = roles.get(request.webContentsId);
+    if (!role || !local(request.url) || desk.isDestroyed() || overlay.isDestroyed()) return callback({ cancel: true });
+    request.requestHeaders["X-Pip-Session"] = service.keys[role];
+    callback({ requestHeaders: request.requestHeaders });
+  });
   bindBridge();
   for (const event of ["move", "resize", "restore", "maximize", "unmaximize"]) desk.on(event, position);
   desk.on("focus", syncOverlay);

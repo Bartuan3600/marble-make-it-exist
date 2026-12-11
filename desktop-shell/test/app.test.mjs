@@ -10,14 +10,19 @@ import { resolve } from "node:path";
 
 const root = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const dir = resolve(root, "artifacts");
+const extracted = process.env.PIP_TEST_EXTRACTED;
 mkdirSync(dir, { recursive: true });
 
 async function launch(t, replay) {
   const profile = mkdtempSync(resolve(dir, "test-"));
-  const env = { ...process.env, MOCK_MODE: "false" };
+  const env = extracted ? {
+    SystemRoot:process.env.SystemRoot, WINDIR:process.env.SystemRoot, ComSpec:process.env.ComSpec,
+    PATH:resolve(process.env.SystemRoot, "System32"), TEMP:profile, TMP:profile,
+    USERPROFILE:profile, APPDATA:profile, LOCALAPPDATA:profile,
+  } : { ...process.env, MOCK_MODE: "false" };
   delete env.ELECTRON_RUN_AS_NODE;
-  const executablePath = replay && process.env.PIP_TEST_PORTABLE === "1" &&
-    resolve(root, "dist/Pip-win32-" + process.arch + "/Pip.exe");
+  const executablePath = extracted ? resolve(extracted, "Pip.exe") :
+    replay && process.env.PIP_TEST_PORTABLE === "1" && resolve(root, "dist/Pip-win32-" + process.arch + "/Pip.exe");
   const args = [];
   if (!executablePath) args.push(root);
   args.push("--user-data-dir=" + profile);
@@ -27,7 +32,15 @@ async function launch(t, replay) {
     await app?.close();
     rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
-  app = await electron.launch({ args, env, executablePath: executablePath || undefined, timeout: 25000 });
+  app = await electron.launch({ args, env, cwd:extracted || root, executablePath: executablePath || undefined, timeout: 25000 });
+  if (extracted) {
+    const info = await app.evaluate(({app}) => ({
+      packaged: app.isPackaged, program: process.execPath, mock: process.env.MOCK_MODE,
+      path: process.env.PATH, privateConfig: Object.keys(process.env).some(k => /TOKEN|SECRET|API_KEY|LANGFUSE/i.test(k)),
+    }));
+    assert.deepEqual(info, { packaged:true, program:executablePath, mock:"true", path:env.PATH, privateConfig:false });
+    t.diagnostic("Extracted app, System32-only PATH, no private config, MOCK_MODE=true.");
+  }
   const errors = [];
   app.process().stderr.on("data", data => {
     if (/error|failed/i.test(data)) t.diagnostic(data.toString().slice(0, 320));
@@ -76,15 +89,20 @@ async function checkHitRegion(app, overlay) {
 
 test("desk → desktop offer → inline edit → one mock receipt → undo", { timeout: 65000 }, async t => {
   const { app, desk, overlay, requests, mode } = await launch(t, false);
-  const snap = name => desk.screenshot({path: resolve(dir, name + ".png")});
+  const snap = name => desk.screenshot({path: resolve(dir, name + ".png"), animations:"disabled", scale:"css"});
   await snap("welcome");
   await desk.getByRole("button", { name: "Set up Pip" }).click();
   await snap("privacy");
+  await desk.getByRole("button", {name:"Continue"}).click();
+  await desk.getByText("Click only").click();
+  await snap("preferences");
   await desk.getByRole("button", { name: "Try a practice run" }).click();
   await snap("tutorial");
   assert.equal(await desk.locator(".pip-watch, .pip-pill, #pip-browser-root, input[type=file]").count(), 0);
   assert.equal(await overlay.getByRole("switch").count(), 1);
-  assert.match(await desk.locator("footer").innerText(), /MOCK_MODE=true · Local API/);
+  assert.match(await desk.locator("footer").innerText(),
+    extracted ? /MOCK_MODE=true · Offline replay/ : /MOCK_MODE=true · Local API/);
+  assert.equal((await desk.evaluate(() => window.pipDesk.preferences())).hover, false);
   await desk.getByText(/INV-204/).click();
   await desk.locator("#read").click();
   await desk.waitForTimeout(760);
@@ -103,7 +121,7 @@ test("desk → desktop offer → inline edit → one mock receipt → undo", { t
   await desk.locator("#date").fill("2026-12-17");
   await overlay.getByText(/Follow-up date: 2026-12-17/i).waitFor();
   await snap("desk");
-  await overlay.screenshot({path:resolve(dir, "overlay.png"),omitBackground:true});
+  await overlay.screenshot({path:resolve(dir, "overlay.png"),omitBackground:true,scale:"css"});
   await checkHitRegion(app, overlay);
   await overlay.locator('[data-action="accept"]').click();
   await mode("done");
@@ -113,6 +131,7 @@ test("desk → desktop offer → inline edit → one mock receipt → undo", { t
   assert.equal(await overlay.locator(".pip-badge").innerText(), "Simulated");
   assert.equal(await desk.locator("#status").innerText(), "Status: Open");
   assert.equal(await desk.locator("#notice").innerText(), "");
+  await overlay.screenshot({path:resolve(dir, "receipt.png"),omitBackground:true,scale:"css"});
   await overlay.locator('[data-action="undo"]').click();
   await mode("undone");
   assert.equal(await desk.locator("#date").inputValue(), "");
@@ -120,6 +139,12 @@ test("desk → desktop offer → inline edit → one mock receipt → undo", { t
   await snap("home");
   await desk.getByRole("button", {name:"Settings"}).click();
   await snap("settings");
+  assert.equal(await desk.locator("#hover").isChecked(), false);
+  const origin = new URL(desk.url()).origin;
+  assert.ok(app.windows().every(w => new URL(w.url()).origin === origin));
+  assert.equal(new URL(origin).hostname, "127.0.0.1");
+  assert.deepEqual(requests.map(r => r.path), ["/api/v1/notice","/api/v1/execute","/api/v1/undo"]);
+  t.diagnostic("Setup and tutorial complete. INV-204 edited to 2026-12-17, one approval and simulated receipt, Undo restored the empty field.");
 });
 
 async function openDesk(ctx) {
@@ -273,27 +298,33 @@ test("Chrome coexistence, delayed notice, single instance and tray restore", {
   const { app, desk, overlay, requests, mode, args, env } = ctx;
   await openDesk(ctx);
   assert.deepEqual(await windows(app), {count:2, deskFocused:true, pipVisible:true, deskVisible:true});
-  let release;
-  const paused = new Promise(resolve => { release = resolve; });
-  await desk.route("**/api/v1/notice", async route => { await paused; await route.continue().catch(() => {}); });
-  const pending = desk.waitForRequest("**/api/v1/notice");
-  await readCase(desk, "204");
-  await pending;
   // Headed Chrome owned by this test, ephemeral profile, no account, extension or remote page.
   const chrome = await chromium.launch({channel:"chrome", headless:false, args:["--disable-extensions", "--disable-sync"]});
   t.after(() => chrome.close());
   const tab = await chrome.newPage();
   await tab.route("**/*", route => route.abort());
   await tab.setContent('<title>Synthetic invoice</title><button>Read latest reply</button><input>');
-  async function switchToChrome() {
-    // bringToFront alone selects a tab but Windows can leave Electron active.
-    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find(w => w.isFocusable()).blur());
-    await tab.bringToFront();
-    await tab.locator("input").focus();
-    await tab.waitForFunction(() => document.hasFocus(), undefined, {timeout:3000});
-    await delay(150);
-  }
-  await switchToChrome();
+  await focusDesk(app);
+  let release;
+  const paused = new Promise(resolve => { release = resolve; });
+  t.after(() => release());
+  await desk.route("**/api/v1/notice", async route => { await paused; await route.continue().catch(() => {}); });
+  const pending = desk.waitForRequest("**/api/v1/notice");
+  await readCase(desk, "204");
+  await pending;
+  // The Windows foreground lock can leave a CDP-activated tab behind the desk.
+  // Yield the owned native window, then restore it without activation. This
+  // exercises real blur and background painting without touching other windows.
+  await app.evaluate(({BrowserWindow}) => {
+    const desk = BrowserWindow.getAllWindows().find(w => w.isFocusable());
+    desk.hide();
+    desk.showInactive();
+  });
+  await tab.bringToFront();
+  await tab.locator("input").focus();
+  await tab.waitForFunction(() => document.hasFocus(), undefined, {timeout:3000});
+  await delay(100);
+  assert.equal((await windows(app)).deskVisible, true);
   assert.equal((await windows(app)).deskFocused, false);
   assert.equal((await windows(app)).pipVisible, false);
   release();

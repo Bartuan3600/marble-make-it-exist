@@ -65,7 +65,9 @@ function coach() {
   if (page !== "guide" || !state) return;
   if (state.mode === "done") finished = true;
   if (finished) return lesson(5, "You did it.", "You approved a simulated run. The invoice is unchanged. Check Activity to see your receipt.");
-  if (!state.watching) return lesson(1, "Turn on Watch", "Use the switch at the bottom right. Pip only sees replies you open here.");
+  if (!state.watching) return lesson(1, "Turn on Watch", preferences.shortcuts ?
+    "Use the switch at the bottom right or press Ctrl Shift Space. Pip only sees replies you open here." :
+    "Use the switch at the bottom right. Pip only sees replies you open here.");
   if (state.mode === "confirm_send") return lesson(5, "Keep the draft", "Choose Keep draft to get a simulated receipt. Pip cannot send mail.");
   if (state.mode === "running") return lesson(5, "Running…", "Pip is waiting for the local simulation.");
   if (state.mode === "offer") {
@@ -88,11 +90,15 @@ export function startShell(onPageChange) {
     page = destination;
     finished = false;
     document.body.dataset.page = page;
-    const setup = ["welcome", "privacy"].includes(page);
+    const setup = ["welcome", "privacy", "preferences"].includes(page);
     const practice = ["guide", "desk"].includes(page);
     el("#setup").hidden = !setup;
     el("#workspace").hidden = setup;
-    for (const id of ["welcome", "privacy", "home", "settings", "history"]) el("#" + id).hidden = page !== id;
+    for (const id of ["welcome", "privacy", "preferences", "home", "settings", "history"]) el("#" + id).hidden = page !== id;
+    if (page === "preferences") {
+      el(preferences.hover ? '[value="hover"]' : '[value="click"]').checked = true;
+      el("#setup-keys").checked = preferences.shortcuts;
+    }
     el("#practice").hidden = !practice;
     el("#coach").hidden = page !== "guide";
     el("nav").hidden = page === "guide";
@@ -106,8 +112,10 @@ export function startShell(onPageChange) {
     }
     el("main").scrollTop = 0;
     el(".intro").scrollTop = 0;
-    if (page === "guide") el("#case").hidden = true;
-    if (page === "guide") for (const button of document.querySelectorAll("#queue button")) button.removeAttribute("aria-pressed");
+    if (page === "guide") {
+      el("#case").hidden = true;
+      for (const button of document.querySelectorAll("#queue button")) button.removeAttribute("aria-pressed");
+    }
     onPageChange();
     coach();
   }
@@ -117,6 +125,11 @@ export function startShell(onPageChange) {
     if (button?.dataset.window) bridge.windowAction(button.dataset.window);
     if (button?.id === "clear") { activity.length = 0; history(); }
     if (page === "guide") coach();
+  });
+  el("#preferences").addEventListener("change", () => {
+    preferences.hover = el("#hover").checked = el('[value="hover"]').checked;
+    preferences.shortcuts = el("#shortcuts").checked = el("#setup-keys").checked;
+    save();
   });
   for (const key of ["motion", "hover", "shortcuts"]) {
     const input = el("#" + key);

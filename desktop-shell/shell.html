@@ -74,8 +74,21 @@
         <li>No screen recording or account access</li>
         <li>Simulated runs only. Nothing gets sent.</li>
       </ul>
-      <button class="primary" data-go="guide">Try a practice run <svg class="icon"><use href="#arrow"/></svg></button>
+      <button class="primary" data-go="preferences">Continue <svg class="icon"><use href="#arrow"/></svg></button>
       <button class="link" data-go="welcome">Back</button>
+    </div>
+    <div id="preferences" hidden>
+      <p class="eyebrow">YOUR PREFERENCES</p>
+      <h1>Make it yours<span>.</span></h1>
+      <p class="lead">Choose how Pip opens an offer. You can change this anytime in Settings.</p>
+      <fieldset>
+        <legend>Open details</legend>
+        <label><input type="radio" name="peek" value="hover">Hover or click</label>
+        <label><input type="radio" name="peek" value="click">Click only</label>
+      </fieldset>
+      <label class="setup-key"><input type="checkbox" id="setup-keys">Use keyboard shortcuts in the desk</label>
+      <button class="primary" data-go="guide">Try a practice run <svg class="icon"><use href="#arrow"/></svg></button>
+      <button class="link" data-go="privacy">Back</button>
     </div>
     <div class="intro-foot"><span class="steps" aria-hidden="true"><i></i><i></i><i></i></span>Local practice · MOCK_MODE=true</div>
   </div>

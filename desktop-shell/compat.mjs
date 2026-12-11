@@ -23,6 +23,6 @@ assets("Local API");
 const env = { ...process.env, MOCK_MODE:"true", PYTHONDONTWRITEBYTECODE:"1" };
 for (const name of Object.keys(env)) if (/^(LANGFUSE_|OPENAI_|PIP_DB_PATH)/i.test(name)) delete env[name];
 const result = spawnSync(process.execPath, ["--test", "--test-concurrency=1",
-  "browser/test_notice.mjs", "desktop/test_pill.mjs", "desktop-shell/test/service.test.mjs", "desktop-shell/test/app.test.mjs"],
+  "browser/test_notice.mjs", "desktop/test_pill.mjs", "desktop-shell/test/service.test.mjs"],
   { cwd, env, windowsHide: true, stdio: "inherit" });
 process.exitCode = result.status ?? 1;

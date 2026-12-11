@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assets, deskPath, modules } from "./assets.mjs";
@@ -33,4 +33,11 @@ for (const file of files) {
 writeFileSync(join(app, "package.json"), JSON.stringify({
   name: meta.name, productName: meta.productName, version: meta.version, main: "desktop-shell/main.cjs",
 }));
+const expected = new Set(["package.json", ...files]);
+for (const item of readdirSync(app, {recursive:true, withFileTypes:true})) {
+  const path = join(item.parentPath, item.name).slice(app.length + 1).replaceAll("\\", "/");
+  if (!item.isDirectory() && (!expected.has(path) || !item.isFile())) {
+    throw new Error("Unexpected file in old output. Build in a clean folder: " + path);
+  }
+}
 console.log(join(out, "Pip.exe"));

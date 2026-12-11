@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import { allowed, serve } from "../service.mjs";
 import { connectBackend } from "../backend.mjs";
 import { assets } from "../assets.mjs";
+import { createDesk, createFakeClock } from "../../browser/testing/fake-dom.mjs";
+import { createPipClient } from "../../browser/api-client.js";
+import { mountPipBrowser } from "../../browser/pip-browser.js";
+import { pillView } from "../../desktop/pill-state.mjs";
 
 test("the pinned desk has one adapter, no browser mount and no autoloaded case pack", () => {
   const files = assets("Offline replay");
@@ -51,3 +55,66 @@ test("loopback accepts only app sessions, the exact page and authenticated desk-
   assert.equal((await post(api.keys.desk, "null", false)).status, 403);
   assert.equal((await post(api.keys.desk, api.origin, true)).status, 400);
 });
+
+for (const replay of [false, true]) {
+  const name = replay ? "offline replay" : "Python API";
+  for (const draft of [false, true]) {
+    test(name + (draft ? " · draft only" : " · edit, approve and Undo"), { timeout: 35000 }, async t => {
+      const backend = await connectBackend(replay);
+      const api = await serve(backend);
+      t.after(() => api.close());
+      const requests = [];
+      const desk = createDesk(draft ? {caseId:"INV-118", name:"Alder Studio", reply:"We expect to pay soon."} : {});
+      const clock = createFakeClock();
+      const client = createPipClient({
+        baseUrl:api.origin, mockMode:false,
+        fetchImpl(url, options) {
+          requests.push(new URL(url).pathname);
+          return fetch(url, { ...options, headers: {
+            ...options.headers, origin:api.origin, "X-Pip-Session":api.keys.desk,
+          } });
+        },
+      });
+      const ctl = mountPipBrowser({
+        ui:false, cssHref:false, doc:desk.doc, win:{}, ...clock,
+        client: {
+          ...client,
+          postNotice: event => client.postNotice({...event, surface:"desktop"}),
+          postExecute: (body, opts) => client.postExecute({...body, executor_mode:"mock"}, opts),
+        },
+      });
+      t.after(() => ctl.destroy());
+      desk.read.fire("click");
+      await clock.advance(700);
+      assert.equal(requests.length, 0);
+      ctl.setWatching(true);
+      const offer = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("No offer")), 5000);
+        const unsub = ctl.subscribe(state => {
+          if (state.mode === "offer") { clearTimeout(timer); unsub(); resolve(); }
+        });
+      });
+      desk.read.fire("click");
+      await clock.advance(700);
+      await offer;
+      ctl.openDetails();
+      const field = draft ? desk.body : desk.date;
+      field.value = draft ? "Synthetic reminder" : "2026-12-17";
+      field.fire("input");
+      await Promise.all([ctl.accept(), ctl.accept()]);
+      if (draft) {
+        assert.equal(ctl.getMode(), "confirm_send");
+        await ctl.confirmSend(false);
+      } else {
+        assert.match(ctl.getState().receipt.receipt_text, /2026-12-17/);
+      }
+      assert.equal(ctl.getMode(), "done");
+      assert.equal(pillView(ctl.getState()).badge, "Simulated");
+      await ctl.undo();
+      assert.equal(ctl.getMode(), "undone");
+      assert.equal(field.value, "");
+      assert.deepEqual(requests, ["/api/v1/notice","/api/v1/execute",
+        ...(draft ? ["/api/v1/confirm-send"] : []),"/api/v1/undo"]);
+    });
+  }
+}
