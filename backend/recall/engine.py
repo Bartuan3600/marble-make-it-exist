@@ -23,18 +23,26 @@ import time
 import uuid
 from datetime import date
 from pathlib import Path
+from collections import Counter
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from backend.recall import backtest as backtestlib
+from backend.recall import budget as budgetlib
 from backend.recall import cards as cardlib
+from backend.recall import edits as editlib
 from backend.recall import notes as notelib
+from backend.recall import plain as plainlib
 from backend.recall import repeat as repeatlib
+from backend.recall import stats as statslib
 from backend.recall import suggest as suggestlib
+from backend.recall import trust as trustlib
 from backend.recall.cards import OptionCheck
 from backend.recall.dates import is_workday, next_workday, short_label
 from backend.recall.diary import OUTCOME_KINDS, STEP_KINDS, SessionDiary, shared_diary, short
-from backend.recall.learning import LearningOverlay, normalise, shared_overlay
-from backend.recall.llm import (OptionClassifier, default_classifier, default_namer, default_note_interpreter,
-                                default_screen_reader)
+from backend.recall.learning import LearningOverlay, normalise, public_item, shared_overlay
+from backend.recall.privacy import SECRET_TARGET, SECRET_VALUE  # noqa: F401  (moved unchanged from here)
+from backend.recall.llm import (OptionClassifier, default_classifier, default_edit_interpreter, default_namer,
+                                default_note_interpreter, default_screen_reader)
 
 MIN_IDLE_MS = 600  # hard floor; the trace pause (~2.6 s) is reported in metadata only
 PILL_MAX = 48
@@ -75,9 +83,7 @@ VISION_TTL_MS = 120_000  # reuse only an identical capture of the same window an
 CONFIDENCE_REPEAT = 0.6
 POPUP_BUDGET = 3  # proactive pop-ups per rolling hour per session (PIP_POPUP_BUDGET, card limits.popups_per_hour)
 POPUP_WINDOW_MS = 3_600_000
-SECRET_TARGET = re.compile(
-    r"pass(?:word|code)?|\bpin\b|token|secret|api.?key|card.?number|\bcv[cv]2?\b|\biban\b|security.?code|\botp\b", re.I)
-SECRET_VALUE = re.compile(r"(?:\d[ -]?){13,19}|\b(?:sk-|gh[pousr]_|github_pat_|Bearer\s+)\S+", re.I)
+GATE_REASONS = ("user_typing", "idle_below_threshold", "case_waved_off", "internal_error")
 STEP_FIELDS = {"session_id", "surface", "app", "window_title", "case_id", "kind", "target", "value", "ts_ms"}
 
 # Keep decision diagnostics, not the event/response bodies or model-generated prose.
@@ -88,6 +94,9 @@ TRACE_FIELDS = {
     "model_probability", "model_probability_raw", "model_overruled", "agreement", "threshold_ask",
     "threshold_offer", "sure_via", "note_result", "repeat_trigger", "screen_read", "vision_ms",
     "suggested_routine", "auto_run_allowed", "held_kind", "card_errors", "error",
+    # #55: enums, ids and counts only (no screen, note or reply text)
+    "trust_auto", "trust_id", "trust_state", "trust_blocked", "trust_never", "ask_first", "decision_cache",
+    "model_skipped", "popup_budget_left", "popup_limit", "popup_base", "prepare",
 }
 
 
@@ -243,6 +252,8 @@ class RecallEngine:
         expire_days: Optional[int] = None,
         clock: Optional[Callable[[], float]] = None,
         popup_budget: Optional[int] = None,
+        edit_interpreter: Any = None,
+        rules_fast: Optional[bool] = None,
     ) -> None:
         self.store = store
         self.telemetry = telemetry
@@ -264,6 +275,9 @@ class RecallEngine:
         self.expire_days = expire_days or _env_int("PIP_SUGGEST_EXPIRE_DAYS", suggestlib.EXPIRE_DAYS)
         self._clock = clock or (lambda: time.time() * 1000.0)  # scenario clock in ms (tests inject one)
         self.popup_budget = popup_budget if popup_budget is not None else _env_int("PIP_POPUP_BUDGET", POPUP_BUDGET)
+        self._edit_override = edit_interpreter
+        self.rules_fast = rules_fast if rules_fast is not None else os.environ.get(
+            "PIP_RULES_FAST", "").strip().lower() not in ("0", "false", "no", "off")
 
     # ------------------------------------------------------------------ entry
     def _classifier(self) -> Optional[OptionClassifier]:
@@ -289,6 +303,11 @@ class RecallEngine:
         if reason:
             out["reason"] = reason
         return out
+
+    def _log(self, session_id: str, case_id: str, kind: str, text: str = "", **kw: Any) -> Optional[dict]:
+        """Diary line stamped with the scenario day (stats and day lines count by it)."""
+        kw.setdefault("day", self._today().isoformat())
+        return self.diary.add(session_id, case_id, kind, text, **kw)
 
     def evaluate_notice(self, event: Dict[str, Any], today: Optional[date] = None) -> Dict[str, Any]:
         start = _now_ms()
@@ -328,8 +347,20 @@ class RecallEngine:
         return sum(1 for e in entries if e["kind"] == "offered" and (e.get("detail") or {}).get("popup")
                    and now - int(e["ts_ms"]) < POPUP_WINDOW_MS)
 
+    def budget_now(self, session_id: str, routine_id: Optional[str] = None) -> Dict[str, Any]:
+        """The adaptive hourly limit (#55): base +1 after a streak of accepts, -1 after wave-offs (budget.py)."""
+        base = self._budget_for(routine_id)
+        try:
+            entries = self.diary.entries(str(session_id or ""))
+        except Exception:
+            entries = []
+        out = budgetlib.adapt(base, entries, int(self._clock()))
+        out["shown_last_hour"] = self.popups_last_hour(session_id)
+        out["left"] = max(0, out["limit"] - out["shown_last_hour"])
+        return out
+
     def budget_left(self, session_id: str, routine_id: Optional[str] = None) -> int:
-        return max(0, self._budget_for(routine_id) - self.popups_last_hour(session_id))
+        return self.budget_now(session_id, routine_id)["left"]
 
     @staticmethod
     def _low_value(meta: Dict[str, Any]) -> bool:
@@ -337,11 +368,12 @@ class RecallEngine:
         return meta.get("kind") == "repeat_offer" or meta.get("suggested_routine") == "draft"
 
     def _apply_budget(self, event: Dict[str, Any], proposal: Dict[str, Any], meta: Dict[str, Any]) -> Dict[str, Any]:
-        if proposal.get("decision") == "stay_silent" or meta.get("note_result"):
-            return proposal
+        if proposal.get("decision") == "stay_silent" or meta.get("note_result") or meta.get("trust_auto"):
+            return proposal  # the budget holds back interruptions only, never work or replies to notes
         session = str(event.get("session_id") or "")
-        left = self.budget_left(session, meta.get("routine_id"))
-        meta["popup_budget_left"] = left
+        now = self.budget_now(session, meta.get("routine_id"))
+        left = now["left"]
+        meta.update(popup_budget_left=left, popup_limit=now["limit"], popup_base=now["base"])
         if left > 0 or not self._low_value(meta):
             return proposal
         meta.update(held_kind=meta.get("kind"), tier="silent")
@@ -356,6 +388,8 @@ class RecallEngine:
             kind = "held_back"
         elif meta.get("kind") in ("repeat_offer", "question"):
             kind = meta["kind"]
+        elif meta.get("trust_auto") and not meta.get("note_result"):
+            kind = "learned_note"  # done on its own: a note with Undo, not a question
         elif meta.get("tier") == "unsure":
             kind = "question"
         else:
@@ -440,8 +474,11 @@ class RecallEngine:
         self._apply_learned(card, checks, text, meta)
         rule, conflict = self._rule_choice(checks)
         meta["rule_matches"] = [c.option["id"] for c in checks if c.rule_ok]
-        model = self._ask_model(card, event, text, facts, meta)
+        fast = self._fast_rule(card, checks, rule, conflict, text, meta)
+        model = None if fast else self._ask_model(card, event, text, facts, meta)
         kind, chk, reason, decided_by, others = self._choose(card, checks, rule, conflict, model, meta)
+        if fast and decided_by == "rules":
+            decided_by = "rules_fast"
         if kind == "sure" and card["status"] == "draft":
             kind = "unsure"  # a suggested routine always asks first
             meta["ask_first"] = "suggested_routine"
@@ -464,7 +501,187 @@ class RecallEngine:
                     return rep
             meta["tier"] = "silent"
             return self._silent(event, held, card, chk, text, facts)
+        if kind == "sure":
+            self._trust_check(card, chk.option, meta)
         return self._build(event, card, chk, facts, text, today, kind, decided_by, others, meta)
+
+    # ------------------------------------------------------------ trust ladder
+    def _fingerprint(self, card: dict) -> str:
+        try:
+            bump = self.learning.version_bump(card["id"], self._today())
+        except Exception:
+            bump = 0
+        return trustlib.fingerprint(card, bump)
+
+    def _trust_entry(self, card: dict, option: dict) -> Dict[str, Any]:
+        return trustlib.entry_for(self.learning.trust(card["id"], option["id"]), card, option)
+
+    def _trust_check(self, card: dict, option: dict, meta: Dict[str, Any]) -> None:
+        """A sure decision on an option the person trusts: runnable without asking (done-note + Undo)."""
+        entry = self._trust_entry(card, option)
+        fp = self._fingerprint(card)
+        never = trustlib.never_auto_reason(card, option)
+        meta["trust_state"] = trustlib.AUTO if trustlib.is_auto(entry, card, option, fp) else trustlib.ASK_FIRST
+        if never:
+            meta["trust_never"] = never
+        elif entry["state"] == trustlib.AUTO and entry.get("fingerprint") != fp:
+            meta["trust_blocked"] = "card_changed"
+        if meta["trust_state"] == trustlib.AUTO and self.contract_v2:
+            meta.update(trust_auto=True, trust_id=entry["id"], auto_run_allowed=True)
+
+    def set_trust(self, routine_id: str, option_id: str, choice: Optional[str]) -> Dict[str, Any]:
+        """The person's own setting per option: "always_ask", "do_it_yourself" or None (back to the ladder).
+        "do_it_yourself" is refused (ok False + plain reason) for anything on the never-auto list."""
+        card = self._card(routine_id)
+        option = cardlib.option_by_id(card, option_id) if card else None
+        if option is None or option.get("catch_all"):
+            raise KeyError(f"unknown routine option {routine_id!r}/{option_id!r}")
+        if choice not in (None,) + trustlib.CHOICES:
+            raise ValueError(f"choice must be one of {', '.join(trustlib.CHOICES)} or None")
+        entry = self._trust_entry(card, option)
+        never = trustlib.never_auto_reason(card, option)
+        if choice == "do_it_yourself" and never:
+            return {"ok": False, "reason": trustlib.NEVER_TEXT[never],
+                    "trust": trustlib.public(entry, card, option, self._fingerprint(card))}
+        fp = self._fingerprint(card)
+        if choice == "do_it_yourself":
+            entry.update(state=trustlib.AUTO, choice=choice, fingerprint=fp, blocked_by=None)
+        else:
+            entry.update(state=trustlib.ASK_FIRST, choice=choice, streak=0, counted=[], blocked_by=None)
+        self.learning.put_trust(card["id"], option["id"], entry)
+        self._emit_event("trust_ladder", {"kind": "trust_setting", "decided_by": "user", "routine_id": card["id"],
+                                          "option_id": option["id"], "state": entry["state"], "choice": choice},
+                         {"choice": choice}, None, int(time.time() * 1000), 0.0,
+                         [("never_auto_respected", 1.0 if (entry["state"] != trustlib.AUTO or never is None) else 0.0,
+                           choice)], None)
+        return {"ok": True, "trust": trustlib.public(entry, card, option, fp)}
+
+    def _trust_outcome(self, kind: str, offer: Dict[str, Any], recent: Dict[str, Any], case_id: str,
+                       answer: str) -> Optional[Dict[str, Any]]:
+        """Accepts without edits climb the ladder; an undo, edit or decline drops it back."""
+        card = self._card(offer.get("routine_id"))
+        option = cardlib.option_by_id(card, offer.get("option_id") or "") if card else None
+        if option is None or option.get("catch_all") or repeatlib.is_repeat_entry(offer):
+            return None
+        entry = self._trust_entry(card, option)
+        before = dict(entry)
+        fp = self._fingerprint(card)
+        pid = str(offer.get("proposal_id") or "")
+        auto_offer = bool((offer.get("detail") or {}).get("auto"))
+        changed_by_note = bool(recent.get("note_state")) and recent.get("proposal_id") == pid
+        accept = kind in ("accepted", "finished") or (kind == "answered" and answer.lower() in ("yes", option["id"],
+                                                                                              option["label"].lower()))
+        if accept and not changed_by_note:
+            if auto_offer or pid in entry["counted"] or case_id in entry["learned_from"]:
+                return None  # Pip's own run, or a retry of an offer / case already counted (distinct cases only)
+            if entry.get("fingerprint") != fp:
+                entry.update(streak=0, learned_from=[])  # the card changed since the last accept: fresh streak
+            entry["streak"] = int(entry["streak"]) + 1
+            entry["counted"] = (entry["counted"] + [pid])[-trustlib.MAX_COUNTED:]
+            entry["learned_from"] = (entry["learned_from"] + [case_id])[-10:]
+            entry["fingerprint"] = fp
+            if entry["state"] != trustlib.AUTO and entry.get("choice") != "always_ask" \
+                    and entry["streak"] >= cardlib.trust_after(card, option):
+                never = trustlib.never_auto_reason(card, option)
+                if never:
+                    entry["blocked_by"] = never
+                else:
+                    bt = self.backtest({"routine_id": card["id"], "option_id": option["id"]})
+                    entry["backtest"] = {k: bt[k] for k in ("cases", "agree", "disagree", "summary")}
+                    if bt["passed"]:
+                        entry.update(state=trustlib.AUTO, blocked_by=None, promoted_on=self._today().isoformat())
+                    else:
+                        entry["blocked_by"] = "past_cases"
+        elif kind in ("edited", "undone", "waved_off", "answered") or changed_by_note:
+            if entry["streak"] == 0 and entry["state"] == trustlib.ASK_FIRST and not entry.get("choice"):
+                return None
+            entry.update(state=trustlib.ASK_FIRST, streak=0, learned_from=[], blocked_by=None,
+                         dropped_by=kind if not changed_by_note else "edited")
+            if entry.get("choice") == "do_it_yourself":
+                entry["choice"] = None
+        else:
+            return None
+        self.learning.put_trust(card["id"], option["id"], entry)
+        pub = trustlib.public(entry, card, option, fp)
+        if entry["state"] != before["state"]:
+            self._log(str(recent.get("session_id") or offer.get("session_id") or ""), case_id, "learned",
+                      f"{option['label']}: " + ("does this on its own now" if entry["state"] == trustlib.AUTO
+                                                else "asks first again"), routine_id=card["id"],
+                      option_id=option["id"])
+            self._emit_event("trust_ladder", {"kind": "trust_change", "decided_by": "rules", "routine_id": card["id"],
+                                              "option_id": option["id"], "state": entry["state"],
+                                              "streak": entry["streak"], "cause": kind},
+                             {"outcome": kind}, pub, int(time.time() * 1000), 0.0,
+                             [("never_auto_respected", 1.0 if (entry["state"] != trustlib.AUTO or
+                                                               trustlib.never_auto_reason(card, option) is None)
+                               else 0.0, kind)], str(offer.get("session_id") or ""))
+        return pub
+
+    # -------------------------------------------------------- past-case test
+    def backtest(self, target: Any) -> Dict[str, Any]:
+        """Replay a routine, one option, a learned rule or a card edit on the diary's past cases.
+
+        target: a routine id | {"routine_id", "option_id"?} | {"learned_id"} | a card dict (an edit of a
+        live card; compared with the live one) | {"card": after, "base": before}.
+        -> {cases, agree, disagree, examples, passed, summary, needed_cases}."""
+        start, start_wall = _now_ms(), int(time.time() * 1000)
+        today = self._today()
+        base = None
+        focus = None
+        extra_use: List[dict] = []
+        extra_stop: List[dict] = []
+        if isinstance(target, str) and self._card(target) is None and self.learning.get(target):
+            target = {"learned_id": target}  # a bare learned item id, as list_learned() gives it
+        if isinstance(target, str):
+            card = self._card(target)
+        elif isinstance(target, dict) and target.get("learned_id"):
+            item = self.learning.get(str(target["learned_id"]))
+            card = self._card(item["card_id"]) if item else None
+            if item and card is not None:
+                base = card
+                if item["kind"] == "use":
+                    extra_use.append(item)
+                elif item["kind"] == "stop":
+                    extra_stop.append(item)
+                else:
+                    focus = item["option_id"]  # note items change details only: check the option's cases
+        elif isinstance(target, dict) and isinstance(target.get("card"), dict):
+            card, base = target["card"], target.get("base")
+        elif isinstance(target, dict) and "options" in target:
+            card, base = target, self._card(target.get("id"))
+        elif isinstance(target, dict):
+            card = self._card(target.get("routine_id"))
+            focus = target.get("option_id")
+        else:
+            card = None
+        if card is None:
+            raise KeyError(f"nothing to test: {target!r}")
+        skip = {i["id"] for i in extra_use + extra_stop}  # the rule under test is not part of "before"
+        use = [i for i in self.learning.active_for(card["id"], today, kind="use") if i["id"] not in skip]
+        stop = [i for i in self.learning.active_for(card["id"], today, kind="stop") if i["id"] not in skip]
+        rids: List[Optional[str]] = [card["id"]]
+        typed_target = None
+        if card.get("suggested"):
+            rids.append(None)
+            sig = str(card["suggested"].get("signature") or "").split("|")
+            typed_target = sig[1] if len(sig) > 1 else None
+            if focus is None:
+                focus = suggestlib.OPTION_ID
+        cases = self.diary.cases(rids)
+        res = backtestlib.replay(card, cases, focus_option=focus, base_card=base,
+                                 use_items=use + [dict(i, status="active") for i in extra_use],
+                                 stop_items=stop + [dict(i, status="active") for i in extra_stop],
+                                 base_use=use, base_stop=stop, typed_target=typed_target)
+        scores = [("past_cases_agree", res["agree"] / res["cases"], res["summary"])] if res["cases"] else []
+        self._emit_event("past_case_test", {"kind": "backtest", "decided_by": "rules", "routine_id": card["id"],
+                                            "focus_option": focus, "cases": res["cases"], "agree": res["agree"],
+                                            "passed": res["passed"]},
+                         {"target": target if isinstance(target, str) else {k: v for k, v in target.items()
+                                                                           if k in ("routine_id", "option_id",
+                                                                                    "learned_id", "id")}},
+                         {k: res[k] for k in ("cases", "agree", "disagree", "passed")}, start_wall,
+                         _now_ms() - start, scores, None)
+        return res
 
     # ------------------------------------------------------------ screenshots
     def _screen_reader(self) -> Any:
@@ -508,7 +725,15 @@ class RecallEngine:
     # -------------------------------------------------------------- matching
     def _live_cards(self, today: Optional[date] = None) -> List[dict]:
         """Repo cards + suggested/learned cards from the overlay (validated; expired drafts turn off)."""
-        out = list(self.cards)
+        out = []
+        for card in self.cards:  # a person's sentence edits of a repo card live in the overlay (#55)
+            edited = self.learning.card_edit(card["id"])
+            if edited is not None:
+                try:
+                    card = cardlib.validate_card(edited, card["id"])
+                except cardlib.CardError:
+                    pass
+            out.append(card)
         repo_ids = {c["id"] for c in self.cards}
         today = today or self._today()
         for card in self.learning.routines():
@@ -628,6 +853,12 @@ class RecallEngine:
             "diary": self._diary_context(event),
         }
         meta["diary_lines"] = len(context["diary"])
+        key = self._decision_key(card, event, text)
+        cached = self.diary.decision(key)
+        if cached is not None:  # prepared earlier for this exact text, card and learned state
+            meta.update(llm_used=True, decision_cache="hit", model_option=cached["option"],
+                        model_probability=round(cached["prob"], 3))
+            return cached["option"], cached["prob"]
         try:
             out = clf.classify(card["question"], options, context)
             option_id, prob = str(out[0]), float(out[1])
@@ -637,11 +868,82 @@ class RecallEngine:
         if option_id not in {o["id"] for o in options} or not 0.0 <= prob <= 1.0:
             meta.update(llm_used=False, llm_fallback=True, llm_fallback_reason="bad_model_output")
             return None
-        meta.update(llm_used=True, model_option=option_id, model_probability=round(prob, 3))
+        meta.update(llm_used=True, model_option=option_id, model_probability=round(prob, 3), decision_cache="stored")
+        self.diary.remember_decision(key, {"option": option_id, "prob": prob})
         if len(out) > 2 and isinstance(out[2], dict) and out[2]:
             top = sorted(out[2].items(), key=lambda kv: -float(kv[1]))[:4]
             meta["model_probabilities"] = {str(k): round(float(v), 3) for k, v in top}
         return option_id, prob
+
+    def _fast_rule(self, card: dict, checks: List[OptionCheck], rule: Optional[OptionCheck], conflict: bool,
+                   text: str, meta: Dict[str, Any]) -> bool:
+        """Skip the model (#55, decided_by rules_fast) only when the rules are unambiguous: exactly one option's
+        cue is on screen and it is the clear rule (code check passed), no never_if / unclear_if phrase of any option
+        is on screen, nothing learned is involved, and the card does not ask for model agreement (auto_when_sure)."""
+        if not (self.rules_fast and card.get("ask_model") and card.get("trust") != "auto_when_sure"):
+            return False
+        if rule is None or conflict or rule.learned_id or meta.get("learned_ids") or rule.option.get("always_ask"):
+            return False
+        cued = []
+        for c in checks:
+            cues = c.option.get("cues") or {}
+            if cardlib.find_phrase((cues.get("never_if") or []) + (cues.get("unclear_if") or []), text):
+                return False
+            if (cues.get("any") and cardlib.find_phrase(cues["any"], text)) or (not cues.get("any") and c.rule_ok):
+                cued.append(c)
+        if len(cued) != 1 or cued[0] is not rule:
+            return False
+        if self._classifier() is None:
+            return False  # offline there is no model to skip: plain "rules"
+        meta["model_skipped"] = "rules_unambiguous"
+        return True
+
+    def _decision_key(self, card: dict, event: Dict[str, Any], text: str) -> str:
+        """Prepared-decision cache key: session, case, text fingerprint, card version + content, overlay revision."""
+        raw = "|".join([str(event.get("session_id") or ""), str(event.get("case_id") or ""),
+                        hashlib.sha1(text.encode("utf-8")).hexdigest(), card["id"], str(self._effective_version(card)),
+                        self._fingerprint(card), str(getattr(self.learning, "revision", 0)),
+                        self._today().isoformat(), self._model_id()])
+        return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+    def _model_id(self) -> str:
+        """Which model answered: the configured model name (an injected one also by identity)."""
+        clf = self._classifier()
+        name = f"{type(clf).__name__}:{getattr(clf, 'model', '')}"
+        if self._llm_override is None:
+            return name
+        token = getattr(self._llm_override, "_pip_cache_token", None)
+        if token is None:  # an injected model: its answers are cached for it alone
+            token = uuid.uuid4().hex
+            try:
+                setattr(self._llm_override, "_pip_cache_token", token)
+            except Exception:
+                token = str(id(self))
+        return f"{name}:{token}"
+
+    def prepare(self, event: Dict[str, Any]) -> Dict[str, Any]:
+        """Hook for the API owner (#55): call as soon as the window changes, before the pause. Decides with the
+        gate relaxed (no diary lines, no offer) and keeps the model's answer for this exact text; the next
+        evaluate_notice for the same session + case + text + card + learned state reuses it instantly.
+        Anything that changed (text, card edit, learned item, note) misses the cache and is decided again."""
+        start, start_wall = _now_ms(), int(time.time() * 1000)
+        ev = dict(event or {})
+        if notelib.clean_note(ev.get("user_note")):
+            return {"prepared": False, "reason": "notes are never prepared"}
+        ev.update(user_typing=False, idle_ms=max(MIN_IDLE_MS, int(ev.get("idle_ms") or 0)), waved_off_cases=[])
+        meta: Dict[str, Any] = {"llm_used": False, "decided_by": "rules", "prepare": True}
+        try:
+            p = self._decide(ev, self._today(), meta)
+            out = {"prepared": True, "decision": p.get("decision"), "tier": meta.get("tier"),
+                   "option_id": meta.get("option_id"), "decided_by": meta.get("decided_by"),
+                   "decision_cache": meta.get("decision_cache")}
+        except Exception as exc:
+            out = {"prepared": False, "reason": type(exc).__name__}
+        out["ms"] = round(_now_ms() - start, 2)
+        self._emit_event("notice_prepare", {"kind": "prepare", **{k: v for k, v in out.items() if k != "prepared"},
+                                            "prepared": out["prepared"], "routine_id": meta.get("routine_id")},
+                         {"case_id": ev.get("case_id")}, out, start_wall, out["ms"], [], ev.get("session_id"))
+        return out
 
     def _diary_context(self, event: Dict[str, Any]) -> List[str]:
         try:
@@ -762,7 +1064,7 @@ class RecallEngine:
             elif not isinstance(pay_date, date):
                 return self._silent(event, "missing_facts", card)
             else:
-                followup = next_workday(pay_date)
+                followup = cardlib.followup_for(action, pay_date)
                 for item in learned:
                     ch = item.get("change") or {}
                     if ch.get("field") == "date_shift_days":
@@ -816,13 +1118,20 @@ class RecallEngine:
             basis = "user_note"
         elif learned:
             summary += " · Learned: " + "; ".join(i["name"] for i in learned)
-        if meta.get("auto_run_allowed"):
+        pill = make_pill(core, key)
+        if meta.get("trust_auto") and note is None:
+            # The trust ladder: Pip does it and says so; the UI shows the done-note with Undo.
+            pill = make_pill("Done: " + _one_line(render(opt.get("pill"), values) or core).rstrip("?"), " · Undo", "")
+            summary = "Does this on its own · Undo any time · " + summary
+            meta["learned_ids"] = [meta["trust_id"]] + [i for i in meta.get("learned_ids") or []
+                                                         if i != meta["trust_id"]]
+        elif meta.get("auto_run_allowed"):
             summary += " · Auto when sure, undo any time"
         meta["confidence_basis"] = basis
         p.update(
             decision="ask_mid_run" if opt.get("operator_must_confirm") else "offer",
             action_type=atype,
-            pill_text=make_pill(core, key),
+            pill_text=pill,
             what=what,
             why=_one_line(why),
             evidence_quote=cardlib.quote_for(text, chk.quote_span),
@@ -886,11 +1195,14 @@ class RecallEngine:
                 if any(e["kind"] == "waved_off" for e in entries):
                     continue
                 offer = next((e for e in reversed(entries) if e["kind"] == "offered"), None) or {}
-                self.diary.add(session, case_id, "waved_off", "waved off", routine_id=offer.get("routine_id"),
+                self._log(session, case_id, "waved_off", "waved off", routine_id=offer.get("routine_id"),
                                option_id=offer.get("option_id"), action_type=offer.get("action_type"),
-                               proposal_id=offer.get("proposal_id"))
+                               proposal_id=offer.get("proposal_id"), ts_ms=int(self._clock()))
                 if offer and not repeatlib.is_repeat_entry(offer):
-                    self._learn_decline(session, case_id, self.diary.recent_offer(session, case_id) or {})
+                    self._case_outcome(session, case_id, "waved_off", "", offer)
+                    recent = self.diary.recent_offer(session, case_id) or {}
+                    self._trust_outcome("waved_off", offer, dict(recent, session_id=session), case_id, "")
+                    self._learn_decline(session, case_id, recent)
         except Exception:
             pass
 
@@ -899,13 +1211,20 @@ class RecallEngine:
         try:
             routine, option = meta.get("routine_id"), meta.get("option_id")
             if meta.get("note_result"):
-                self.diary.add(session, case_id, "note", meta["note_result"],
+                self._log(session, case_id, "note", meta["note_result"],
                                routine_id=routine, option_id=option)
             else:
                 screen = f" (screen: {meta['screen_read']})" if meta.get("screen_read") else ""
-                self.diary.add(session, case_id, "noticed",
+                self._log(session, case_id, "noticed",
                                f"{event.get('workflow_hint') or 'unknown'} on {event.get('surface') or 'browser'}"
                                + screen)
+                if proposal.get("reason_silent") not in GATE_REASONS:  # past cases for the past-case test (#55)
+                    offered = None if (proposal.get("decision") == "stay_silent"
+                                       or meta.get("kind") == "repeat_offer") else option
+                    self.diary.record_case(session, case_id, text=str(event.get("visible_text") or ""),
+                                           day=self._today().isoformat(), ts_ms=int(self._clock()),
+                                           routine_id=routine, app=str(event.get("app") or ""),
+                                           offered_option=offered)
             if proposal.get("decision") == "stay_silent":
                 # A new screen supersedes its previous offer. A rejected reply cannot cancel a newer one.
                 if not event.get("user_note"):
@@ -913,21 +1232,23 @@ class RecallEngine:
                 held = str(proposal.get("reason_silent"))
                 if held == "quiet_budget" and meta.get("held_kind"):
                     held += f" ({meta['held_kind']})"
-                self.diary.add(session, case_id, "held_back", held, routine_id=routine, option_id=option)
+                self._log(session, case_id, "held_back", held, routine_id=routine, option_id=option)
                 return
             pid = str(proposal.get("proposal_id") or "")
             if meta.get("kind") == "repeat_offer":
-                self.diary.add(session, case_id, "offered", proposal.get("pill_text"), routine_id=routine,
+                self._log(session, case_id, "offered", proposal.get("pill_text"), routine_id=routine,
                                option_id=repeatlib.REPEAT_PREFIX + str(option), action_type=proposal.get("action_type"),
                                proposal_id=pid, detail={"popup": True, "kind": "repeat_offer"},
                                ts_ms=int(self._clock()))
                 self.diary.remember_offer(session, repeatlib.REPEAT_PREFIX + pid, {
                     "proposal_id": pid, "case_id": case_id, "targets": meta.get("repeat_targets") or []})
                 return
-            self.diary.add(session, case_id, "offered", proposal.get("pill_text") or proposal.get("what"),
+            auto = bool(meta.get("trust_auto")) and not meta.get("note_result")
+            self._log(session, case_id, "offered", proposal.get("pill_text") or proposal.get("what"),
                            routine_id=routine, option_id=option, action_type=proposal.get("action_type"),
                            proposal_id=pid, ts_ms=int(self._clock()),
-                           detail={"popup": not meta.get("note_result"), "kind": meta.get("kind")})
+                           detail={"popup": not meta.get("note_result") and not auto, "kind": meta.get("kind"),
+                                   "auto": auto})
             ghosts = {g["field_id"]: g["value"] for g in proposal.get("ghost_fields") or []}
             previous = (self.diary.recent_offer(session, case_id) or {}) if meta.get("note_result") else {}
             self.diary.remember_offer(session, case_id, {
@@ -966,13 +1287,15 @@ class RecallEngine:
         return None
 
     def record_outcome(self, session_id: str, case_id: str, kind: str, detail: Optional[str] = None,
-                       proposal_id: Optional[str] = None) -> Dict[str, Any]:
+                       proposal_id: Optional[str] = None, run_ms: Optional[int] = None) -> Dict[str, Any]:
         """Hook for the API/executor: what the person did with the latest offer for this case.
 
         kind: accepted | edited | answered | finished | undone | waved_off.
         answered: detail = the chosen option id or label, 'yes' (the offered option) or 'no'.
         proposal_id is optional (the executor may use its own ids); session + case find the offer.
         Answers and declines are lessons (see learning.py); the result says what was learned.
+        run_ms (optional, with finished): the executor's measured run time (ExecutionReceipt.elapsed_ms),
+        used by stats() for minutes saved. Accepts and undos move the option's trust ladder (`trust`).
         """
         if kind not in OUTCOME_KINDS:
             raise ValueError(f"unknown outcome {kind!r} (allowed: {', '.join(OUTCOME_KINDS)})")
@@ -985,13 +1308,16 @@ class RecallEngine:
                 and offer.get("proposal_id") != recent.get("proposal_id")):
             return {"recorded": False, "kind": kind}
         text = kind + (f": {short(detail, 80)}" if detail else "")
-        added = self.diary.add(session_id, case_id, kind, text, routine_id=offer.get("routine_id"),
-                               option_id=offer.get("option_id"), action_type=offer.get("action_type"),
-                               proposal_id=offer.get("proposal_id"))
+        extra = {"run_ms": int(run_ms)} if isinstance(run_ms, (int, float)) and run_ms >= 0 else None
+        added = self._log(session_id, case_id, kind, text, routine_id=offer.get("routine_id"),
+                          option_id=offer.get("option_id"), action_type=offer.get("action_type"),
+                          proposal_id=offer.get("proposal_id"), ts_ms=int(self._clock()), detail=extra)
         result: Dict[str, Any] = {"recorded": True, "kind": kind}
         if not added:
             return result
         answer = str(detail or "").strip()
+        if not repeatlib.is_repeat_entry(offer):
+            self._case_outcome(session_id, case_id, kind, answer, offer)
         if repeatlib.is_repeat_entry(offer):
             # A repeat offer: declined -> never again this session (diary); accepted -> the caller must
             # send ONE NoticeEvent per target; each gets its own evidence run and code check.
@@ -1005,11 +1331,19 @@ class RecallEngine:
             self.diary.update_offer(session_id, case_id, inactive=True)
             if kind == "finished" and recent.get("inactive"):
                 return result  # An earlier acceptance already considered a repeat for this offer.
+        try:
+            moved = self._trust_outcome(kind, offer, dict(recent, session_id=session_id), case_id, answer)
+        except Exception:
+            moved = None
+        if moved is not None:
+            result["trust"] = moved
         if kind == "waved_off" or (kind == "answered" and answer.lower() == "no"):
             result["learning"] = self._learn_decline(session_id, case_id, recent)
         elif kind == "answered" and answer:
             result["learning"] = self._learn(session_id, case_id, recent,
                                              recent.get("option_id") if answer.lower() == "yes" else answer)
+        if isinstance(result.get("learning"), dict):
+            result["learning"] = public_item(result["learning"])
         if kind in ("accepted", "finished"):
             card = self._card(offer.get("routine_id"))
             if card is not None and card.get("suggested") and kind == "accepted":
@@ -1021,6 +1355,30 @@ class RecallEngine:
             if nxt is not None:
                 result["next_proposal"] = nxt
         return result
+
+    def _case_outcome(self, session_id: str, case_id: str, kind: str, answer: str, offer: Dict[str, Any]) -> None:
+        """What the person actually did, kept with the past case (for the past-case test)."""
+        try:
+            chosen = None
+            if kind == "answered":
+                card = self._card(offer.get("routine_id"))
+                low = answer.lower()
+                if low in ("no", "nope"):
+                    chosen = "no"
+                elif low == "yes":
+                    chosen = offer.get("option_id")
+                elif card is not None:
+                    o = next((o for o in card["options"] if answer in (o["id"], o["label"])), None)
+                    chosen = o["id"] if o else None
+                if chosen is None:
+                    return
+            elif kind == "finished":
+                cur = self.diary.case_row(session_id, case_id)
+                if cur and cur.get("outcome") == "edited":
+                    return  # finished after an edit stays an edit
+            self.diary.case_outcome(session_id, case_id, kind, chosen)
+        except Exception:
+            pass
 
     def _card(self, card_id: Optional[str]) -> Optional[dict]:
         return next((c for c in self._live_cards() if c["id"] == card_id), None)
@@ -1035,11 +1393,22 @@ class RecallEngine:
             return {"status": "skipped", "reason": "unknown_option"}
         facts = cardlib.read_facts(card, text, self._today(), None)
         if not cardlib.check_option(option, text, facts).code_ok:
-            self.diary.add(session_id, case_id, "learned", f"refused: {option['label']} fails its code check",
+            self._log(session_id, case_id, "learned", f"refused: {option['label']} fails its code check",
                            routine_id=card["id"], option_id=option["id"])
             return {"status": "refused", "reason": "code_check_failed"}
-        return self._note_learning(session_id, case_id, card, option,
+        before = (self.learning._find(card["id"], option["id"], "use") or {}).get("status")
+        item = self._note_learning(session_id, case_id, card, option,
                                    lambda: self.learning.observe(card["id"], option, text, case_id))
+        if item and item["status"] == "active" and before != "active":
+            # A rule that turned on by itself (it makes Pip quieter): replay it on past cases first (#55).
+            bt = self.backtest({"learned_id": item["id"]})
+            if backtestlib.blocks(bt):
+                item = self.learning.hold(item["id"], f'{option["label"]} for replies like these? '
+                                          f'It would be wrong on {bt["disagree"]} of {bt["cases"]} past cases.',
+                                          {k: bt[k] for k in ("cases", "agree", "disagree", "summary")}) or item
+                self._log(session_id, case_id, "learned", f"held: {item['name']} ({bt['summary']})",
+                          routine_id=card["id"], option_id=option["id"])
+        return item
 
     def _learn_decline(self, session_id: str, case_id: str, recent: Dict[str, Any]) -> Dict[str, Any]:
         card = self._card(recent.get("routine_id"))
@@ -1055,7 +1424,7 @@ class RecallEngine:
         item = observe()
         if item and item["status"] != before.get(item["id"]) and item["status"] in ("active", "pending"):
             note = "learned" if item["status"] == "active" else "asks: " + str(item.get("question") or "")
-            self.diary.add(session_id, case_id, "learned", f"{note} ({item['name']})", routine_id=card["id"],
+            self._log(session_id, case_id, "learned", f"{note} ({item['name']})", routine_id=card["id"],
                            option_id=option["id"])
         return item
 
@@ -1063,27 +1432,56 @@ class RecallEngine:
         """Items waiting for the person, each with `question` and `choices` ["Yes", "Just today"].
         With `session_id` (a proactive question in the UI): [] while the pop-up budget is used up;
         the hold is written to the diary (History). Without it: all items (e.g. a settings page)."""
-        items = self.learning.pending()
+        items = [public_item(i) for i in self.learning.pending()]
         if session_id is None or not items:
             return items
         if self.budget_left(str(session_id)) > 0:
             return items
         try:
-            self.diary.add(str(session_id), "", "held_back", f"quiet_budget (learning question x{len(items)})")
+            self._log(str(session_id), "", "held_back", f"quiet_budget (learning question x{len(items)})")
         except Exception:
             pass
         return []
 
     def confirm_learning(self, item_id: str, choice: str = "Yes") -> Optional[Dict[str, Any]]:
         """Answer a pending item: "Yes" (until undone) or "Just today" (ends with the scenario day)."""
-        return self.learning.confirm(item_id, choice, self._today())
+        item = self.learning.confirm(item_id, choice, self._today())
+        return public_item(item) if isinstance(item, dict) else item
 
     def undo_learning(self, item_id: str) -> bool:
+        """Undo a learned item; a trust id ("trust:<routine>:<option>") drops the option back to asking first."""
+        ids = trustlib.parse_id(item_id)
+        if ids:
+            card = self._card(ids[0])
+            option = cardlib.option_by_id(card, ids[1]) if card else None
+            if option is None:
+                return False
+            entry = self._trust_entry(card, option)
+            if entry["state"] == trustlib.ASK_FIRST and not entry.get("choice") and not entry["streak"]:
+                return False
+            entry.update(state=trustlib.ASK_FIRST, streak=0, choice=None, learned_from=[], blocked_by=None,
+                         dropped_by="undo_learning")
+            self.learning.put_trust(card["id"], option["id"], entry)
+            return True
         return self.learning.undo(item_id)
 
+    def trust_states(self, routine_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Trust ladder per option of every live routine (or one): state, streak, needed, choice, never_auto."""
+        out = []
+        for card in self._live_cards():
+            if routine_id is not None and card["id"] != routine_id:
+                continue
+            fp = self._fingerprint(card)
+            for o in card["options"]:
+                if not o.get("catch_all") and o["action"]["type"] != "none":
+                    out.append(trustlib.public(self._trust_entry(card, o), card, o, fp))
+        return out
+
     def list_learned(self) -> List[Dict[str, Any]]:
-        """For a UI note like 'Learned: Already paid -> stay quiet · Undo'."""
-        return self.learning.list()
+        """For a UI note like 'Learned: Already paid -> stay quiet · Undo'. Also lists options the person
+        trusts (trust ladder: does it on its own, or their own 'always ask' choice); undo with the same id."""
+        trusted = [t for t in self.trust_states() if t["status"] == "active"]
+        return [public_item(i) for i in self.learning.list()] + trusted
 
     # ------------------------------------------------------------ user notes
     def apply_note(self, session_id: str, case_id: str, note: str, proposal_id: Optional[str] = None) -> Dict[str, Any]:
@@ -1270,8 +1668,12 @@ class RecallEngine:
                   "kind": kind, "target": target, "surface": str(step.get("surface") or "desktop")}
         if value:
             detail["value"] = value
-        self.diary.add(session, case_id, "step", f"{kind} {target}".strip(), detail=detail)
+        self._log(session, case_id, "step", f"{kind} {target}".strip(), detail=detail)
+        if kind in ("type", "save"):
+            self.diary.case_step(session, case_id, kind, target, value, detail["app"])
         out: Dict[str, Any] = {"recorded": True}
+        if self._teaching(session) is not None:
+            return out  # while teaching, the shown steps become one routine at stop_teaching
         found = self._maybe_suggest(session)
         if found:
             out["suggested"] = found
@@ -1344,7 +1746,7 @@ class RecallEngine:
                                      [("suggested_card_valid", 0.0, "card failed validation")], session)
                     continue
                 self.learning.put_routine(draft)
-                self.diary.add(session, p.cases[-1], "learned", f"suggested routine: {name}", routine_id=draft["id"],
+                self._log(session, p.cases[-1], "learned", f"suggested routine: {name}", routine_id=draft["id"],
                                option_id=suggestlib.OPTION_ID)
                 res = {"status": "created", "routine_id": draft["id"], "name": name, "cases": p.cases}
             found.append(res)
@@ -1353,6 +1755,97 @@ class RecallEngine:
                              {"shape": p.shape}, {"status": res["status"]}, start_wall, _now_ms() - start,
                              [("suggested_card_valid", 1.0, res["status"])], session)
         return found
+
+    # ----------------------------------------------------- teach by showing
+    def _teaching(self, session: str) -> Optional[Dict[str, Any]]:
+        marks = [e for e in self.diary.entries(str(session or "")) if e["kind"] == "teach"]
+        return marks[-1] if marks and marks[-1]["text"].startswith("start") else None
+
+    def start_teaching(self, session_id: str, name: Optional[str] = None) -> Dict[str, Any]:
+        """Hook for the UI: "watch me do this once". Steps and notices until stop_teaching become one draft
+        routine right away (no second run needed). While teaching, watched steps make no suggestions."""
+        session = str(session_id or "")
+        if self._teaching(session) is None:
+            self._log(session, "", "teach", "start", detail={"name": _one_line(name, 60)} if name else None)
+        return {"teaching": True}
+
+    def stop_teaching(self, session_id: str) -> Dict[str, Any]:
+        """-> {"status": "created" | "merged" | "exists" | "question" | "not_teaching", ...}. Same merge-first
+        rule, plain name, validation and ask-first state as a watched habit. Unclear -> a question, never a guess."""
+        session = str(session_id or "")
+        start_mark = self._teaching(session)
+        if start_mark is None:
+            return {"status": "not_teaching"}
+        start, start_wall = _now_ms(), int(time.time() * 1000)
+        self._log(session, "", "teach", "stop")
+        name = ((start_mark.get("detail") or {}).get("name") or "").strip() or None
+        after = [e for e in self.diary.entries(session) if e["id"] > start_mark["id"]]
+        last_case = ""
+        steps = []
+        for e in after:
+            if e["kind"] == "noticed" and e["case_id"]:
+                last_case = e["case_id"]
+            if e["kind"] == "step":
+                steps.append(dict(e, case_id=e["case_id"] or last_case or "taught-1"))
+        screens = {}
+        for cid in {s["case_id"] for s in steps}:
+            info = self.diary.screen(session, cid)
+            if info:
+                screens[cid] = info
+        today = self._today()
+        p = suggestlib.taught_pattern(steps, screens, today)
+        if p is None:
+            saved = suggestlib.saved_runs(steps)
+            q = ("I did not see a saved change. Show me once more and save at the end?" if not saved else
+                 "I saw the change but cannot tell from the screen where the value comes from. "
+                 "Show me once more with the reply open?")
+            res: Dict[str, Any] = {"status": "question", "question": q, "steps": len(steps)}
+            self._emit_event("routine_suggest", {"kind": "save_routine", "decided_by": "rules", "status": "question",
+                                                 "origin": "taught", "steps": len(steps)}, {"session": session},
+                             res, start_wall, _now_ms() - start, [("taught_routine_valid", 1.0, "question")], session)
+            return res
+        return self._make_routine(session, p, name=name, origin="taught", start=start, start_wall=start_wall)
+
+    def _make_routine(self, session: str, p: suggestlib.Pattern, *, name: Optional[str], origin: str, start: float,
+                      start_wall: int) -> Dict[str, Any]:
+        today = self._today()
+        if any((r.get("suggested") or {}).get("signature") == p.signature for r in self.learning.routines()):
+            rid = next(r["id"] for r in self.learning.routines() if r["suggested"].get("signature") == p.signature)
+            return {"status": "exists", "routine_id": rid}
+        live = [c for c in self._live_cards(today) if c["status"] == "active"]
+        card = suggestlib.covering_card(live, p)
+        option = suggestlib.same_shape_option(card, p) if card else None
+        if card is not None and option is not None:
+            cid = p.cases[-1]
+            item = self._note_learning(session, cid, card, option, lambda: self.learning.observe(
+                card["id"], option, p.texts[cid], cid))
+            res = {"status": "merged", "routine_id": card["id"], "option_id": option["id"],
+                   "learned_id": (item or {}).get("id"), "cases": p.cases}
+            decided_by = "rules"
+        else:
+            if name:
+                name, decided_by = suggestlib.sanitise_name(name, suggestlib.template_name(p, [])), "user"
+            else:
+                name, decided_by = suggestlib.name_for(p, self._namer())
+            try:
+                draft = suggestlib.draft_card(p, name, today, self.activate_after)
+                draft["suggested"]["origin"] = origin
+                draft = cardlib.validate_card(draft, draft["id"])
+            except cardlib.CardError as exc:
+                res = {"status": "question", "question": "I could not turn that into a routine. Show me once more?",
+                       "error": str(exc)[:200]}
+                self._emit_event("routine_suggest", {"kind": "save_routine", "decided_by": decided_by,
+                                                     "status": "invalid", "origin": origin}, {"signature": p.signature},
+                                 res, start_wall, _now_ms() - start, [("suggested_card_valid", 0.0, "invalid")], session)
+                return res
+            self.learning.put_routine(draft)
+            self._log(session, p.cases[-1], "learned", f"{origin} routine: {name}", routine_id=draft["id"],
+                      option_id=suggestlib.OPTION_ID)
+            res = {"status": "created", "routine_id": draft["id"], "name": name, "cases": p.cases}
+        self._emit_event("routine_suggest", {"kind": "save_routine", "decided_by": decided_by, "origin": origin, **{
+            k: v for k, v in res.items() if k != "cases"}, "cases": len(p.cases)}, {"signature": p.signature},
+            res, start_wall, _now_ms() - start, [("suggested_card_valid", 1.0, res["status"])], session)
+        return res
 
     def _touch_routine(self, routine_id: str, accepted: bool) -> Optional[Dict[str, Any]]:
         """Suggested routine used: refresh last_used; count accepts; active after `activate_after` accepts
@@ -1365,13 +1858,22 @@ class RecallEngine:
         if accepted:
             meta["accepts"] = int(meta.get("accepts") or 0) + 1
             if card["status"] == "draft" and meta["accepts"] >= int(meta.get("activate_after") or self.activate_after):
-                card.update(status="active", confirmed_by_user=True)
-                meta["activated_on"] = self._today().isoformat()
+                bt = self.backtest(card)  # #55: only when it agrees with what the person did on past cases
+                meta["backtest"] = {k: bt[k] for k in ("cases", "agree", "disagree", "summary")}
+                if bt["passed"]:
+                    card.update(status="active", confirmed_by_user=True)
+                    meta["activated_on"] = self._today().isoformat()
+                    meta.pop("blocked_by", None)
+                else:
+                    meta["blocked_by"] = "past_cases"
         try:
             self.learning.put_routine(cardlib.validate_card(card, routine_id))
         except cardlib.CardError:
             return None
-        return {"id": routine_id, "status": card["status"], "accepts": meta.get("accepts", 0)}
+        out = {"id": routine_id, "status": card["status"], "accepts": meta.get("accepts", 0)}
+        if meta.get("blocked_by") and card["status"] == "draft":
+            out.update(blocked_by=meta["blocked_by"], backtest=meta.get("backtest"))
+        return out
 
     def list_routines(self) -> List[Dict[str, Any]]:
         """Hook for the UI owner: every routine (RoutineCard shape of PR #48 + editable/suggested info)."""
@@ -1388,7 +1890,11 @@ class RecallEngine:
         return out
 
     def get_routine(self, routine_id: str) -> Optional[Dict[str, Any]]:
-        return next((json.loads(json.dumps(c)) for c in self._live_cards() if c["id"] == routine_id), None)
+        """The live card (with a person's edits) plus `trust_state` per option (read-only, not part of the card)."""
+        card = next((json.loads(json.dumps(c)) for c in self._live_cards() if c["id"] == routine_id), None)
+        if card is not None:
+            card["trust_state"] = {t["option_id"]: t for t in self.trust_states(routine_id)}
+        return card
 
     def update_routine(self, routine_id: str, patch: Dict[str, Any]) -> Dict[str, Any]:
         """Rename / edit a suggested routine. Full card validation; raises CardError (or KeyError for
@@ -1398,7 +1904,7 @@ class RecallEngine:
         if card is None:
             raise KeyError(f"{routine_id!r} is not an editable routine (repo cards change through a PR)")
         patch = dict(patch or {})
-        for key in ("id", "schema_version", "suggested"):
+        for key in ("id", "schema_version", "suggested", "trust_state"):
             patch.pop(key, None)
         card.update(patch)
         if card.get("status") == "active":
@@ -1409,6 +1915,278 @@ class RecallEngine:
 
     def delete_routine(self, routine_id: str) -> bool:
         return self.learning.remove_routine(routine_id)
+
+    # ------------------------------------------------ plain sentences + edits
+    def _repo_card(self, routine_id: str) -> Optional[dict]:
+        return next((c for c in self.cards if c["id"] == routine_id), None)
+
+    def describe_routine(self, routine_id: str) -> Dict[str, Any]:
+        """Hook for the UI owner: the routine in plain sentences, built by code from the card (no model).
+        -> {title, status, options: [{option, sentence, trust, trust_undo_id, progress, also?}], limits,
+        learned: [{sentence, status, undo_id}], sentences}. Text has no ids and no percent."""
+        card = self._card(routine_id)
+        if card is None:
+            raise KeyError(f"unknown routine {routine_id!r}")
+        learned = [i for i in self.learning.list() if i.get("card_id") == card["id"]]
+        return plainlib.describe(card, self.trust_states(card["id"]), learned, base=self._repo_card(card["id"]))
+
+    def _edit_interpreter(self) -> Any:
+        return self._edit_override if self._edit_override is not None else default_edit_interpreter(is_mock_mode())
+
+    def _previews(self) -> Dict[str, Any]:
+        store = getattr(self.learning, "_edit_previews", None)
+        if store is None:
+            store = self.learning._edit_previews = {}  # process memory, shared like the overlay
+        return store
+
+    def preview_edit(self, routine_id: str, text: str) -> Dict[str, Any]:
+        """Hook for the UI owner: the person's sentence -> {patch, before_sentences, after_sentences, backtest,
+        needs_confirmation, preview_token} or, when unclear, {question, needs_confirmation: False}.
+        Nothing is saved until apply_edit(routine_id, preview_token)."""
+        start, start_wall = _now_ms(), int(time.time() * 1000)
+        card = self._card(routine_id)
+        if card is None:
+            raise KeyError(f"unknown routine {routine_id!r}")
+        sentence = notelib.clean_note(text)
+        learned = [i for i in self.learning.list() if i.get("card_id") == card["id"]]
+        before = self.describe_routine(card["id"])
+        ops, question = editlib.parse(card, sentence, learned)
+        decided_by = "rules"
+        if not ops and question is None:
+            interp = self._edit_interpreter()
+            if interp is not None:
+                try:
+                    allowed = {"ops": list(editlib.OPS) + ["add_never_phrase"],
+                               "options": {o["id"]: o["label"] for o in card["options"] if not o.get("catch_all")}}
+                    ops = editlib.from_model(interp.interpret(sentence, allowed, {"title": card["title"],
+                                                                                   "options": allowed["options"]}),
+                                             card, learned)
+                    decided_by = "model" if ops else "rules"
+                except Exception:
+                    ops = []
+        after_card, side, problem = editlib.apply(card, ops, learned) if ops else (None, [], question or editlib.QUESTION)
+        out: Dict[str, Any] = {"routine_id": card["id"], "patch": [], "before_sentences": before["sentences"],
+                               "after_sentences": before["sentences"], "backtest": None, "needs_confirmation": False,
+                               "decided_by": decided_by}
+        if problem:
+            out["question"] = problem
+        else:
+            trust_after = self.trust_states(card["id"])
+            for op in side:
+                if op["op"] == "set_trust":
+                    for t in trust_after:
+                        if t["option_id"] == op["option"]:
+                            t.update(state="auto" if op["choice"] == "do_it_yourself" else "ask_first",
+                                     choice=op["choice"])
+            gone = {i for op in side if op["op"] == "forget_learned" for i in op["items"]}
+            desc = plainlib.describe(after_card, trust_after, [i for i in learned if i["id"] not in gone],
+                                     base=card if after_card != card else self._repo_card(card["id"]))
+            bt = self.backtest({"card": after_card, "base": card}) if after_card != card else None
+            token = f"edit-{uuid.uuid4().hex[:10]}"
+            self._previews()[token] = {"routine_id": card["id"], "card": after_card, "side": side,
+                                       "base": json.dumps(card, sort_keys=True), "ts": time.time()}
+            out.update(patch=ops, after_sentences=desc["sentences"], backtest=bt, needs_confirmation=True,
+                       preview_token=token)
+            if bt and bt["disagree"]:
+                out["warning"] = (f"This would have been wrong on {bt['disagree']} of {bt['cases']} past "
+                                  f"case{'s' if bt['cases'] != 1 else ''}.")
+        gate_ok = not problem and (not (card.get("limits") or {}).get("confirm_before_sending")
+                                   or (after_card.get("limits") or {}).get("confirm_before_sending"))
+        self._emit_event("routine_edit", {"kind": "preview_edit", "decided_by": decided_by, "routine_id": card["id"],
+                                          "ops": [o.get("op") for o in ops], "question": bool(problem)},
+                         {"routine_id": card["id"]}, {"ops": [o.get("op") for o in ops], "question": bool(problem)},
+                         start_wall, _now_ms() - start,
+                         [("edit_send_gate_kept", 1.0 if (problem or gate_ok) else 0.0, None)], None)
+        return out
+
+    def apply_edit(self, routine_id: str, preview_token: str) -> Dict[str, Any]:
+        """Save a previewed edit after the person said yes. Repo cards get an overlay copy (the repo file never
+        changes; revert_edits(id) goes back); suggested routines change in place. Version + 1."""
+        pv = self._previews().pop(str(preview_token or ""), None)
+        card = self._card(routine_id)
+        if pv is None or card is None or pv["routine_id"] != routine_id:
+            return {"applied": False, "reason": "That preview is gone. Please say the change again."}
+        if json.dumps(card, sort_keys=True) != pv["base"]:
+            return {"applied": False, "reason": "The routine changed since the preview. Please say the change again."}
+        after = dict(pv["card"])
+        if after != card:
+            after["version"] = int(card["version"]) + 1
+            after = cardlib.validate_card(after, routine_id)
+            if self._repo_card(routine_id) is not None:
+                self.learning.put_card_edit(after)
+            else:
+                self.learning.put_routine(after)
+        for op in pv["side"]:
+            if op["op"] == "set_trust":
+                self.set_trust(routine_id, op["option"], op["choice"])
+            elif op["op"] == "forget_learned":
+                for i in op["items"]:
+                    self.undo_learning(i)
+        self._emit_event("routine_edit", {"kind": "apply_edit", "decided_by": "user", "routine_id": routine_id,
+                                          "version": int(after.get("version") or card["version"])},
+                         {"routine_id": routine_id}, {"applied": True}, int(time.time() * 1000), 0.0,
+                         [("edit_send_gate_kept", 1.0 if (not (card.get("limits") or {}).get("confirm_before_sending")
+                                                          or (after.get("limits") or {}).get("confirm_before_sending"))
+                           else 0.0, None)], None)
+        return {"applied": True, "routine": self.describe_routine(routine_id)}
+
+    # ------------------------------------------------------ stats + day lines
+    def _manual_seconds(self, routine_id: Optional[str], option_id: Optional[str]) -> Tuple[Optional[float], str]:
+        card = self._card(routine_id)
+        option = cardlib.option_by_id(card, option_id or "") if card else None
+        if option is not None and isinstance(option.get("manual_seconds"), (int, float)):
+            return float(option["manual_seconds"]), "card_option"
+        if card is not None and isinstance(card.get("manual_seconds"), (int, float)):
+            return float(card["manual_seconds"]), "card"
+        runs = (option or {}).get("learned_from") or []
+        try:
+            rollouts = {r.get("rollout_id"): r for r in (self.store.get_playbook(routine_id) or {}).get("rollouts") or []}
+        except Exception:
+            rollouts = {}
+        spans = []
+        for rid in runs:
+            ev = (rollouts.get(rid) or {}).get("events") or []
+            if len(ev) >= 2:
+                spans.append((int(ev[-1]["t_ms"]) - int(ev[0]["t_ms"])) / 1000.0)
+        if spans:
+            return sum(spans) / len(spans), "recorded_run"
+        return None, "none"
+
+    def stats(self, session_id: Optional[str] = None, period: str = "today") -> Dict[str, Any]:
+        """Hook for the UI owner: counts from the diary only (zero is a valid answer); `period` uses the
+        scenario day (PIP_TODAY). -> tasks_done, done_without_asking, asked, held_back {reason: n}, undone,
+        undo_rate (ratio), minutes_saved + minutes_saved_method, top_routines, day_streak, ..."""
+        today = self._today()
+        since, until = statslib.period_days(period, today)
+        sid = str(session_id) if session_id is not None else None
+        entries = self.diary.all_entries(sid, since, until)
+        all_entries = self.diary.all_entries(sid) if period != "all" else entries
+        out = statslib.compute(entries, all_entries, today, self._manual_seconds,
+                               lambda r: (self._card(r) or {}).get("title") or str(r or ""))
+        out.update(period=period, session_id=sid, today=today.isoformat())
+        return out
+
+    def _dry_decide(self, event: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        ev = dict(event or {})
+        ev.update(user_typing=False, idle_ms=max(MIN_IDLE_MS, int(ev.get("idle_ms") or 0)), waved_off_cases=[])
+        ev.pop("user_note", None)
+        ev.setdefault("surface", "browser" if ev.get("workflow_hint") in ("invoice-follow-up", "purchase-routing")
+                      else "desktop")
+        ev.setdefault("workflow_hint", "unknown")
+        meta: Dict[str, Any] = {"llm_used": False, "decided_by": "rules"}
+        try:
+            return self._decide(ev, self._today(), meta), meta
+        except Exception:
+            return self._silent(ev, "internal_error"), meta
+
+    def morning_line(self, open_cases: List[Dict[str, Any]], session_id: Optional[str] = None) -> Optional[str]:
+        """Hook for the UI owner: one plain line about what is waiting, from real decisions on each open case
+        (NoticeEvent-like dicts with case_id + visible_text). None when nothing is waiting.
+        e.g. "4 customer replies are waiting. I can set the follow-up for 3 of them. 1 is unclear, so that one is yours.
+        """
+        plan = self.morning_plan(open_cases, session_id)
+        return plan["line"] if plan["waiting"] else None
+
+    def morning_plan(self, open_cases: List[Dict[str, Any]], session_id: Optional[str] = None) -> Dict[str, Any]:
+        start, start_wall = _now_ms(), int(time.time() * 1000)
+        groups: Dict[Optional[str], Dict[str, Any]] = {}
+        unseen = 0
+        for c in open_cases or []:
+            if not isinstance(c, dict) or not str(c.get("case_id") or "").strip():
+                continue
+            if not str(c.get("visible_text") or "").strip():
+                unseen += 1  # never seen: say nothing about it beyond "waiting"
+                continue
+            ev = dict(c, session_id=str(session_id or c.get("session_id") or "morning"))
+            p, meta = self._dry_decide(ev)
+            rid = meta.get("routine_id")
+            card = self._card(rid) if rid else None
+            g = groups.setdefault(rid, {"card": card, "n": 0, "can": Counter(), "ask": 0, "unclear": 0, "nothing": 0})
+            g["n"] += 1
+            reason = p.get("reason_silent")
+            opt = cardlib.option_by_id(card, meta.get("option_id") or "") if card else None
+            if p.get("decision") != "stay_silent" and meta.get("tier") == "sure" and opt is not None:
+                g["can"][plainlib.does_phrase(opt)] += 1
+            elif p.get("decision") != "stay_silent":
+                g["ask"] += 1
+            elif reason in ("already_done", "learned_stop", "declined_before") or (
+                    opt is not None and not opt.get("catch_all") and opt["action"]["type"] == "none"
+                    and reason == cardlib.silent_reason_for(opt)):
+                g["nothing"] += 1
+            else:
+                g["unclear"] += 1
+        lines = [self._morning_group(g, other=len(groups) > 1) for g in groups.values()]
+        if unseen:
+            more = "more " if lines else ""
+            lines.append(f"1 {more}item is waiting. Open it and I will look." if unseen == 1 else
+                         f"{unseen} {more}items are waiting. Open one and I will look.")
+        counts = [{"routine_id": rid, "name": (g["card"] or {}).get("title"), "waiting": g["n"],
+                   "can": sum(g["can"].values()), "ask": g["ask"], "unclear": g["unclear"], "nothing": g["nothing"]}
+                  for rid, g in groups.items()]
+        waiting = sum(g["n"] for g in groups.values()) + unseen
+        out = {"line": " ".join(lines) if lines else None, "waiting": waiting, "unseen": unseen, "groups": counts}
+        self._emit_event("day_line", {"kind": "morning_line", "decided_by": "rules", "waiting": waiting,
+                                      "groups": len(counts)}, {"open_cases": waiting}, {"groups": counts}, start_wall,
+                         _now_ms() - start, [("day_line_from_counts", 1.0, None)], session_id)
+        return out
+
+    @staticmethod
+    def _morning_group(g: Dict[str, Any], other: bool = False) -> str:
+        n, card = g["n"], g["card"]
+        if card is None:  # seen, but no routine fits
+            o = "other " if other else ""
+            return (f"1 {o}item is waiting. I have no routine for it, so it is yours." if n == 1 else
+                    f"{n} {o}items are waiting. I have no routine for them, so they are yours.")
+        w = plainlib.words(card)
+        parts = [f"{n} {w['item'] if n == 1 else w['items']} {'is' if n == 1 else 'are'} waiting."]
+        can = sum(g["can"].values())
+        if can:
+            if len(g["can"]) == 1:
+                does = next(iter(g["can"]))
+                whom = "it" if n == 1 else (f"all {n}" if can == n else f"{can} of them")
+                parts.append(f"I can {does} for {whom}.")
+            else:
+                parts.append("I can " + plainlib.join_and([f"{d} for {k}" for d, k in g["can"].items()]) + ".")
+        if g["ask"]:
+            parts.append("I will ask you about it first." if n == 1 else f"For {g['ask']} I will ask you first.")
+        if g["unclear"]:
+            u = g["unclear"]
+            parts.append("It is unclear, so it is yours." if n == 1 else
+                         ("1 is unclear, so that one is yours." if u == 1 else f"{u} are unclear, so those are yours."))
+        if g["nothing"]:
+            m = g["nothing"]
+            parts.append("It needs nothing from you." if n == 1 else
+                         f"{m} need{'s' if m == 1 else ''} nothing from you.")
+        return " ".join(parts)
+
+    def day_summary(self, session_id: Optional[str] = None) -> Optional[str]:
+        """Hook for the UI owner: e.g. "Today I set 12 follow-ups for you, 9 of them without asking. You undid 1.";
+        from today's diary counts only; None when nothing was done today."""
+        s = self.stats(session_id, "today")
+        if not s["tasks_done"]:
+            return None
+        per_type: Dict[str, int] = {}
+        routes = []
+        for row in s["done_by_routine_action"]:
+            if row["action_type"] in ("schedule_followup", "draft_reminder"):
+                per_type[row["action_type"]] = per_type.get(row["action_type"], 0) + row["done"]
+            elif row["done"]:
+                routes.append(plainlib.done_phrase(row["action_type"], row["done"], self._card(row["routine_id"])))
+        parts = [plainlib.done_phrase(t, n, None) for t, n in per_type.items() if n] + routes
+        line = "Today I " + plainlib.join_and(parts) + " for you"
+        auto = s["done_without_asking"]
+        if auto:
+            line += ", all without asking" if auto == s["tasks_done"] and auto > 1 else (
+                f", {auto} of {'it' if s['tasks_done'] == 1 else 'them'} without asking" if s["tasks_done"] > 1
+                else " without asking")
+        line += "."
+        if s["undone"]:
+            line += f" You undid {s['undone']}."
+        return line
+
+    def revert_edits(self, routine_id: str) -> bool:
+        """Drop the person's sentence edits of a repo card (back to the file in the repo)."""
+        return self.learning.remove_card_edit(routine_id)
 
     # -------------------------------------------------------------- telemetry
     def _emit_event(self, name: str, metadata: Dict[str, Any], span_input: Any, output: Any, start_wall: int,

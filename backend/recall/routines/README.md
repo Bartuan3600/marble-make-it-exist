@@ -49,6 +49,11 @@ change the cards, not the spike.
   `popups_per_hour` (pop-up budget for this card, default `PIP_POPUP_BUDGET` = 3).
 - `suggested` (overlay cards only): lifecycle of a suggested routine (see below).
 - `thresholds`: `offer`, `ask` (used only with a live model probability).
+- Optional (#55): `words` `{item, items}` (plain nouns for day lines, e.g. "customer reply"),
+  `trust_after` (accepts before an option may run on its own, default 3; option `auto_after`
+  overrides), `manual_seconds` (card or option: time a person needs by hand, for minutes saved),
+  option `does` (plain verb phrase, e.g. "mark the row logged"), `date.workdays_after` (1..10,
+  default 1 = next workday).
 
 Templates may use `{case_id}`, `{case_title}`, `{label}`, `{queue}`, `{followup_date}`,
 `{followup_date_label}`, `{past_feedback}` (operator feedback of the option's rollout) and
@@ -168,16 +173,22 @@ In legacy mode the optional fields are absent. The prompt still has `action_type
 
 ### Suggested routines (no pop-up)
 `record_step` keeps StepEvents in the diary (values of password/secret-like fields are dropped).
-When the person types the same kind of value into the same field of the same app on 2 cases
-that no card handled (a date = next workday after a day named on screen, or the same constant),
+When the person types the same kind of value into the same field of the same app and saves it
+(a `save` step after the `type` step, same app) on 2 cases that no card handled (a date = next workday after a day named on screen, or the same constant),
 Pip first tries to merge: a live card for the same place (app/window/case id) with the same action
 shape gets the watched runs as examples ("use" items, pending). Otherwise it creates a draft card
 in the overlay (`PIP_LEARNED_PATH`, never this folder): status draft, trust ask_first,
 confirmed_by_user false, a plain name (offline template like "Follow up when customer names a
 date"; live: injectable `namer`, max 8 words, sanitised). Examples keep the date or matching
-cues and case IDs. Watched runs merged into an existing card store a digest of the normalised
-reply. A suggested card asks first, counts each accepted proposal once, becomes active
-after `PIP_SUGGEST_ACTIVATE_AFTER` (3) accepts, and turns off
+cues and case IDs. Watched runs merged into an existing card become a "use" item that keeps the
+normalised reply (max 160 chars) and its distinctive words in the local overlay only, so a similar
+reply matches again (owner decision on PR #64). A screen that names or shows a secret
+(`privacy.SECRET_TARGET` / `SECRET_VALUE`) teaches nothing. The person sees "a watched reply";
+`list_learned`, `pending_learning`, `confirm_learning` and `record_outcome` return only the case
+ids of watched examples, and spans, scores, stats and day lines never carry them. Cue words of
+suggested cards also stay in the local overlay card. A suggested card asks first, counts each accepted proposal once, becomes active
+after `PIP_SUGGEST_ACTIVATE_AFTER` (3) accepts AND the past-case test passes (else it
+stays draft, `blocked_by: past_cases`), and turns off
 when unused for `PIP_SUGGEST_EXPIRE_DAYS` (14) scenario days. Constant values map to
 `route_purchase` with that queue, because the contract has no generic `set_field` action yet.
 
@@ -193,6 +204,109 @@ At most `PIP_POPUP_BUDGET` (3, or card `limits.popups_per_hour`) proactive pop-u
 hour per session, counted from the diary on the scenario clock. When it is used up, repeat
 offers, suggested-routine offers and learning questions wait (`quiet_budget`, written to the
 diary); a plain offer on the case in view still shows. Replies to a note never count.
+
+## Recall 3 (#55): hooks for the API and UI owners
+
+No new Proposal fields. New information is in existing fields (`kind`, `pill_text`, `why`,
+`source_summary`, `learned_id`, span metadata) or in the return values below.
+
+```python
+# API owner
+app.recall.prepare(notice_event)                    # on every window change, before the pause; no diary line, no offer
+app.recall.evaluate_notice(notice_event)            # as before; reuses the prepared answer for the same text
+app.recall.record_outcome(..., run_ms=None)         # pass the executor's measured run time (minutes saved)
+app.recall.record_step(session_id, step_event)      # as before; a routine now needs type + save steps
+app.recall.start_teaching(session_id, name=None)    # "watch me": steps until stop make ONE draft routine
+app.recall.stop_teaching(session_id)                # -> {status: created|merged|question, routine_id?, question?}
+# UI owner
+app.recall.describe_routine(id)                     # plain sentences, trust per option, learned items + undo ids
+app.recall.preview_edit(id, sentence)               # -> {patch, before_sentences, after_sentences, backtest,
+                                                    #     needs_confirmation, preview_token} or {question}
+app.recall.apply_edit(id, preview_token)            # after the person's yes; revert_edits(id) undoes repo-card edits
+app.recall.set_trust(id, option_id, "always_ask" | "do_it_yourself" | None)
+app.recall.trust_states(id=None)                    # also in get_routine(id)["trust_state"] and list_learned()
+app.recall.undo_learning("trust:<routine>:<option>")# drops an option back to asking first
+app.recall.backtest(id_or_learned_id)               # -> {cases, agree, disagree, examples, passed, summary}
+app.recall.budget_now(session_id)                   # -> {base, limit, shown_last_hour, left, ...}
+app.recall.stats(session_id=None, period="today")   # today | week | all, diary counts only
+app.recall.morning_line(open_cases)                 # one line or None when nothing waits
+app.recall.day_summary(session_id=None)             # one line or None when nothing was done today
+```
+
+### Trust ladder
+Per option, state `ask_first` -> `auto` after `trust_after` (3) accepted offers in a row on
+different cases without an edit (retries of one offer and the same case again count once), when
+the past-case test passes and the action is undoable. Auto offers come as `kind: learned_note`,
+`auto_run_allowed: true`, pill "Done: Follow up Mon 28 Dec · Undo"; they are done-notes, not
+pop-ups. An undo, an edit, a note, a wave-off or another answer drops the option back to
+`ask_first`. Never auto: drafts that send, actions that cannot be undone, `always_ask` /
+`operator_must_confirm` options, suggested (draft) routines, the unsure tier, and any card change
+since the last accept (`blocked_by: card_changed`). State lives in the overlay (`trust`).
+
+### Past-case test
+`backtest` replays the routine (or a learned rule) over the stored past cases with the same code
+path (read facts, code checks, learned items) and compares with what the person did. A promotion
+(auto trust, a suggested routine going active, a learned rule turning on by itself) needs at
+least `PIP_BACKTEST_MIN_CASES` (3) cases and 80 % agreement; a rule that would have been wrong
+more often stays pending with the question "wrong on 3 of 5 past cases". The diary keeps per case
+only ids, outcome and a text hash (max `PIP_DIARY_MAX_CASES` = 1000); the screen text for the
+replay stays in process memory and never reaches disk, spans or return values.
+
+### Habit vs random clicking
+A routine needs the same start cue (same app, field, window and value shape; constants also need
+shared words on screen) and the same saved end result on at least 2 different cases. Typing
+without saving, clicking around, or different fields make nothing. On the 12 noisy test streams:
+0 false routines; on the 4 real habits: 0 missed.
+
+### Edit by sentence
+Offline, code reads clear sentences: rename, `When they say "..." -> <part>`, `Don't <part>
+when they say "..."`, `stop treating "..."`, `two workdays after the day`, `always ask` /
+`do it yourself`, `also mention ...` (draft line), `forget what you learned`. Anything else
+returns a question. Live, an injectable `edit_interpreter` maps the sentence to ONE typed change;
+code validates it like any card. An edit can never remove `confirm_before_sending`, change an
+action, queue or option id, or turn on auto for an option that must ask. Repo cards are never
+rewritten: edits live in the overlay (`card_edits`), version + 1.
+
+### Adaptive quiet budget
+The hourly limit starts at the card/base budget, rises by 1 after 3 accepted pop-ups in a row and
+falls by 1 after 2 wave-offs in a row (bounded 1..6), from the last 24 h on the scenario clock.
+Done-notes of auto work and note replies never count. Learning questions wait in
+`pending_learning()`.
+
+### Faster decisions
+`prepare()` stores the model's answer keyed by session, case, text hash, card version + content,
+learned-overlay revision, day and model (10 min). A changed window, a note, a card edit or a new
+learned item misses the cache. `rules_fast` (default on, `PIP_RULES_FAST=0` off) skips the model
+only when exactly one option's cue is on screen, no `never_if` / `unclear_if` phrase of any option
+is, nothing learned is involved and the card is not `auto_when_sure`; spans say
+`decided_by: rules_fast`. A test checks that slow, prepared and fast paths give the same decision,
+action, payload and reason on every card example. Offline timing (22 card examples with
+`ask_model`, stub model, 20 passes, Python 3.9):
+
+| path | engine time median / p95 | model calls at the pause |
+|---|---|---|
+| before (model every time) | 0.29 / 0.44 ms | 22 of 22 |
+| `rules_fast` | 0.29 / 0.43 ms | 13 of 22 |
+| `prepare()` then evaluate | 0.25 / 0.38 ms | 0 of 22 |
+
+The real gain is the model round trip that no longer happens at the pause (live latency is not
+measured here).
+
+### Stats and day lines
+`stats` counts per offer from the diary: tasks done, done without asking, asked, held back by
+reason, undone, undo rate (ratio), minutes saved, top routines, day streak.
+`minutes_saved` is an estimate, not a measurement: per task done and not undone, the manual time
+from the card (`manual_seconds` of the option, else of the routine), else the length of the
+recorded manual run (Marble trace) the option was learned from, minus the run time the executor
+reported (`run_ms`). Tasks with no manual time count 0 (`tasks_without_estimate`);
+`manual_time_sources` says which source each counted task used, and `minutes_saved_method` says
+the same in words. The repo cards set no `manual_seconds` yet, so today the numbers come from the
+recorded runs (about 5 s per follow-up in demo-02).
+`morning_line` dry-runs each open case that has screen text (no diary lines): "4 customer replies
+are waiting. I can set the follow-up for 3 of them. 1 is unclear, so that one is yours." Cases
+without text are not judged: "2 items are waiting. Open one and I will look." `day_summary`: "Today I set
+4 follow-ups for you, 1 of them without asking. You undid 1." Both return None when there is
+nothing to say. Counts, ids and routine names only, never screen or note text.
 
 ### Third card: `log-new-orders`
 A Numbers order log (synthetic data): status new + all fields -> "Mark O-1042 logged? ⌥→"; an

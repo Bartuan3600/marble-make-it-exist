@@ -14,6 +14,11 @@ normalised words or cue phrases, never read as instructions):
 Suggested routines (draft cards made from watched steps, #41) live in the same file under
 "routines", never in the repo's routines folder.
 
+#55: "trust" holds the trust ladder per routine option (ask_first -> auto, streak of accepts,
+the person's own choice); "card_edits" holds a person's sentence edits of a repo card (the repo
+file never changes; remove the edit to go back). `revision` goes up on every change, so cached
+decisions know when learning changed something.
+
 Rules:
 - An item is considered after the SAME answer twice (ACTIVATE_AFTER).
 - Only a "use" item whose option makes Pip quieter (action none) turns on by itself.
@@ -39,9 +44,17 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from backend.recall.privacy import has_secret
+
 ACTIVATE_AFTER = 2
 MAX_EXAMPLE = 300
 MIN_PATTERN = 12
+MAX_PATTERN = 160  # a watched reply's normalised pattern, kept in the local overlay only
+MAX_CUES, MIN_CUES = 6, 3
+CUE_STOP = set("""about above after again against also because been before being below between both could does
+doing down during each from further have having here hers into itself just more most once only other ours over same
+should some such than that their theirs them then there these they this those through under until very were what
+when where which while whom with would your yours thanks thank hello regards best dear please reply""".split())
 CHOICES = ["Yes", "Just today"]
 VERBS = {"none": "stay quiet", "schedule_followup": "follow up", "draft_reminder": "draft a reminder"}
 STOP_VERBS = {"schedule_followup": "suggesting follow-ups", "draft_reminder": "drafting reminders"}
@@ -55,6 +68,22 @@ def normalise(text: str) -> str:
     t = re.sub(r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b", " # ", t)
     t = re.sub(r"[^a-z#' ]+", " ", t)
     return re.sub(r"\s+", " ", t).strip()
+
+
+def watched_cues(pattern: str) -> List[str]:
+    """Distinctive words (4+ letters) of a normalised watched reply, longest first. Matched only, never obeyed."""
+    words = [w for w in dict.fromkeys(pattern.split()) if len(w) >= 4 and w not in CUE_STOP and "#" not in w]
+    return sorted(words, key=lambda w: (-len(w), w))[:MAX_CUES]
+
+
+def public_item(item: Dict[str, Any]) -> Dict[str, Any]:
+    """An item as it may leave the engine (API, UI): watched examples keep only their case id."""
+    out = dict(item)
+    if "examples" not in item:
+        return out
+    out["examples"] = [{"case_id": e.get("case_id"), "watched": True} if (e.get("watched") or e.get("digest"))
+                       else dict(e) for e in item.get("examples") or []]
+    return out
 
 
 def safety_of(option: dict) -> str:
@@ -88,23 +117,29 @@ class LearningOverlay:
         self._lock = threading.RLock()
         self._items: List[Dict[str, Any]] = []
         self._routines: List[Dict[str, Any]] = []
+        self._trust: Dict[str, Dict[str, Any]] = {}
+        self._edits: Dict[str, Dict[str, Any]] = {}
+        self.revision = 0
         if self.path and self.path.exists():
             try:
                 data = json.loads(self.path.read_text(encoding="utf-8"))
                 self._items = [i for i in data.get("items", []) if isinstance(i, dict) and i.get("id")]
                 self._routines = [r for r in data.get("routines", []) if isinstance(r, dict) and r.get("id")]
-            except (OSError, ValueError):
-                self._items, self._routines = [], []
+                self._trust = {k: v for k, v in (data.get("trust") or {}).items() if isinstance(v, dict)}
+                self._edits = {k: v for k, v in (data.get("card_edits") or {}).items() if isinstance(v, dict)}
+            except (OSError, ValueError, AttributeError):
+                self._items, self._routines, self._trust, self._edits = [], [], {}, {}
 
     # ------------------------------------------------------------- storage
     def _save(self) -> None:
+        self.revision += 1
         if not self.path:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=str(self.path.parent), prefix=".learned-", suffix=".json")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump({"schema_version": 1, "items": self._items, "routines": self._routines}, fh, indent=2,
-                      ensure_ascii=False)
+            json.dump({"schema_version": 1, "items": self._items, "routines": self._routines, "trust": self._trust,
+                       "card_edits": self._edits}, fh, indent=2, ensure_ascii=False)
         os.replace(tmp, self.path)
 
     @staticmethod
@@ -150,6 +185,9 @@ class LearningOverlay:
             pat = ex.get("pattern") or ""
             if len(pat) >= MIN_PATTERN and pat in norm:
                 return pat
+            cues = ex.get("cues") or []
+            if ex.get("watched") and len(cues) >= MIN_CUES and set(cues) <= set(norm.split()):
+                return " ".join(cues)  # a similar watched reply: every distinctive word is there again
         return None
 
     @staticmethod
@@ -176,10 +214,15 @@ class LearningOverlay:
         """A person picked `option` for reply `says`. Returns the item (observed | active | pending)."""
         says = str(says or "")[:MAX_EXAMPLE]
         pattern = normalise(says)
-        # A watched screen may include unrelated private data. Keep only a match for the
-        # whole normalised pattern, without making its individual words into new triggers.
+        example: Optional[Dict[str, Any]]
         if watched:
-            example = {"digest": hashlib.sha256(pattern.encode()).hexdigest(), "case_id": case_id}
+            # Owner decision (#55, PR #64): a watched screen teaches like an answered one, but stays local.
+            # The normalised pattern and its cue words live in this overlay only (PIP_LEARNED_PATH), bounded,
+            # and never in spans, scores, exports, stats or day lines (public_item strips them). A screen
+            # that names or shows a secret teaches nothing. What the person sees stays generic.
+            pattern = pattern[:MAX_PATTERN].rsplit(" ", 1)[0] if len(pattern) > MAX_PATTERN else pattern
+            example = None if has_secret(says) or not pattern else {
+                "pattern": pattern, "cues": watched_cues(pattern), "case_id": case_id, "watched": True}
             says = "a watched reply"
         else:
             example = {"says": says, "pattern": pattern, "case_id": case_id}
@@ -189,8 +232,8 @@ class LearningOverlay:
                 name = f'{option["label"]} -> {_verb(option)}: "{_snippet(says)}"'
                 item = self._new(card_id, option, "use", name, safety_of(option))
             item["count"] += 1
-            key = "digest" if watched else "pattern"
-            if pattern and all(e.get(key) != example[key] for e in item["examples"]):
+            if example and example["pattern"] and all(e.get("pattern") != example["pattern"]
+                                                      for e in item["examples"]):
                 item["examples"].append(example)
             if case_id and case_id not in item["learned_from"]:
                 item["learned_from"].append(case_id)
@@ -283,6 +326,52 @@ class LearningOverlay:
                 item["expires_on"] = (today or date.today()).isoformat()
             self._save()
             return dict(item)
+
+    def hold(self, item_id: str, question: str, backtest: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+        """An item that would turn on by itself goes back to asking (past cases disagree)."""
+        with self._lock:
+            item = next((i for i in self._items if i["id"] == item_id), None)
+            if item is None:
+                return None
+            item.update(status="pending", question=question, choices=list(CHOICES))
+            if backtest is not None:
+                item["backtest"] = dict(backtest)
+            self._save()
+            return dict(item)
+
+    # ---------------------------------------------------- trust ladder (#55)
+    def trust(self, card_id: str, option_id: str) -> Dict[str, Any]:
+        with self._lock:
+            return json.loads(json.dumps(self._trust.get(f"{card_id}|{option_id}") or {}))
+
+    def put_trust(self, card_id: str, option_id: str, entry: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock:
+            self._trust[f"{card_id}|{option_id}"] = json.loads(json.dumps(entry))
+            self._save()
+            return json.loads(json.dumps(entry))
+
+    def all_trust(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [json.loads(json.dumps(v)) for v in self._trust.values()]
+
+    # ------------------------------------------------------ card edits (#55)
+    def card_edit(self, card_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            c = self._edits.get(card_id)
+            return json.loads(json.dumps(c)) if c else None
+
+    def put_card_edit(self, card: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock:
+            self._edits[card["id"]] = json.loads(json.dumps(card))
+            self._save()
+            return json.loads(json.dumps(card))
+
+    def remove_card_edit(self, card_id: str) -> bool:
+        with self._lock:
+            if self._edits.pop(card_id, None) is None:
+                return False
+            self._save()
+            return True
 
     def undo(self, item_id: str) -> bool:
         with self._lock:

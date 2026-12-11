@@ -1,8 +1,16 @@
 """Suggested routines: a pattern Pip watched, kept quietly as a draft card (no pop-up).
 
 Input: step entries from the session diary (StepEvent shape, contract PR #48) and the
-last screen text Pip read for each case. A pattern = the person typed the same kind of
-value into the same field of the same app on SUGGEST_AFTER different cases:
+last screen text Pip read for each case. A habit (#55: habit, not random clicking) counts only
+when code sees, on SUGGEST_AFTER different cases:
+
+  - the same start cue: the change happens in the same app + window (case ids and numbers
+    stripped), and the screen shows the same trigger (a named day for dates; shared words
+    for a constant);
+  - the same end result: a value typed into the same field and then SAVED (a `save` step in
+    the same app after the last `type`); typing without saving, browsing, clicking, or a
+    one-off never counts;
+  - a real action shape (below). Values code cannot derive never count.
 
   date_next_workday  the typed value is a date = next workday after a day named on screen
                      -> schedule_followup (next_workday_after the named day)
@@ -26,6 +34,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from backend.recall import cards as cardlib
 from backend.recall.dates import find_payment_date, next_workday
+from backend.recall.privacy import has_secret
 
 SUGGEST_AFTER = 2
 ACTIVATE_AFTER = 3
@@ -39,6 +48,16 @@ once only other ought ours ourselves over same should some such than that their 
 these they this those through under until very were what when where which while whom with would your yours
 yourself thanks thank hello regards best dear please""".split())
 CASE_RE = re.compile(r"^([A-Z]{1,6})-\d+$")
+
+
+@dataclass
+class Run:
+    """One saved change on one case: where it started, which field, what value."""
+    case_id: str
+    app: str
+    window: str
+    target: str
+    value: str
 
 
 @dataclass
@@ -79,30 +98,71 @@ def shape_of(value: str, screen: str, today: date) -> Optional[Tuple[str, str]]:
     return "const", value
 
 
+def saved_runs(steps: List[Dict[str, Any]], covered_cases: set = frozenset()) -> List[Run]:
+    """One run per case: the last value typed and then saved in the same app. Steps without a
+    case, typing without a save, and saves without a typed value are ignored."""
+    by_case: Dict[str, List[Dict[str, Any]]] = {}
+    for s in steps:
+        cid = s.get("case_id") or ""
+        if cid and cid not in covered_cases:
+            by_case.setdefault(cid, []).append(s.get("detail") or {})
+    runs = []
+    for cid, ds in by_case.items():
+        run = None
+        typed: Optional[Dict[str, Any]] = None
+        for d in ds:
+            kind, app = d.get("kind"), _norm(d.get("app")).lower()
+            if kind == "type" and d.get("value") and _norm(d.get("target")):
+                typed = d
+            elif kind == "save" and typed is not None and app == _norm(typed.get("app")).lower():
+                run = Run(cid, _norm(typed.get("app")), _window_stem(typed.get("window") or ""),
+                          _norm(typed.get("target"))[:40], _norm(typed.get("value")))
+                typed = None  # the next change needs its own type + save
+        if run is not None:
+            runs.append(run)
+    return runs
+
+
 def find_patterns(steps: List[Dict[str, Any]], screens: Dict[str, Dict[str, Any]], covered_cases: set,
                   today: date, after: int = SUGGEST_AFTER) -> List[Pattern]:
-    """Group the last typed value per case by (app, field, shape); keep groups seen on >= `after` cases."""
-    last: Dict[str, Dict[str, Any]] = {}
-    for s in steps:
-        d = s.get("detail") or {}
-        cid = s.get("case_id") or ""
-        if d.get("kind") == "type" and d.get("value") and cid and cid not in covered_cases:
-            last[cid] = d
+    """Saved runs grouped by start (app + window) + field + shape; a group counts on >= `after` cases
+    when the screens share the start cue (named day, or common words for a constant)."""
     groups: Dict[str, Pattern] = {}
-    for cid, d in last.items():
-        text = (screens.get(cid) or {}).get("text") or ""
-        got = shape_of(str(d.get("value")), text, today)
-        if got is None:
+    for r in saved_runs(steps, covered_cases):
+        text = (screens.get(r.case_id) or {}).get("text") or ""
+        got = shape_of(r.value, text, today)
+        if got is None or not text.strip():
             continue
         shape, value = got
-        app, target = _norm(d.get("app")), _norm(d.get("target"))[:40]
-        sig = "|".join([app.lower(), target.lower(), shape, value.lower()])
+        sig = "|".join([r.app.lower(), r.target.lower(), shape, value.lower(), r.window.lower()])
         p = groups.get(sig)
         if p is None:
-            p = groups[sig] = Pattern(sig, shape, app, _window_stem(d.get("window") or ""), target, value)
-        p.cases.append(cid)
-        p.texts[cid] = text
-    return [p for p in groups.values() if len(p.cases) >= after]
+            p = groups[sig] = Pattern(sig, shape, r.app, r.window, r.target, value)
+        p.cases.append(r.case_id)
+        p.texts[r.case_id] = text
+    out = []
+    for p in groups.values():
+        if len(p.cases) < after:
+            continue
+        if p.shape == "const" and not cue_words(list(p.texts.values())):
+            continue  # no shared start cue on screen: not a habit
+        out.append(p)
+    return out
+
+
+def taught_pattern(steps: List[Dict[str, Any]], screens: Dict[str, Dict[str, Any]], today: date) -> Optional[Pattern]:
+    """Teach by showing: the one saved change between start_teaching and stop_teaching."""
+    runs = saved_runs(steps)
+    if not runs:
+        return None
+    r = runs[-1]
+    text = (screens.get(r.case_id) or {}).get("text") or ""
+    got = shape_of(r.value, text, today)
+    if got is None or not text.strip():
+        return None
+    shape, value = got
+    sig = "|".join([r.app.lower(), r.target.lower(), shape, value.lower(), r.window.lower()])
+    return Pattern(sig, shape, r.app, r.window, r.target, value, [r.case_id], {r.case_id: text})
 
 
 def covering_card(cards: List[dict], p: Pattern) -> Optional[dict]:
@@ -134,7 +194,7 @@ def cue_words(texts: List[str], limit: int = 3) -> List[str]:
     sets = []
     for t in texts:
         words = re.findall(r"[A-Za-z][A-Za-z']{3,}", t or "")
-        sets.append({w.lower() for w in words if w.lower() not in STOPWORDS})
+        sets.append({w.lower() for w in words if w.lower() not in STOPWORDS and not has_secret(w)})
     if not sets:
         return []
     common = set.intersection(*sets)
@@ -172,7 +232,8 @@ def _case_pattern(cases: List[str]) -> Optional[str]:
 
 def draft_card(p: Pattern, name: str, today: date, activate_after: int = ACTIVATE_AFTER) -> dict:
     """A valid draft card (cards.validate_card) for one watched pattern."""
-    cues = cue_words(list(p.texts.values())) if p.shape == "const" else []
+    # Cue words from watched screens stay in the local overlay card (owner decision #55); spans get the status only.
+    cues = cue_words(list(p.texts.values()))
     rid = f"suggested-{hashlib.sha256(p.signature.encode()).hexdigest()[:16]}"
     n = len(p.cases)
     label = name if len(name) <= cardlib.LABEL_MAX else name[: cardlib.LABEL_MAX - 1].rstrip() + "…"
@@ -191,7 +252,7 @@ def draft_card(p: Pattern, name: str, today: date, activate_after: int = ACTIVAT
     examples = []
     for cid in p.cases:
         named = find_payment_date(p.texts.get(cid) or "", today) if p.shape == "date_next_workday" else None
-        evidence = named.value.isoformat() if named else " ".join(cues) or p.target or p.value
+        evidence = named.value.isoformat() if named else " ".join(cues[:3]) or p.target or p.value
         examples.append({"case_id": cid, "says": evidence, "expect": OPTION_ID, "source": "watched run"})
     if p.shape == "date_next_workday":
         facts = [{"name": "named_date", "type": "date", "description": "A day named on screen"}]

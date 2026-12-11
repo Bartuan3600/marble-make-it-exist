@@ -254,7 +254,7 @@ def apply(changes: List[Dict[str, Any]], ctx: NoteContext) -> NoteResult:
         elif res.followup is None:
             rule = target["action"]["date"]["next_workday_after"]
             base = ctx.facts.values.get(rule)
-            res.followup = next_workday(base) if isinstance(base, date) else None
+            res.followup = cardlib.followup_for(target["action"], base) if isinstance(base, date) else None
         if target["action"]["type"] != "draft_reminder":
             res.draft_add = []
     atype = res.option["action"]["type"]
