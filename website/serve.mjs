@@ -1,7 +1,8 @@
 // Loopback-only static server for the website. Usage: node serve.mjs [port]  (default 4190)
 import { createServer } from "node:http";
+import { existsSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { extname, join, normalize } from "node:path";
+import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
@@ -10,9 +11,12 @@ export const PUBLIC = new Set(["/index.html", "/app.mjs", "/styles.css", "/masco
 
 export function startServer(port = 4190) {
   const server = createServer(async (req, res) => {
-    let path = normalize(decodeURIComponent(new URL(req.url, "http://x").pathname));
-    if (path === "/") path = "/index.html";
     if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(405).end(); return; }
+    // PUBLIC contains URL paths. Apply native filesystem separators only after the allowlist check.
+    let path;
+    try { path = decodeURIComponent(new URL(req.url, "http://127.0.0.1").pathname); }
+    catch { res.writeHead(400).end(); return; }
+    if (path === "/") path = "/index.html";
     if (!PUBLIC.has(path)) { res.writeHead(404, { "content-type": "text/plain" }).end("Not found"); return; }
     try {
       const body = await readFile(join(root, path));
@@ -23,7 +27,8 @@ export function startServer(port = 4190) {
   return new Promise((resolve) => server.listen(port, "127.0.0.1", () => resolve(server)));
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+// Node resolves directory junctions in import.meta.url but can leave them in argv.
+if (process.argv[1] && existsSync(process.argv[1]) && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {
   const port = Number(process.argv[2]) || 4190;
   await startServer(port);
   console.log("Pip website on http://127.0.0.1:" + port + "/  (Ctrl+C to stop)");
