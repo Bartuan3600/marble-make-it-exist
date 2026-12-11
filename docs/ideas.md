@@ -20,6 +20,19 @@ Each team member adds their concise concept below so `@maxihuang123-svg` can eva
 
 ---
 
+## Idea 2 — Maximilian Huang (@maxihuang123-svg)
+
+- **Core workflow / user problem** — Build on Kai's desktop mascot with **Pip**, a small companion at the screen edge. Start with one recurring task in the Marble Invoice Desk: decide what to do after reading an overdue customer's reply. A clear payment date can lead to a scheduled follow-up, and a vague reply can lead to an editable reminder draft.
+- **Notice trigger** — A small status chip shows whether watching is on and which window Pip is watching. The watch switch starts off. When a reply is visible and the user pauses, Pip peeks up with a short offer. It stays quiet while the user is typing, on an unfamiliar screen, or after the user dismisses the offer for that invoice.
+- **Recall → Ask → Finish**
+  - **Recall** — Load a versioned invoice playbook and the two relevant Marble traces. Use the actual reply to propose a follow-up date or draft, with the example behind the suggestion available in the preview.
+  - **Ask** — The card shows the invoice, the exact date or draft text, and one line explaining the suggestion. The user can approve, edit, or dismiss it from the same app.
+  - **Finish** — After approval, Cua fills and saves the form in the current practice tab, where the desk keeps its state. Pip shows the steps as they happen and leaves a receipt after verifying the saved result. If the user switches invoices mid-run, Pip pauses before saving.
+- **7-second demo hook** — Open a fictional invoice with a new payment date, read the reply, and see Pip offer a specific follow-up. Change the date and approve it. The receipt appears when Cua finishes the UI steps.
+- **Stretch** — Add a **Teach a task** mode that turns a recorded run into a playbook the user can review. Try Kai's background-tab flow when the target app shares saved changes across tabs.
+
+---
+
 ## Idea 3 — Kai Qin (@nkai7)
 
 Mock (clickable): https://claude.ai/artifact/DvP2VAd5S38gEd7SAvk23m (scenes + Mac app board)
