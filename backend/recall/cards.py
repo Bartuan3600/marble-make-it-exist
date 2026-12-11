@@ -39,7 +39,7 @@ LABEL_MAX = 40
 _KEYS = {
     "card": ({"schema_version", "id", "version", "status", "trust", "confirmed_by_user", "learned_from", "title",
               "question", "ask_model", "where", "workflow", "facts", "options", "limits", "thresholds"},
-             {"notes", "case_records"}),
+             {"notes", "case_records", "suggested"}),
     "where": ({"surfaces", "workflow_hint"}, {"case_id_pattern", "signals", "min_score", "notes"}),
     "signals": (set(), {"apps", "windows", "urls", "text"}),
     "workflow": ({"nodes", "edges"}, {"open_question", "read_pause_after_node", "notes"}),
@@ -57,7 +57,7 @@ _KEYS = {
     "action": ({"type"}, {"date", "template", "queue", "silent_reason"}),
     "date_rule": ({"next_workday_after"}, set()),
     "limits": (set(), {"screen_flag", "text_required", "hidden_reason", "required_facts", "missing_facts_reason",
-                       "confirm_before_sending", "notes"}),
+                       "confirm_before_sending", "popups_per_hour", "notes"}),
     "thresholds": ({"offer", "ask"}, set()),
     "case_records": ({"file", "id_field"}, set()),
     "example": ({"says", "expect"}, {"not", "case_id", "case_title", "followup", "source", "today", "notes"}),
@@ -160,6 +160,8 @@ def validate_card(card: Any, source: str = "card") -> dict:
     if not isinstance(card.get("ask_model"), bool):
         c.err("card.ask_model", "must be true or false")
     card_runs = set(c.str_list(card, "learned_from", "card"))
+    if "suggested" in card and not isinstance(card["suggested"], dict):
+        c.err("card.suggested", "must be an object (lifecycle of a suggested routine)")
     c.text(card, "title", "card")
     c.text(card, "question", "card")
 
@@ -400,6 +402,9 @@ def validate_card(card: Any, source: str = "card") -> dict:
         for name in c.str_list(limits, "required_facts", "card.limits"):
             if name not in fact_types:
                 c.err("card.limits.required_facts", f"unknown fact {name!r}")
+        pph = limits.get("popups_per_hour")
+        if pph is not None and (not isinstance(pph, int) or isinstance(pph, bool) or pph < 0):
+            c.err("card.limits.popups_per_hour", "must be a whole number >= 0")
         drafts = any(isinstance(o, dict) and (o.get("action") or {}).get("type") == "draft_reminder" for o in options)
         if drafts and limits.get("confirm_before_sending") is not True:
             c.err("card.limits.confirm_before_sending", "must be true: anything that sends waits for the person")

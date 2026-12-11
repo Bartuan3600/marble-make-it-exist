@@ -1,12 +1,18 @@
 """Quiet learning: what the person answered, kept as an overlay on top of the repo cards.
 
-Two kinds of learned items, both plain data (reply text is only compared as
+Three kinds of learned items, all plain data (reply text is only compared as
 normalised words or cue phrases, never read as instructions):
 
 - "use":  replies like THIS mean option X (from a person picking an option).
 - "stop": the person declined option X twice on similar replies (same cue phrase),
           so Pip asks once: "Stop drafting reminders for 'next week' replies?"
           Yes -> active rule; Just today -> active until the end of the scenario day.
+- "note": the person gave the same kind of note twice on offers of option X (a date shift
+          like "two days later", or a draft addition like "mention the late fee"). Pending
+          with a question; once confirmed it is applied to new offers of X, still checked by code.
+
+Suggested routines (draft cards made from watched steps, #41) live in the same file under
+"routines", never in the repo's routines folder.
 
 Rules:
 - An item is considered after the SAME answer twice (ACTIVATE_AFTER).
@@ -80,12 +86,14 @@ class LearningOverlay:
         self.path: Optional[Path] = Path(raw) if raw and raw != ":memory:" else None
         self._lock = threading.RLock()
         self._items: List[Dict[str, Any]] = []
+        self._routines: List[Dict[str, Any]] = []
         if self.path and self.path.exists():
             try:
                 data = json.loads(self.path.read_text(encoding="utf-8"))
                 self._items = [i for i in data.get("items", []) if isinstance(i, dict) and i.get("id")]
+                self._routines = [r for r in data.get("routines", []) if isinstance(r, dict) and r.get("id")]
             except (OSError, ValueError):
-                self._items = []
+                self._items, self._routines = [], []
 
     # ------------------------------------------------------------- storage
     def _save(self) -> None:
@@ -94,7 +102,8 @@ class LearningOverlay:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=str(self.path.parent), prefix=".learned-", suffix=".json")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump({"schema_version": 1, "items": self._items}, fh, indent=2, ensure_ascii=False)
+            json.dump({"schema_version": 1, "items": self._items, "routines": self._routines}, fh, indent=2,
+                      ensure_ascii=False)
         os.replace(tmp, self.path)
 
     @staticmethod
@@ -200,6 +209,53 @@ class LearningOverlay:
                 item["choices"] = list(CHOICES)
             self._save()
             return dict(item)
+
+    def observe_note(self, card_id: str, option: dict, key: str, display: str, change: Dict[str, Any],
+                     case_id: str) -> Optional[Dict[str, Any]]:
+        """The person gave a note of kind `key` (e.g. 'date_shift:+2d') on an offer of `option`."""
+        if not key:
+            return None
+        with self._lock:
+            item = self._find(card_id, option["id"], "note", key)
+            if item is None:
+                name = f"{option['label']} -> {display}"
+                item = self._new(card_id, option, "note", name, "safe")
+                item["key"], item["display"], item["change"] = key, display, dict(change)
+            item["count"] += 1
+            if case_id and case_id not in item["learned_from"]:
+                item["learned_from"].append(case_id)
+            if item["status"] == "observed" and item["count"] >= ACTIVATE_AFTER:
+                item["status"] = "pending"  # a note changes an action: always ask once
+                item["question"] = f"Always {display} for '{_snippet(option['label'], 30)}'?"
+                item["choices"] = list(CHOICES)
+            self._save()
+            return dict(item)
+
+    # ------------------------------------------------------ suggested routines
+    def routines(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [json.loads(json.dumps(r)) for r in self._routines]
+
+    def get_routine(self, routine_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            r = next((r for r in self._routines if r["id"] == routine_id), None)
+            return json.loads(json.dumps(r)) if r else None
+
+    def put_routine(self, card: Dict[str, Any]) -> Dict[str, Any]:
+        """Insert or replace a (validated) card by id."""
+        with self._lock:
+            self._routines = [r for r in self._routines if r["id"] != card["id"]] + [json.loads(json.dumps(card))]
+            self._save()
+            return json.loads(json.dumps(card))
+
+    def remove_routine(self, routine_id: str) -> bool:
+        with self._lock:
+            before = len(self._routines)
+            self._routines = [r for r in self._routines if r["id"] != routine_id]
+            if len(self._routines) == before:
+                return False
+            self._save()
+            return True
 
     def confirm(self, item_id: str, choice: str = "Yes", today: Optional[date] = None) -> Optional[Dict[str, Any]]:
         """Answer a pending item: 'Yes' (until undone) or 'Just today' (ends with the scenario day)."""
