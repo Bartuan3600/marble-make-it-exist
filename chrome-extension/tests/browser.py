@@ -244,7 +244,7 @@ def run():
             modules.extend("desktop/" + name + ".mjs" for name in ("keys", "pill-state", "pip-ui"))
             for name in modules:
                 page.route(URL.removesuffix(DESK_PATH) + "/" + name,
-                           lambda route, *, path=ROOT / name: route.fulfill(path=path, content_type="text/javascript"))
+                           lambda route, request=None, *, path=ROOT / name: route.fulfill(path=path, content_type="text/javascript"))
             page.evaluate("""async () => {
                 const {mountPipBrowser} = await import('/browser/pip-browser.js')
                 mountPipBrowser({cssHref:false, watching:false})
