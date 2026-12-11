@@ -1,0 +1,67 @@
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+:root { font: 15px/1.5 "Segoe UI", system-ui, sans-serif; color: #172f2b; background: #f4f6f3; --line: #dce4df; --green: #086c56 }
+body, h2, p { margin: 0 }
+button { font: inherit; font-weight: 550; color: inherit; background: transparent; padding: 8px 13px; border: 0; border-radius: 9px; cursor: pointer }
+button:hover { background: #e8eee9 }
+button:focus-visible { outline: 3px solid #46b89e; outline-offset: 3px }
+button:disabled { opacity: .6; cursor: default }
+header, .brand, nav, #watch, .cap, #tools, #pill, #monitor > div { display: flex; align-items: center }
+header { background: #fff; padding: 15px max(4%, (100% - 1150px)/2); border-bottom: 1px solid var(--line); justify-content: space-between; gap: 12px }
+canvas { image-rendering: pixelated; width: 36px; height: 36px }
+.brand { font-size: 23px; letter-spacing: -.05em; font-weight: 750; gap: 8px }
+.brand span { font-size: 14px; letter-spacing: normal; font-weight: 480; color: #62706b; border-left: 1px solid var(--line); padding-left: 16px; margin-left: 8px }
+nav { background: #edf2ee; border-radius: 12px; padding: 4px; font-size: 14px; gap: 4px }
+nav button { padding: 6px 20px; color: #566a63 }
+nav [aria-pressed=true] { background: white; color: var(--green); box-shadow: 0 1px 5px #14281e19 }
+#watch { gap: 5px; font-size: 14px; padding-right: 0; min-width: 167px; justify-content: flex-end }
+#watch b { font-weight: 550 }
+#watch i { border-radius: 25px; width: 40px; background: #9aa8a2; margin-left: 7px; padding: 3px }
+#watch i:before { content: ""; display: block; border-radius: 50%; width: 17px; height: 17px; background: white; transition: transform .18s }
+#watch[aria-checked=true] i { background: var(--green) }
+#watch[aria-checked=true] i:before { transform: translateX(17px) }
+main { width: min(1150px,92%); margin: clamp(24px, 5vh, 60px) auto 108px; display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: clamp(20px, 4vw, 56px); align-items: start }
+.desk { position: relative; border-radius: 20px; border: 1px solid var(--line); background: white; overflow: hidden; box-shadow: 0 3px 8px #132f2410 }
+iframe { display: block; width: 100%; border: 0; height: 560px }
+aside { padding: 12px 0 }
+.cap { gap: 10px; font-size: 19px; font-weight: 720; letter-spacing: -.03em }
+small { font: 500 12px/1.5 "Segoe UI", system-ui, sans-serif; margin-left: auto; color: #426057; padding: 4px 9px; border-radius: 7px; background: #e5ede8; letter-spacing: normal }
+section { margin: 22px 0 18px; padding: 22px 0; border-block: 1px solid #d6dfd8 }
+h2 { font-size: 22px; line-height: 1.22; letter-spacing: -.03em; overflow-wrap: anywhere }
+p, li { color: #51645c; margin-top: 12px; overflow-wrap: anywhere }
+ol { padding-left: 22px; margin-bottom: 0 }
+li { padding-left: 4px }
+li::marker { color: var(--green); font-weight: 650 }
+blockquote { border-left: 3px solid #65bba5; padding: 4px 0 4px 14px; margin: 16px 0; line-height: 1.55; overflow-wrap: anywhere }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 19px }
+.actions button { font-size: 14px; border: 1px solid #cfdbd4 }
+.primary, #stop { background: var(--green); color: white; border: 0 !important }
+.primary:hover, #stop:hover { background: #055443 }
+#tools { gap: 15px; flex-wrap: wrap }
+#tools button { color: var(--green); padding: 0; font-size: 14px }
+#tools button:hover { text-decoration: underline }
+.fine { font-size: 13px; color: #64736c }
+#pill { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); max-width: 94%; background: #142a26; color: white; border-radius: 36px; padding: 6px 10px 6px 14px; box-shadow: 0 8px 35px #0e31263b }
+#pill button:hover { background: #25433e }
+#offer { white-space: nowrap }
+#dismiss { color: #acc9c1; padding: 0 10px; font-size: 23px }
+#monitor { position: absolute; inset: 0; background: #152623; color: white; display: flex; flex-direction: column; padding: 12px 18px }
+#monitor > div { gap: 10px; padding-bottom: 10px }
+#stop { margin-left: auto }
+#screen { min-height: 0; flex: 1; object-fit: contain; width: 100% }
+#step { color: #e0fff3; text-align: center; margin: auto 0; padding: 10px 0 }
+.live { width: 9px; height: 9px; border-radius: 50%; background: #50d7aa }
+dialog { border: 0; border-radius: 14px; max-width: 95vw; padding: 10px; background: #fff }
+dialog::backdrop { background: #102723a8 }
+dialog form { text-align: right }
+dialog img { display: block; max-width: 100%; max-height: 80vh }
+@media (max-width: 870px) {
+  header { flex-wrap: wrap }
+  nav { order: 3; width: 100% }
+  nav button { flex: 1 }
+  main { grid-template-columns: 1fr; margin-top: 18px; gap: 12px }
+  aside { padding: 0 4px }
+  section { margin: 10px 0; padding: 16px 0 }
+  .brand span { display: none }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important } }

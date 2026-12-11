@@ -132,11 +132,16 @@ class PipBackendSmokeTests(unittest.TestCase):
         self.assertIn("sent", sent["receipt_text"].lower())
 
     def test_p104_mid_run_ask_and_resume(self) -> None:
+        _, proposal = self.app.handle("POST", "/api/v1/notice", {
+            "session_id": "s1", "surface": "browser", "workflow_hint": "purchase-routing",
+            "case_id": "P-104", "facts_visible": True, "idle_ms": 600, "user_typing": False,
+            "visible_text": "Budget €900 | Copper Fern: Inactive / Lunar Birch: Active",
+        })
         _, paused = self.app.handle(
             "POST",
             "/api/v1/execute",
             {
-                "proposal_id": "prop-p104",
+                "proposal_id": proposal["proposal_id"],
                 "workflow_id": "purchase-routing",
                 "case_id": "P-104",
                 "action_type": "route_purchase",
@@ -149,7 +154,7 @@ class PipBackendSmokeTests(unittest.TestCase):
             "POST",
             "/api/v1/execute",
             {
-                "proposal_id": "prop-p104",
+                "proposal_id": proposal["proposal_id"],
                 "workflow_id": "purchase-routing",
                 "case_id": "P-104",
                 "action_type": "route_purchase",
@@ -157,6 +162,7 @@ class PipBackendSmokeTests(unittest.TestCase):
             },
         )
         self.assertEqual(done["status"], "done")
+        self.assertEqual(done["run_id"], paused["run_id"])
         self.assertEqual(done["receipt_text"], "P-104 → Vendor review")
 
 
