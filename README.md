@@ -2,7 +2,7 @@
 
 Pip watches a local practice desk when you switch it on. Read an invoice reply, pause, and open the small suggestion at the bottom of the tab. You can edit the proposed value in the form, approve the change or press Esc to dismiss it for that case. The agent checks the result and hands control back to you.
 
-[Team desk](TEAM-DESK.md) · [Contributor rules](AGENTS.md) · [Combined concept](docs/combined-concept.md) · [Track brief](docs/marble-reference/event-and-judging.md) · [API](contracts/openapi.yaml)
+[Team desk](TEAM-DESK.md) · [Contributor rules](AGENTS.md) · [Combined concept](docs/combined-concept.md) · [Track brief](docs/marble-reference/event-and-judging.md) · [Langfuse challenge and recording](docs/langfuse-reference/README.md) · [API](contracts/openapi.yaml)
 
 ## Try it locally
 
@@ -48,10 +48,12 @@ The [six supplied traces](docs/marble-reference/upstream/data/) seed a local pla
 | Owner | Scope |
 |---|---|
 | @Bartuan3600 | #17 browser notice and previews, #18 desktop mascot |
-| @nkai7 | #19 recall, playbooks and telemetry |
-| @maxihuang123-svg | #20 computer use, API, local launcher and integration |
+| @nkai7 | #19 playbooks, Recall spans and decision scores |
+| @maxihuang123-svg | #20 computer use, API, local launcher and integration, plus [end-to-end Langfuse evaluation and submission](docs/langfuse-reference/README.md) |
 
 ## Verification
+
+Use a keyless shell for the offline checks. The standalone evaluator can export if it inherits both Langfuse keys, even in mock mode. The [isolated evaluation command](docs/langfuse-reference/verification.md) below clears inherited variables in that Python process only.
 
 The browser suite includes an offline test. The command below disables Node’s built-in fetch for that test process so it cannot reach a running Pip API on port 8000.
 
@@ -59,7 +61,7 @@ The browser suite includes an offline test. The command below disables Node’s 
 python -m unittest discover -s backend/tests -v
 node --import="data:text/javascript,delete%20globalThis.fetch" --test browser/test_notice.mjs
 node --test desktop/test_pill.mjs
-python -m backend.telemetry.eval_run
+python -c "import os,runpy; os.environ.clear(); os.environ['MOCK_MODE']='true'; runpy.run_module('backend.telemetry.eval_run',run_name='__main__')"
 uv run app/check_demo.py
 uv run app/check_demo.py --mode browser
 uv run app/check_demo.py --mode cua
