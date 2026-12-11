@@ -18,13 +18,16 @@ Plan/scope changes are decided by a human, never by an agent.
 
 ## Workflow
 - 1 Issue = 1 Branch = 1 Git worktree. Each issue lists `Touches`, `Blocked-By`, `Verify`. Small slices (30–90 min), small PRs.
-- Work via `./scripts/claim.sh <issue-id>`; finish via `./scripts/finish-pr.sh`; blocked → `./scripts/escalate.sh "<need>"`.
+- Claim with `./scripts/claim.sh <issue-id>`. If blocked, use `./scripts/escalate.sh "<need>"`.
+- Builders open PRs with verification results and leave them open for Maxi (`@maxihuang123-svg`) to review, integration-test and merge. While `finish-pr.sh` can merge immediately, open PRs manually with `Closes #<issue-id>` in the description.
 - **No direct push to `main`** (the initial setup commit is the only exception). Merge via PR with green `./scripts/check.sh`.
 - Only ONE active FirstMate at a time (laptop OR box).
 - No GitHub issues, PR comments or social posts under anyone's name without that person's explicit approval.
 
 ## Protected paths
-`contracts/**`, `.env.example`, `scripts/**`, `.github/**`, `.claude/**`, `harness/**`, `CLAUDE.md` — change only via a dedicated contract/ops PR approved by a contract owner (`./scripts/propose-contract.sh`).
+`contracts/**`, `.env.example`, `scripts/**`, `.github/**`, `.claude/**`, `harness/**`, `CLAUDE.md` — change only via a dedicated contract/ops PR (`./scripts/propose-contract.sh`).
+
+One contract owner other than the PR author must approve before merge. Use `contract_owners` in the base branch’s `harness/team.json`, including for changes to the owner list. Regenerate `.github/CODEOWNERS` when the roster or protected paths change. For protected PRs authored by Maxi, ask Sparsh or Kai for the independent review.
 
 ## Demo safety
 - One-command local start with `MOCK_MODE=true` as default; every external API call (OpenAI, Langfuse, computer-use runner) has a labelled mock/offline fallback.

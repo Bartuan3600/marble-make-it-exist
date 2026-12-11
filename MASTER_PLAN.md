@@ -42,11 +42,11 @@ Pip runs a 4-stage loop (**Notice → Recall → Ask → Finish**) with a **floa
 
 | Issue | Owner | Path | Responsibility |
 |---|---|---|---|
-| **1. Frontend** | Mert (`p4`, `@mert-ayv`) | `browser/**` | Browser-only Notice detector (`>= 600 ms` idle, `user_typing == false`, wave-off suppression) and muted ghost-text overlay in Invoice Desk fields. |
+| **1. Frontend** | Sparsh (`p1`, `@Bartuan3600`) | `browser/**` | Browser-only Notice detector (`>= 600 ms` idle, `user_typing == false`, wave-off suppression) and muted ghost-text overlay in Invoice Desk fields. |
 | **2. Mascot** | Sparsh (`p1`, `@Bartuan3600`) | `desktop/**` | Floating Pip mascot & bottom-edge pill UI (`docs/kai-ui/README.md`), watch toggle (starts OFF), 3-part details panel, `⌥`/Esc shortcuts, Confirm & Send / Undo states. |
 | **3. Backend Brain** | Kai (`p3`, `@nkai7`) | `backend/store/**`, `backend/recall/**`, `backend/telemetry/**` | Playbook SQLite/JSON store seeded from Marble traces, structured Recall engine, Langfuse tracing & evals. |
-| **4. CUA & Integration** | Maximilian (`p2`, `@maxihuang123-svg`) | `backend/executor/**`, `backend/api/**`, `app/**`, `README.md` | Real CUA executor (`INV-204`, `INV-118` Confirm & Send, `P-104` mid-run ask, Undo), HTTP API, one-command launcher, and integrating all slices to `main`. |
-| **Contracts** | Contract Owners (`p1`, `p3`) | `contracts/**` | Shared JSON schemas & OpenAPI spec (protected path). |
+| **4. CUA & Integration** | Maximilian (`p2`, `@maxihuang123-svg`) | `backend/executor/**`, `backend/api/**`, `app/**`, `README.md` | Real CUA executor (`INV-204`, `INV-118` Confirm & Send, `P-104` mid-run ask, Undo), HTTP API, and one-command launcher. Reviews incoming PRs, tests them together and merges them into `main`. |
+| **Contracts** | Contract owners (`p1`, `p3`, `p2` in `harness/team.json`) | `contracts/**` | Shared JSON schemas & OpenAPI spec (protected path). |
 
 ---
 
