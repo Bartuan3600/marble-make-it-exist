@@ -3,12 +3,12 @@ import { createGhostSession } from "../browser/ghost-overlay.js";
 import { createMockBackend } from "../desktop/mock-backend.mjs";
 import { buildExecutionRequest, pillView } from "../desktop/pill-state.mjs";
 import { keyToAction } from "../desktop/keys.mjs";
+import { mountLivePip } from "../desktop/pip-live.mjs";
 
 const $ = id => document.getElementById(id);
 const root = document.documentElement;
 // #20 uses a canvas in #pill. #26 marks its watch and dock with data-pip-ui.
 const foreign = "#pill > canvas#peek, #pill > #offer, [data-pip-ui], #pip-browser-root, #pip-pill, #pip-watch, .pip-watch, .pip-dock, .pip-pill, .pip-root, [data-pip-surface=extension], #pip-extension-root";
-const faces = FACES;
 const invoices = INVOICES;
 const formats = new Intl.DateTimeFormat("en-GB", {weekday:"short", day:"numeric", month:"short", year:"numeric", timeZone:"UTC"});
 const fields = {
@@ -18,7 +18,34 @@ const fields = {
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const say = text => { $("announce").textContent = text; };
 const show = (el, visible) => { el.hidden = !visible; };
-const face = (el, mood) => { el.innerHTML = faces[mood]; };
+// Pip is alive everywhere: the real German Shepherd mascot and its 60 fps spring engine (desktop/pip-ui.mjs), rescoped to .dpip so the
+// desk keeps sole ownership of .pip-dock. Mood names keep the old call sites: waving = dozing while Watch is off, curious = Lupe, working = Brille, happy = hop.
+const MOODS = {header:"idle", waving:"sleeping", curious:"peek", working:"working", happy:"done"};
+const pips = new Map();
+function face(el, mood) {
+  mood = MOODS[mood] || mood;
+  let p = pips.get(el);
+  if (!p) {
+    p = mountLivePip(el, {state:mood, watching:true, restOnSleep:true, dockClass:"dpip" + (el.dataset.size === "mini" ? " dpip-mini" : "")});
+    pips.set(el, p);
+    if (el.dataset.size === "scene") fit(el, p.dock);
+    return p;
+  }
+  const was = p.dock.dataset.mascot;
+  p.state(mood);
+  if (mood === "done" && was !== "done" && el.dataset.size !== "mini") p.salto();
+  return p;
+}
+// The big scene Pip fills its slot: scale the 56 px mascot to the slot width (kept in sync on resize).
+function fit(host, dock) {
+  const apply = () => {
+    const k = Math.max(0.5, host.clientWidth / 56);
+    dock.style.transform = "scale(" + k.toFixed(3) + ")";
+    host.style.height = Math.round(56 * k) + "px";
+  };
+  apply();
+  if (typeof ResizeObserver === "function") new ResizeObserver(apply).observe(host);
+}
 
 if (!root.hasAttribute("data-demo-mounted")) {
   root.setAttribute("data-demo-mounted", "");
@@ -27,6 +54,9 @@ if (!root.hasAttribute("data-demo-mounted")) {
 
 function start() {
   function standDown() {
+    for (const p of pips.values()) p.remove();
+    pips.clear();
+    $("dbar")?.remove();
     // Scope to this desk. Another owner can use the same short IDs.
     for (const button of document.querySelectorAll(".wrap button")) button.disabled = true;
     document.querySelector(".wrap .desk").hidden = true;
@@ -38,7 +68,8 @@ function start() {
   dock.hidden = true;
   let owns = true;
   $("editor").before(dock);
-  document.querySelectorAll("[data-face]").forEach(el => face(el, el.dataset.face));
+  document.querySelectorAll("[data-face]").forEach(el => { if (el.id !== "buddy") face(el, el.dataset.face); });
+  let wasWatching = false;
 
   let rows, current, detector, mock, proposal, ghost, busy, pending;
   let generation = 0, guided = false, resumeTimer, composing = false, beforeReview;
@@ -230,6 +261,7 @@ function start() {
       ? "Read a reply, then pause. Pip waits while you type."
       : "Pip turns a customer reply into a follow-up date or a draft you can edit.";
     face($("pet"), current.saved ? "happy" : watching() ? "curious" : "waving");
+    paintBar();
     root.classList.toggle("watching", watching());
     show($("explanation"), false);
     $("date").value = current.date;
@@ -238,6 +270,18 @@ function start() {
     paintResult();
     guide();
     report(muted() ? "Pip is muted for this invoice until reset." : "");
+  }
+
+  // The status bar docked at the bottom: Pip + a warm pill with the same Watch toggle. It steps aside while an offer is showing.
+  function paintBar() {
+    const on = watching();
+    const bar = $("barPip");
+    const p = face(bar, on ? (current.saved ? "happy" : busy ? "working" : current.read || proposal ? "curious" : "header") : "waving");
+    if (on !== wasWatching) { wasWatching = on; p.watch(on); pips.get($("pet"))?.watch(on); }
+    $("barText").textContent = !on ? "Pip is asleep" : current.saved ? "Saved · " + current.id : busy ? "Pip is working…" : current.read ? "Pip is looking…" : "Pip is watching";
+    $("barToggle").setAttribute("aria-pressed", on);
+    $("barToggle").setAttribute("aria-label", on ? "Pip status bar: turn off Watch" : "Pip status bar: turn on Watch");
+    $("barToggle").disabled = !owns;
   }
 
   function paintField() {
@@ -421,6 +465,7 @@ function start() {
   $("action").onsubmit = save;
   $("reset").onclick = reset;
   $("watch").onclick = setWatch;
+  $("barToggle").onclick = setWatch;
   $("guide").onclick = $("endGuide").onclick = () => { guided = !guided; guide(); placePill(); };
   $("read").onclick = () => {
     cancel();

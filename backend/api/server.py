@@ -30,6 +30,7 @@ ASSETS = {
     "/desktop/pill-preview.html",
     "/desktop/pip.css",
     "/desktop/pip-ui.mjs",
+    "/desktop/pip-live.mjs",
     "/desktop/keys.mjs",
     "/desktop/pill-state.mjs",
     "/desktop/api-client.mjs",

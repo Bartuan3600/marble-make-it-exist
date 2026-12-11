@@ -118,3 +118,14 @@ for (const replay of [false, true]) {
     });
   }
 }
+
+test("the practice shell serves the live Pip engine and mounts it from the shared module", () => {
+  const files = assets("Offline replay");
+  assert.ok(files.get("/desktop/pip-live.mjs") && files.get("/desktop/pip-ui.mjs") && files.get("/desktop/pip.css"));
+  const desk = files.get("/desk.html");
+  assert.match(desk, /href="\/desktop\/pip\.css"/);
+  assert.equal((desk.match(/data-pip="mini"/g) || []).length, 2);
+  assert.match(files.get("/desktop-shell/shell.mjs"), /import \{ mountLivePip \} from "\/desktop\/pip-live\.mjs"/);
+  assert.match(files.get("/desktop-shell/shell.mjs"), /pipSet\(preferences\.motion\)/);
+  assert.doesNotMatch(desk, /class="pip-(pill|watch)/);
+});

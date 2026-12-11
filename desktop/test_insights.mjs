@@ -619,8 +619,10 @@ test("design system: warm 5-colour palette, zero teal/blue/green, no innerHTML, 
   assert.match(CSS, /max-width: 520px/);
 });
 
-test("Pip avatar reuses the exact German Shepherd shapes and palette from pip-ui.mjs", () => {
+test("Pip avatar IS the real German Shepherd mascot from pip-ui.mjs (shared shapes + palette, live spring motion attached)", () => {
   const ui = readFileSync(path.join(HERE, "pip-ui.mjs"), "utf8");
-  for (const d of ["M3.5 19 C-0.5 9 1.5 -6 8.5 -20 C10.5 -22.5 13.5 -20 14.5 -17 C16.5 -9 21 -1.5 27 6.5 Z", "M8.5 9 C6.5 0 8 -9 10.5 -14.5 C13 -8.5 17 -3 21 2.5 C17 4.5 12.5 7 8.5 9 Z"]) { assert.ok(ui.includes(d)); assert.ok(SRC.includes(d)); }
-  for (const c of ["#b08734", "#3b2d03", "#6b4e08", "#f4d36b"]) assert.ok(SRC.includes(c));
+  for (const d of ["M3.5 19 C-0.5 9 1.5 -6 8.5 -20 C10.5 -22.5 13.5 -20 14.5 -17 C16.5 -9 21 -1.5 27 6.5 Z", "M8.5 9 C6.5 0 8 -9 10.5 -14.5 C13 -8.5 17 -3 21 2.5 C17 4.5 12.5 7 8.5 9 Z"]) assert.ok(ui.includes(d));
+  for (const c of ["#b08734", "#3b2d03", "#6b4e08", "#f4d36b"]) assert.ok(ui.includes(c));
+  assert.match(SRC, /import \{ buildMascot \} from "\.\/pip-ui\.mjs"/, "no second copy of the mascot");
+  assert.match(SRC, /attachLivePip/, "the spring motion engine is attached to the avatar");
 });

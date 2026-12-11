@@ -267,6 +267,31 @@
 /* NOTE: never set transform:none here - it would override the inline spring transform and hide the salto */
 .pip-dock.pip-live .pip-mascot.pip-salto { translate: none !important; }
 
+/* ---------- Live Pip on every other surface (desktop/pip-live.mjs) ----------
+   .pip-inline = the same dock without the fixed bottom-edge placement, so it can sit in any page, card, header or pill bar. */
+.pip-dock.pip-inline { position: relative; left: auto; bottom: auto; transform: none; z-index: auto; width: max-content; max-width: 100%; display: inline-flex; flex-direction: row; gap: 0; vertical-align: middle; }
+.pip-dock.pip-inline { align-items: flex-start; }
+.pip-dock.pip-inline .pip-row { max-width: none; }
+.pip-dock.pip-inline .pip-mascot { margin: 0; }
+.pip-dock.pip-inline .pip-row::before { left: -36px; bottom: -48px; }
+.pip-dock.pip-inline.pip-mini { width: 38px; height: 38px; }
+.pip-dock.pip-inline.pip-mini .pip-row { transform: scale(.68); transform-origin: 0 0; }
+.pip-dock.pip-inline.pip-mini .pip-row::before { display: none; }
+/* A warm floating pill bar that can dock to the bottom of any page: mascot + pill, springs up on entrance. */
+.pip-bar { position: fixed; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 2147482000; display: flex; align-items: flex-end; box-sizing: border-box;
+  width: max-content; max-width: calc(100vw - 16px); pointer-events: none; color: var(--pip-text); }
+.pip-bar > * { pointer-events: auto; }
+.pip-bar .pip-dock.pip-inline { align-self: flex-end; }
+.pip-bar .pip-dock.pip-inline .pip-mascot { margin: 0 -6px -4px 0; }
+.pip-bar .pip-pill { margin-bottom: 4px; }
+.pip-bar-switch { all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; padding: 5px 6px 5px 10px; border-radius: 999px; background: var(--pip-soft); color: var(--pip-text); font-size: 12.5px; font-weight: 650; white-space: nowrap; }
+.pip-bar-switch:hover { background: var(--pip-butter); }
+.pip-bar-switch:focus-visible { outline: 2px solid var(--pip-bronze); outline-offset: 2px; }
+.pip-bar-switch .track { width: 30px; height: 17px; border-radius: 999px; background: #ddd3b4; position: relative; transition: background .25s; }
+.pip-bar-switch .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: left .3s var(--pip-spring); }
+.pip-bar-switch[aria-checked=true] .track { background: var(--pip-bronze); box-shadow: 0 0 0 3px rgba(244,211,107,.55); }
+.pip-bar-switch[aria-checked=true] .track::after { left: 15px; }
+
 /* ---------- Issue #42: quiet notes, question choices, History + Routines (Soft Ambient warm palette only) ---------- */
 /* Listening (optional voice note): gentle pulse of the shepherd body + wide eyes */
 .pip-dock[data-mascot=listening] .pip-body { animation: pip-listen 1s ease-in-out infinite; }

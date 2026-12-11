@@ -1,6 +1,8 @@
 import { createNoticeDetector, MIN_IDLE_MS } from "/browser/notice.js";
 import { createGhostSession, findGhostElement } from "/browser/ghost-overlay.js";
 import { buildExecutionRequest, shortPill } from "/desktop/pill-state.mjs";
+import { buildMascot } from "/desktop/pip-ui.mjs";
+import { attachLivePip, mountLivePip } from "/desktop/pip-live.mjs";
 
 const $ = id => document.getElementById(id);
 const sessionId = crypto.randomUUID();
@@ -12,45 +14,33 @@ const caseId = () => purchase ? field("item")?.textContent.split(" · ")[0] : fi
 let watching = false, purchase = false, stage = "idle", generation = 0;
 let expiry, proposal, snapshot, ghost, mode, lastFrame, lastRevision;
 
-// German Shepherd Pip (Soft Ambient Variant 4): same shapes and palette as desktop/pip-ui.mjs, flat-filled so many can share a page.
-function shepherdSvg(pose) {
-  const ink = "#3b2d03", ochre = "#b08734", bronze = "#6b4e08", honey = "#f4d36b", brass = "#d9b04a";
-  const earOut = "M3.5 19 C-0.5 9 1.5 -6 8.5 -20 C10.5 -22.5 13.5 -20 14.5 -17 C16.5 -9 21 -1.5 27 6.5 Z";
-  const earIn = "M8.5 9 C6.5 0 8 -9 10.5 -14.5 C13 -8.5 17 -3 21 2.5 C17 4.5 12.5 7 8.5 9 Z";
-  const droop = pose === "sleeping";
-  const perk = pose === "happy" || pose === "curious" || pose === "thinking";
-  const ear = (side) => {
-    const flip = side === "r" ? "translate(56 0) scale(-1 1)" : "";
-    const turn = droop ? (side === "r" ? "rotate(26 41 10) translate(0 3) scale(1 .82)" : "rotate(-26 15 10) translate(0 3) scale(1 .82)")
-      : perk ? (side === "r" ? "rotate(9 41 10)" : "rotate(-9 15 10)") : "";
-    return '<g transform="' + turn + '"><g transform="' + flip + '"><path d="' + earOut + '" fill="' + ochre + '" stroke="' + ink + '" stroke-width="2.4" stroke-linejoin="round"/><path d="' + earIn + '" fill="' + bronze + '"/><path d="M10.5 -4 C10.5 -8 11 -10.5 11.8 -12.5" fill="none" stroke="' + honey + '" stroke-width="1.3" stroke-linecap="round" opacity=".7"/></g></g>';
-  };
-  let eyes = '<circle cx="18" cy="20" r="3" fill="' + ink + '"/><circle cx="38" cy="20" r="3" fill="' + ink + '"/>';
-  if (pose === "sleeping") eyes = '<path d="M14.5 21h7M34.5 21h7" stroke="' + ink + '" stroke-width="2.2" stroke-linecap="round"/>';
-  if (pose === "happy") eyes = '<path d="M13.8 22.2a4.2 4.2 0 0 1 8.4 0M33.8 22.2a4.2 4.2 0 0 1 8.4 0" fill="none" stroke="' + ink + '" stroke-width="2.6" stroke-linecap="round"/>';
-  if (pose === "thinking") eyes = '<circle cx="19.5" cy="18.5" r="3" fill="' + ink + '"/><circle cx="39.5" cy="18.5" r="3.4" fill="' + ink + '"/>';
-  const nose = '<ellipse cx="28" cy="32.2" rx="5" ry="3.3" fill="' + ink + '"/>';
-  const smile = pose === "happy" ? '<path d="M22.5 38.5q5.5 5.5 11 0" fill="none" stroke="' + ink + '" stroke-width="2" stroke-linecap="round"/>' : "";
-  const lupe = '<line x1="44.5" y1="26.5" x2="53" y2="34.5" stroke="' + ink + '" stroke-width="5.2" stroke-linecap="round"/><line x1="44.5" y1="26.5" x2="53" y2="34.5" stroke="' + brass + '" stroke-width="2.6" stroke-linecap="round"/><circle cx="38" cy="20" r="9.6" fill="#fffdf7" fill-opacity=".38" stroke="' + ink + '" stroke-width="5"/><circle cx="38" cy="20" r="9.6" fill="none" stroke="' + brass + '" stroke-width="2.6"/><path d="M32.6 17.2A6.2 6.2 0 0 1 36.2 13.9" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round" opacity=".9"/>';
-  const brille = '<path d="M10.6 19 3.8 16.6M45.4 19l6.8-2.4M25.6 19.4Q28 16.9 30.4 19.4" fill="none" stroke="' + ink + '" stroke-width="2" stroke-linecap="round"/><circle cx="18" cy="20" r="7.8" fill="#fffdf7" fill-opacity=".3" stroke="' + ink + '" stroke-width="2.2"/><circle cx="38" cy="20" r="7.8" fill="#fffdf7" fill-opacity=".3" stroke="' + ink + '" stroke-width="2.2"/><path d="M13.2 17.4A5.6 5.6 0 0 1 16.6 14.9M33.2 17.4A5.6 5.6 0 0 1 36.6 14.9" fill="none" stroke="#fff" stroke-width="1.4" stroke-linecap="round" opacity=".85"/>';
-  const gear = pose === "curious" || pose === "thinking" ? lupe : pose === "working" ? brille : "";
-  const spark = pose === "waving" ? '<path d="M50 6l4-5M53 15l6-1.5M48 -2l1-6" fill="none" stroke="' + honey + '" stroke-width="2.4" stroke-linecap="round"/>' : "";
-  const tilt = pose === "curious" || pose === "thinking" ? "rotate(-7 28 46)" : pose === "handup" || pose === "waving" ? "rotate(6 28 46)" : "";
-  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-3 -24 64 82" overflow="visible" aria-hidden="true" focusable="false"><g transform="' + tilt + '">' +
-    ear("l") + ear("r") + '<circle cx="28" cy="28" r="26.75" fill="' + ochre + '" stroke="' + ink + '" stroke-width="2.5"/>' +
-    '<path d="M10 17C13 8 21 5 29 7" fill="none" stroke="' + honey + '" stroke-width="3.4" stroke-linecap="round" opacity=".75"/>' +
-    eyes + nose + smile + gear + '</g>' + spark + '</svg>';
+// German Shepherd Pip (Soft Ambient Variant 4): the real animated mascot from desktop/pip-ui.mjs with its 60 fps spring motion
+// (mouse eye-tracking, Jump-Flip Salto when Watch turns on or Pip finishes, Lupe while Pip looks, Brille while it works, breathing, ear twitch).
+// sprite(id, pose) keeps the old call sites: the pose picks the mascot state, the Pip itself stays alive and never redraws.
+const MOOD = { sleeping: "sleeping", header: "idle", curious: "peek", thinking: "asking", working: "working", handup: "asking", happy: "done" };
+const pips = {};
+function sprite(id, pose) {
+  const host = $(id), mood = MOOD[pose] || "idle";
+  if (!host) return;
+  if (!pips[id]) {
+    pips[id] = mountLivePip(host, { state: mood, watching: true, restOnSleep: true, className: id === "logo" ? "pip-mini" : "", label: "Pip, the German Shepherd" });
+    return;
+  }
+  const was = pips[id].dock.dataset.mascot;
+  pips[id].state(mood);
+  if (mood === "done" && was !== "done") pips[id].salto(); // Pip finished something: hop
 }
 
-const shepherdImages = {};
-function sprite(id, pose) {
-  const canvas = $(id), ctx = canvas.getContext("2d");
-  const draw = image => { ctx.clearRect(0, 0, canvas.width, canvas.height); ctx.drawImage(image, 0, 0, canvas.width, canvas.height); };
-  const cached = shepherdImages[pose];
-  if (cached?.complete) return draw(cached);
-  const image = cached || (shepherdImages[pose] = new Image());
-  if (!cached) image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(shepherdSvg(pose).replace("overflow=\"visible\" ", "").replace('viewBox="-3 -24 64 82"', 'width="128" height="164" viewBox="-3 -24 64 82"'));
-  image.addEventListener("load", () => draw(image), { once: true });
+// The floating offer pill is the Soft Ambient bar with its own live Pip (Lupe while it offers help).
+const pillRow = $("pill").querySelector(".pip-row");
+const pillMascot = buildMascot(document);
+pillMascot.id = "peek";
+pillRow.prepend(pillMascot);
+const pillLive = attachLivePip({ dock: $("pill"), row: pillRow, mascot: pillMascot, watching: true });
+function showPill() {
+  $("pill").hidden = false;
+  pillLive.state("peek");
+  pillLive.invalidate();
 }
 
 async function api(path, body) {
@@ -159,7 +149,7 @@ const detector = createNoticeDetector({
       stage = "offer";
       detector.setOfferActive(next.case_id);
       $("offer").textContent = purchase ? "Review " + next.case_id + "?" : shortPill(next.pill_text);
-      $("pill").hidden = false;
+      showPill();
       expiry = setTimeout(() => {
         detector.startCooldown(next.case_id);
         reset();
@@ -385,6 +375,7 @@ $("watch").onclick = () => {
   $("watch").setAttribute("aria-checked", String(watching));
   $("watch").querySelector("b").textContent = watching ? "on" : "off";
   reset();
+  pips.pet?.watch(watching); // Watch ON: Jump-Flip Salto · Watch OFF: slow settle back to sleep
 };
 $("invoices").onclick = () => switchDesk(false);
 $("purchases").onclick = () => switchDesk(true);
@@ -409,7 +400,6 @@ window.addEventListener("pagehide", () => {
     headers: { "Content-Type": "application/json" }, body: JSON.stringify({ proposal_id: proposal.proposal_id }) });
 });
 sprite("logo", "header");
-sprite("peek", "curious");
 idle();
 try {
   const [health] = await Promise.all([api("health"), loadDesk("invoice"), loadDesk("purchase")]);

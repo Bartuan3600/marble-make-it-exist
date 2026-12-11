@@ -27,7 +27,7 @@ let mascotSeq = 0;
  * German Shepherd Pip: tall upright ears (behind the head), ball ball head, eyes, nose, and two accessories
  * (Lupe over the right eye, Brille over both eyes) that CSS shows per [data-mascot] state. 56x56 viewBox = 56 px.
  */
-function buildMascot(doc) {
+export function buildMascot(doc) {
   const uid = "pip-m" + ++mascotSeq;
   const mascot = el(doc, "div", "pip-mascot");
   mascot.title = "Pip";
@@ -422,7 +422,7 @@ const springSettled = (sp, eps, veps) => Math.abs(sp.x - sp.target) < eps && Mat
  * fights a CSS transition or keyframe. State changes only move spring targets/amplitudes, so
  * switching states or bouncing during the salto blends with continuous position and velocity.
  * ------------------------------------------------------------------------------------------- */
-export function createMotionEngine({ win, doc, dock, row, mascot, controller }) {
+export function createMotionEngine({ win, doc, dock, row, mascot, controller, restOnSleep = false }) {
   const body = mascot.querySelector(".pip-body");
   const face = mascot.querySelector(".pip-face");
   const earL = mascot.querySelector(".ear.l");
@@ -459,7 +459,8 @@ export function createMotionEngine({ win, doc, dock, row, mascot, controller }) 
   const op = createSpring({ duration: 0.8, bounce: 0 });
   const setSpring = (sp, duration, bounce) => { const { stiffness, damping } = springParams(duration, bounce); sp.k = stiffness; sp.c = damping; };
   const SALTO_Y = { duration: 0.66, bounce: 0.32 };
-  const isDown = () => { const m = dock.dataset.mascot; return !controller.getState().watching || m === "sleeping" || m === "hidden" || m === "sinking"; };
+  // restOnSleep (inline mascots on pages, not the bottom-edge dock): "sleeping" is a visible doze (drooped ears, closed eyes) instead of sinking out of sight.
+  const isDown = () => { const m = dock.dataset.mascot; return (!restOnSleep && (!controller.getState().watching || m === "sleeping")) || m === "hidden" || m === "sinking"; };
   let ptr = null, ptrAt = -1e9, hover = false;
   let anchor = null, anchorDirty = true;
 
@@ -490,7 +491,7 @@ export function createMotionEngine({ win, doc, dock, row, mascot, controller }) 
     const state = dock.dataset.mascot || "hidden";
 
     // --- state blend weights (spring toward 1 for the active state, 0 otherwise) ---
-    const keys = ["idle", "peek", "asking", "working", "done"];
+    const keys = ["idle", "peek", "asking", "working", "done", "sleeping"];
     let w = {};
     for (const k of keys) { const sp = ampSpring(k); sp.target = state === k ? 1 : 0; stepSpring(sp, dt); w[k] = Math.max(0, sp.x); }
 
@@ -501,6 +502,11 @@ export function createMotionEngine({ win, doc, dock, row, mascot, controller }) 
     faceT += w.idle * 1.4 * Math.sin(time * 0.98);
     earLT += w.idle * 2.5 * Math.sin(time * 0.98 + 0.6);
     earRT += w.idle * -2.0 * Math.sin(time * 0.8);
+    bobT += w.idle * 0.5 * Math.sin(time * 1.9);                  // breathing
+    // sleeping (only visible with restOnSleep): slow breathing, ears drooped
+    tiltT += w.sleeping * 2.5 * Math.sin(time * 0.6);
+    bobT += w.sleeping * (1.4 + 0.9 * Math.sin(time * 1.2));
+    earLT += w.sleeping * -24; earRT += w.sleeping * 24;
     // offer: German Shepherd curious head tilt
     tiltT += w.peek * (-4 + 7 * Math.sin(time * 1.75));
     bobT += w.peek * -1 + w.peek * -0.6 * Math.sin(time * 3.5);

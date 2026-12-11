@@ -62,7 +62,19 @@ body[data-page=preferences] .steps i:last-child { width: 24px; background: var(-
 .privacy li { display: flex; gap: 10px; align-items: baseline; margin: 10px 0; }
 .privacy li::before { content: "✓"; color: var(--bronze); font-weight: 700; }
 .art { overflow: hidden; border-radius: 24px; box-shadow: var(--shadow), var(--ring); margin: 4px; }
-.art svg { width: 100%; height: 100%; display: block; }
+.art { position: relative; }
+.art > svg { width: 100%; height: 100%; display: block; }
+.art-pip { position: absolute; left: 47%; bottom: 20%; width: 0; height: 0; z-index: 2; }
+.art-pip .pip-dock { position: absolute; left: -28px; bottom: 0; transform: scale(3.4); transform-origin: 50% 100%; }
+.hero { position: relative; }
+.hero-pip { position: absolute; right: 17%; bottom: 17%; width: 0; height: 0; z-index: 2; }
+.hero-pip .pip-dock { position: absolute; left: -28px; bottom: 0; transform: scale(2.1); transform-origin: 50% 100%; }
+@media (max-width: 600px) { .hero-pip { display: none; } }
+/* Logo: the static symbol stays as the no-motion fallback; the live mini replaces it when motion is on. */
+.brand-pip { display: inline-flex; width: 38px; height: 38px; align-items: flex-start; }
+.brand .brand-pip > svg { width: 30px; height: 40px; }
+.brand .brand-pip:has(.pip-dock) > svg { display: none; }
+.brand .pip-mascot svg { width: 56px; height: 56px; }
 
 #workspace { height: 100vh; display: grid; grid-template-columns: clamp(198px, 21vw, 260px) 1fr; }
 aside { display: flex; flex-direction: column; background: #fbf7ec; padding: 30px 16px 25px; overflow-y: auto; border-right: 1px solid #e7d9b4; }

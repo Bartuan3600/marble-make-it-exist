@@ -27,7 +27,7 @@
   </svg>
   <header>
     <div class="wrap bar">
-      <div class="brand"><span class="sprite" data-face="header"></span>Pip</div>
+      <div class="brand"><span class="sprite" data-face="header" data-size="mini"></span>Pip</div>
       <span class="simulation">Simulation</span>
       <nav aria-label="Demo controls">
         <button id="guide" aria-pressed="false" aria-controls="hint"><svg><use href="#book"/></svg>Guide</button>
@@ -37,7 +37,7 @@
   </header>
   <main class="wrap">
     <section class="banner" aria-label="Pip controls">
-      <div class="scenery" aria-hidden="true">{{scene}}<span id="pet" class="sprite" data-face="waving"></span></div>
+      <div class="scenery" aria-hidden="true">{{scene}}<span id="pet" class="sprite" data-face="waving" data-size="scene"></span></div>
       <div class="intro">
         <h1>Invoice desk</h1>
         <p id="subtitle">Pip turns a customer reply into a follow-up date or a draft you can edit.</p>
@@ -79,7 +79,7 @@
             <button data-field="body"><svg><use href="#pencil"/></svg>Reminder draft</button>
           </div>
           <div id="explanation" hidden>
-            <span class="sprite" data-face="curious"></span>
+            <span class="sprite" data-face="curious" data-size="mini"></span>
             <div><strong id="why"></strong><small id="source"></small></div>
             <button type="button" id="dismiss" aria-label="Dismiss suggestion" title="Dismiss for this invoice"><svg><use href="#close"/></svg></button>
           </div>
@@ -113,11 +113,18 @@
     <footer><svg><use href="#shield"/></svg><span>Fictional invoices. No email leaves this page. Pip only works inside this demo.</span></footer>
     <div id="announce" class="sr" role="status"></div>
   </main>
+  <div class="dbar" id="dbar" aria-label="Pip status bar">
+    <span id="barPip" class="dbar-pip" aria-hidden="true"></span>
+    <div class="dbar-pill">
+      <span id="barText">Pip is asleep</span>
+      <button id="barToggle" type="button" class="dbar-switch" aria-pressed="false" aria-label="Pip status bar: turn on Watch"><span>Watch</span><i class="track" aria-hidden="true"></i></button>
+    </div>
+  </div>
   <template id="dockTemplate">
     <div class="pip-dock" data-pip-ui="1" aria-label="Pip suggestion">
       <div class="pip-row">
         <div class="pip-pill">
-          <span id="buddy" class="sprite" data-face="curious"></span>
+          <span id="buddy" class="sprite" data-face="curious" data-size="mini"></span>
           <button id="offer"><span><span class="pip-badge"></span><span class="pip-text"></span></span><span class="review">Review <svg><use href="#arrow"/></svg></span></button>
           <button id="wave" aria-label="Dismiss for this invoice" title="Dismiss for this invoice (Esc)"><svg><use href="#close"/></svg></button>
           <div id="progress" hidden role="status"><span></span><progress max="3"></progress></div>

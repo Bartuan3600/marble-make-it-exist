@@ -4,12 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pip · Practice desk</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/desktop/pip.css">
   <link rel="stylesheet" href="/app/demo.css">
   <script type="module" src="/app/demo.js"></script>
 </head>
 <body>
   <header>
-    <div class="brand"><canvas id="logo" width="64" height="82"></canvas>Pip <span>Practice desk</span></div>
+    <div class="brand"><div id="logo" aria-hidden="true"></div>Pip <span>Practice desk</span></div>
     <nav aria-label="Practice desks">
       <button id="invoices" aria-pressed="true">Invoices</button>
       <button id="purchases" aria-pressed="false">Purchases</button>
@@ -32,7 +34,7 @@
       </div>
     </div>
     <aside>
-      <div class="cap"><canvas id="pet" width="64" height="82"></canvas><span>Pip</span><small id="mode">Connecting…</small></div>
+      <div class="cap"><div id="pet"></div><span>Pip</span><small id="mode">Connecting…</small></div>
       <section id="panel" aria-live="polite"></section>
       <div id="tools">
         <button id="next-case" hidden>Try unseen P-105</button>
@@ -42,10 +44,13 @@
       <p class="fine" id="privacy">Use fictional data only. No real email is sent.</p>
     </aside>
   </main>
-  <div id="pill" hidden>
-    <canvas id="peek" width="64" height="82"></canvas>
-    <button id="offer"></button>
-    <button id="dismiss" aria-label="Dismiss for this case" title="Dismiss (Esc)">×</button>
+  <div id="pill" class="pip-dock" data-mascot="peek" aria-live="polite" hidden>
+    <div class="pip-row">
+      <div class="pip-pill">
+        <button id="offer" class="pip-btn primary"></button>
+        <button id="dismiss" class="pip-btn" aria-label="Dismiss for this case" title="Dismiss (Esc)">×</button>
+      </div>
+    </div>
   </div>
   <dialog id="viewer"><form method="dialog"><button>Close</button></form>
     <img alt="Last captured practice desktop"></dialog>

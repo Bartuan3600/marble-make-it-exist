@@ -82,10 +82,17 @@ function shepherdSvg(pose) {
     eyes + nose + smile + gear + '</g>' + spark + '</svg>';
 }
 const faces = Object.fromEntries(["header","curious","working","waving","happy"].map(k => [k, shepherdSvg(k)]));
+// The same Soft Ambient mascot + motion CSS as desktop/pip.css, rescoped from .pip-dock to .dpip so this desk keeps sole ownership of .pip-dock
+// (its own offer dock and the conflict guard). Pill, card and watch rules are dropped: this page has its own.
+const cutBetween = (css, from, to) => { const a = css.indexOf(from), b = css.indexOf(to); assert(a >= 0 && b > a, "pip.css section moved: " + from); return css.slice(0, a) + css.slice(b); };
+let pipCss = read("../desktop/pip.css");
+pipCss = cutBetween(pipCss, "/* ---------- Pill ----------", "/* ---------- Keyframes ---------- */");
+pipCss = cutBetween(pipCss, "/* ---------- Live Pip on every other surface", "@media (prefers-reduced-motion");
+pipCss = pipCss.replace(/font-family:[^;]+;/, "").replaceAll(".pip-dock", ".dpip");
 const shared = [
   "<define:FACES>", "<define:INVOICES>",
   "../browser/notice.js", "../browser/ghost-overlay.js", "../desktop/mock-backend.mjs",
-  "../desktop/pill-state.mjs", "../desktop/keys.mjs", "desk.js",
+  "../desktop/pill-state.mjs", "../desktop/keys.mjs", "../desktop/pip-ui.mjs", "../desktop/pip-live.mjs", "desk.js",
 ];
 const bundle = await build({
   entryPoints: ["desk.js"], write: false, bundle: true, minify: true, legalComments: "none",
@@ -95,7 +102,7 @@ const bundle = await build({
 assert.deepEqual(Object.keys(bundle.metafile.inputs).sort(), shared.sort(), "Review dependencies before bundling");
 const js = bundle.outputFiles[0].text.trim();
 const digest = createHash("sha256").update(js).digest("base64");
-const css = (await transform(read("desk.css"), {loader: "css", minify: true})).code;
+const css = (await transform(pipCss + read("desk.css"), {loader: "css", minify: true})).code;
 const parts = {css, scene: read("scene.svg"), js, digest, favicon: encodeURIComponent(faces.header)};
 const html = read("index.html").replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]);
 assert.match(html, /<html\b[^>]*\bdata-pip-surface="demo-site"/, "Keep the ownership marker on the packaged document");
