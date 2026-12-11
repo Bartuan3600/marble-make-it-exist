@@ -487,3 +487,292 @@ class CliTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------- #51: AX text, re-fire, --check
+
+from backend.watch.axtext import (  # noqa: E402
+    AxNode,
+    TextAccessor,
+    TextBounds,
+    TextResult,
+    collect_text,
+    fingerprint,
+    preview,
+    want_screenshot,
+)
+from backend.watch.macos import app_bundle_from_path, check_report  # noqa: E402
+
+
+class FakeTree(TextAccessor):
+    """Nodes are dicts: role, subrole, strings, kids. Counts reads of secure values."""
+
+    def __init__(self):
+        self.described = []
+
+    def describe(self, node):
+        self.described.append(node)
+        return AxNode(node["role"], node.get("subrole", ""), tuple(node.get("strings", ())), node.get("secure", False))
+
+    def children(self, node):
+        return node.get("kids", [])
+
+
+def n(role, *strings, kids=(), **kw):
+    return {"role": role, "strings": strings, "kids": list(kids), **kw}
+
+
+WINDOW = n(
+    "AXWindow", "Window title is not read from containers",
+    kids=[
+        n("AXStaticText", "Invoice INV-204"),
+        n("AXGroup", kids=[
+            n("AXStaticText", "Due 12 Dec"),
+            n("AXTextField", "draft reply", "Reply"),
+            n("AXSecureTextField", "hunter2"),
+            n("AXTextField", "s3cret", subrole="AXSecureTextField"),
+            n("AXButton", "", "Send"),
+            n("AXStaticText", "Invoice INV-204"),  # duplicate
+        ]),
+        n("AXCell", "  Amount   1,200 EUR  "),
+    ],
+)
+
+
+class AxTextTests(unittest.TestCase):
+    def test_reading_order_dedupe_and_roles(self):
+        r = collect_text(WINDOW, FakeTree())
+        self.assertEqual(
+            r.text.split("\n"),
+            ["Invoice INV-204", "Due 12 Dec", "draft reply", "Reply", "Send", "Amount 1,200 EUR"],
+        )
+        self.assertEqual(r.stopped, "")
+        self.assertNotIn("Window title", r.text)
+
+    def test_secure_fields_skipped(self):
+        r = collect_text(WINDOW, FakeTree())
+        self.assertNotIn("hunter2", r.text)
+        self.assertNotIn("s3cret", r.text)
+        self.assertEqual(r.skipped_secure, 2)
+        hidden = n("AXGroup", kids=[n("AXStaticText", "x", secure=True, kids=[n("AXStaticText", "inside")])])
+        self.assertEqual(collect_text(hidden, FakeTree()).text, "")
+
+    def test_char_bound(self):
+        root = n("AXGroup", kids=[n("AXStaticText", "a" * 30), n("AXStaticText", "b" * 30)])
+        r = collect_text(root, FakeTree(), TextBounds(max_chars=40))
+        self.assertEqual(len(r.text), 40)
+        self.assertEqual(r.stopped, "chars")
+        self.assertTrue(r.text.startswith("a" * 30 + "\n" + "b"))
+
+    def test_node_bound(self):
+        root = n("AXGroup", kids=[n("AXStaticText", f"t{i}") for i in range(100)])
+        tree = FakeTree()
+        r = collect_text(root, tree, TextBounds(max_nodes=10))
+        self.assertEqual(r.nodes, 10)
+        self.assertEqual(len(tree.described), 10)
+        self.assertEqual(r.stopped, "nodes")
+
+    def test_depth_bound_keeps_siblings(self):
+        deep = n("AXStaticText", "too deep")
+        for _ in range(5):
+            deep = n("AXGroup", kids=[deep])
+        root = n("AXGroup", kids=[deep, n("AXStaticText", "shallow")])
+        r = collect_text(root, FakeTree(), TextBounds(max_depth=3))
+        self.assertEqual(r.text, "shallow")
+        self.assertEqual(r.stopped, "depth")
+
+    def test_time_budget(self):
+        t = [0.0]
+
+        def clock():
+            t[0] += 40  # every node read costs 40 ms on this fake clock
+            return t[0]
+
+        root = n("AXGroup", kids=[n("AXStaticText", f"t{i}") for i in range(50)])
+        r = collect_text(root, FakeTree(), TextBounds(budget_ms=150), clock_ms=clock)
+        self.assertEqual(r.stopped, "time")
+        self.assertLess(r.nodes, 5)
+
+    def test_no_window(self):
+        self.assertEqual(collect_text(None, FakeTree()).stopped, "no_window")
+
+    def test_fingerprint(self):
+        a = fingerprint("hello", ("AXTextArea", "Reply"))
+        self.assertEqual(a, fingerprint("hello", ("AXTextArea", "Reply")))
+        self.assertNotEqual(a, fingerprint("hello!", ("AXTextArea", "Reply")))
+        self.assertNotEqual(a, fingerprint("hello", ("AXButton", "Send")))
+        self.assertEqual(fingerprint("x", None), fingerprint("x", ("", "")))
+
+    def test_want_screenshot(self):
+        self.assertTrue(want_screenshot("short", 80, screen_ok=True))
+        self.assertFalse(want_screenshot("x" * 80, 80, screen_ok=True))
+        self.assertFalse(want_screenshot("", 80, screen_ok=False))
+        self.assertFalse(want_screenshot("", 80, screen_ok=True, no_screenshots=True))
+        self.assertFalse(want_screenshot("", 80, screen_ok=True, dry_run=True))
+        self.assertTrue(want_screenshot("   " + "x" * 10 + "   ", 20, screen_ok=True))
+
+    def test_preview_never_shows_full_text(self):
+        p = preview("secret plan " * 20)
+        self.assertTrue(p.startswith("<240 chars: "))
+        self.assertLess(len(p), 70)
+
+
+class TextSystem(FakeSystem):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.text = "Invoice INV-204\nDue 12 Dec\n" + "line of the invoice " * 5
+        self.text_reads = 0
+
+    def window_text(self, pid, bounds):
+        self.text_reads += 1
+        return TextResult(text=self.text, nodes=12, elapsed_ms=3.0)
+
+
+class TextWatcherTests(unittest.TestCase):
+    def test_text_is_sent_and_no_screenshot_when_long_enough(self):
+        sys_, clock = TextSystem(), FakeClock()
+        shot = unittest.mock.Mock(return_value=b"jpeg")
+        posted = []
+        w, _, _ = make_watcher(sys_, clock, shot=shot, poster=lambda ev: posted.append(ev) or {"decision": "stay_silent"})
+        drive(w, sys_, clock, pause_after_typing())
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0]["visible_text"], sys_.text)
+        self.assertNotIn("screenshot_b64", posted[0])
+        shot.assert_not_called()
+        self.assertEqual(sys_.text_reads, 1)  # read once, at the moment only
+
+    def test_short_text_falls_back_to_screenshot(self):
+        sys_, clock = TextSystem(), FakeClock()
+        sys_.text = "OK"
+        posted = []
+        w, _, _ = make_watcher(
+            sys_, clock, shot=lambda wid: b"jpeg", poster=lambda ev: posted.append(ev) or {"decision": "stay_silent"}
+        )
+        drive(w, sys_, clock, pause_after_typing())
+        self.assertEqual(posted[0]["visible_text"], "OK")
+        self.assertEqual(base64.b64decode(posted[0]["screenshot_b64"]), b"jpeg")
+
+    def test_no_screenshots_flag_forces_text_only(self):
+        sys_, clock = TextSystem(), FakeClock()
+        sys_.text = ""
+        shot = unittest.mock.Mock(return_value=b"jpeg")
+        posted = []
+        w, _, _ = make_watcher(
+            sys_, clock, shot=shot, poster=lambda ev: posted.append(ev) or {"decision": "stay_silent"},
+            no_screenshots=True,
+        )
+        drive(w, sys_, clock, pause_after_typing())
+        shot.assert_not_called()
+        self.assertNotIn("screenshot_b64", posted[0])
+        self.assertNotIn("visible_text", posted[0])
+
+    def test_reader_error_does_not_break_notice(self):
+        sys_, clock = TextSystem(), FakeClock()
+        sys_.window_text = unittest.mock.Mock(side_effect=OSError("AX timeout"))
+        w, _, _ = make_watcher(sys_, clock, dry_run=True)
+        fired = drive(w, sys_, clock, pause_after_typing())
+        self.assertEqual(len(fired), 1)
+        self.assertNotIn("visible_text", fired[0][1])
+
+    def test_dry_run_log_shows_only_preview(self):
+        sys_, clock = TextSystem(), FakeClock()
+        w, logs, _ = make_watcher(sys_, clock, dry_run=True)
+        drive(w, sys_, clock, pause_after_typing())
+        line = next(l for l in logs if l.startswith("[dry-run]"))
+        self.assertIn("chars: ", line)
+        self.assertNotIn("line of the invoice line of the invoice", line)
+
+    def run_refire(self, change):
+        sys_, clock = TextSystem(), FakeClock()
+        w, logs, _ = make_watcher(sys_, clock, dry_run=True, cooldown_ms=0, verbose=True)
+        first = drive(w, sys_, clock, pause_after_typing())
+        change(sys_)
+        second = drive(w, sys_, clock, pause_after_typing())
+        return first, second, logs, sys_
+
+    def test_refires_when_text_changed(self):
+        first, second, _, _ = self.run_refire(lambda s: setattr(s, "text", s.text + "\nPaid on 10 Dec"))
+        self.assertEqual((len(first), len(second)), (1, 1))
+        self.assertIn("Paid on 10 Dec", second[0][1]["visible_text"])
+
+    def test_refires_when_focus_changed(self):
+        first, second, _, _ = self.run_refire(lambda s: setattr(s, "focus", ("AXButton", "Send")))
+        self.assertEqual((len(first), len(second)), (1, 1))
+
+    def test_no_refire_when_unchanged(self):
+        first, second, logs, sys_ = self.run_refire(lambda s: None)
+        self.assertEqual((len(first), len(second)), (1, 0))
+        self.assertIn("already_fired", logs[-1] + " ".join(logs))
+        self.assertEqual(sys_.text_reads, 2)  # one at the notice, one check for the second pause
+
+    def test_no_recheck_without_new_activity(self):
+        sys_, clock = TextSystem(), FakeClock()
+        w, _, _ = make_watcher(sys_, clock, dry_run=True, cooldown_ms=0)
+        drive(w, sys_, clock, pause_after_typing(ticks_idle=40))
+        self.assertEqual(sys_.text_reads, 1)  # sitting idle never re-reads the tree
+
+    def test_detector_asks_changed_once_per_pause(self):
+        d = MomentDetector(pause_ms=600, cooldown_ms=0)
+        calls = []
+
+        def changed():
+            calls.append(1)
+            return False
+
+        d.update(0, INV, 100, True)
+        self.assertTrue(d.update(700, INV, 800, True, changed=changed).fire)
+        d.update(1000, INV, 100, True, changed=changed)  # activity after the notice
+        for t in range(1700, 5000, 300):
+            self.assertEqual(d.update(t, INV, t - 900, True, changed=changed).reason, "already_fired")
+        self.assertEqual(len(calls), 1)
+
+
+    def test_clock_jitter_is_not_new_activity(self):
+        d = MomentDetector(pause_ms=600, cooldown_ms=0)
+        changed = unittest.mock.Mock(return_value=True)
+        d.update(0, INV, 100, True)
+        self.assertTrue(d.update(700, INV, 800, True).fire)
+        for i, t in enumerate(range(1000, 9000, 300)):
+            idle = t + 100 + (17 if i % 2 else -23)  # same last input, noisy reading
+            self.assertEqual(d.update(t, INV, idle, True, changed=changed).reason, "already_fired")
+        changed.assert_not_called()
+
+
+class CheckTests(unittest.TestCase):
+    def test_app_bundle_from_path(self):
+        self.assertEqual(
+            app_bundle_from_path("/Applications/Claude.app/Contents/Helpers/claude.app/Contents/MacOS/claude"),
+            "/Applications/Claude.app/Contents/Helpers/claude.app",
+        )
+        self.assertEqual(
+            app_bundle_from_path("/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"),
+            "/System/Applications/Utilities/Terminal.app",
+        )
+        self.assertEqual(app_bundle_from_path("/bin/zsh"), "")
+        self.assertEqual(app_bundle_from_path(""), "")
+
+    def test_report_names_app_and_missing_permission(self):
+        class NoAx(FakeSystem):
+            def accessibility_ok(self):
+                return False
+
+        path = "/Applications/Claude.app/Contents/Helpers/claude.app/Contents/MacOS/claude"
+        out = "\n".join(check_report(NoAx(), 42, path))
+        self.assertIn("pid 42", out)
+        self.assertIn("Accessibility:    NOT usable", out)
+        self.assertIn("Enable /Applications/Claude.app/Contents/Helpers/claude.app in System Settings", out)
+        self.assertIn("Screen & System Audio Recording", out)
+        self.assertIn("helper", out)
+
+    def test_cli_check_exits_without_on(self):
+        logs = []
+        code = cli.main(
+            ["--check"], env={}, log=logs.append, system_factory=FakeSystem,
+            responsible=lambda: (7, "/Applications/iTerm.app/Contents/MacOS/iTerm2"),
+        )
+        self.assertEqual(code, 0)
+        out = "\n".join(logs)
+        self.assertIn("/Applications/iTerm.app", out)
+        self.assertIn("Accessibility:    usable", out)
+        self.assertIn("Screen Recording: NOT usable", out)
+        self.assertNotIn("OFF", out)
