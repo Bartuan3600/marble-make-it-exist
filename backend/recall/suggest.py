@@ -172,9 +172,8 @@ def _case_pattern(cases: List[str]) -> Optional[str]:
 
 def draft_card(p: Pattern, name: str, today: date, activate_after: int = ACTIVATE_AFTER) -> dict:
     """A valid draft card (cards.validate_card) for one watched pattern."""
-    cues = cue_words(list(p.texts.values()))
-    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:36].strip("-") or "routine"
-    rid = f"suggested-{slug}-{hashlib.sha1(p.signature.encode()).hexdigest()[:4]}"
+    cues = cue_words(list(p.texts.values())) if p.shape == "const" else []
+    rid = f"suggested-{hashlib.sha256(p.signature.encode()).hexdigest()[:16]}"
     n = len(p.cases)
     label = name if len(name) <= cardlib.LABEL_MAX else name[: cardlib.LABEL_MAX - 1].rstrip() + "…"
     signals: Dict[str, List[str]] = {}
@@ -189,8 +188,11 @@ def draft_card(p: Pattern, name: str, today: date, activate_after: int = ACTIVAT
                              "min_score": 2 if (signals.get("apps") or case_pat) else 1}
     if case_pat:
         where["case_id_pattern"] = case_pat
-    examples = [{"case_id": cid, "says": (p.texts.get(cid) or "")[:300], "expect": OPTION_ID,
-                 "source": "watched run"} for cid in p.cases]
+    examples = []
+    for cid in p.cases:
+        named = find_payment_date(p.texts.get(cid) or "", today) if p.shape == "date_next_workday" else None
+        evidence = named.value.isoformat() if named else " ".join(cues) or p.target or p.value
+        examples.append({"case_id": cid, "says": evidence, "expect": OPTION_ID, "source": "watched run"})
     if p.shape == "date_next_workday":
         facts = [{"name": "named_date", "type": "date", "description": "A day named on screen"}]
         option = {
@@ -240,7 +242,7 @@ def draft_card(p: Pattern, name: str, today: date, activate_after: int = ACTIVAT
 
 def name_for(p: Pattern, namer: Optional[Callable[[Dict[str, Any]], str]]) -> Tuple[str, str]:
     """(name, decided_by). Live: the model writes it (max 8 words), code sanitises; else a template."""
-    cues = cue_words(list(p.texts.values()))
+    cues = cue_words(list(p.texts.values())) if p.shape == "const" else []
     fallback = template_name(p, cues)
     if namer is None:
         return fallback, "rules"

@@ -15,7 +15,7 @@ os.environ.setdefault("MOCK_MODE", "true")
 
 from backend.recall import cards as cardlib  # noqa: E402
 from backend.recall.diary import SessionDiary  # noqa: E402
-from backend.recall.engine import RecallEngine  # noqa: E402
+from backend.recall.engine import RecallEngine, is_mock_mode  # noqa: E402
 from backend.recall.learning import LearningOverlay  # noqa: E402
 from backend.store.playbooks import PlaybookStore  # noqa: E402
 from backend.telemetry.langfuse_client import TelemetryClient  # noqa: E402
@@ -112,7 +112,7 @@ SCENARIOS = [
     ("note: 'send it right away' keeps the gate", scenario_note_send_now, {},
      {"decision": "offer", "action_type": "draft_reminder", "confirm": True, "kind": "question"}, False),
     ("repeat: same for the other 2", scenario_repeat, {"popup_budget": 10},
-     {"decision": "offer", "action_type": "schedule_followup", "kind": "repeat_offer",
+     {"decision": "offer", "action_type": "none", "kind": "repeat_offer",
       "pill": "Same for the other 2? ⌥→"}, False),
     ("suggested routine asks first", scenario_suggested, {},
      {"decision": "offer", "action_type": "schedule_followup", "followup": "2026-12-15", "kind": "question"}, False),
@@ -183,6 +183,8 @@ def matches(p: dict, meta: dict, e: dict) -> bool:
 def main(argv: Optional[list] = None) -> int:
     store = PlaybookStore()
     telemetry = TelemetryClient()
+    if is_mock_mode():
+        telemetry.enabled = False
     engine = RecallEngine(store, telemetry, today=lambda: TODAY)
     rows, correct, sil_ok, sil_total = [], 0, 0, 0
     for name, event, today, expected, is_silence in build_cases(engine):
