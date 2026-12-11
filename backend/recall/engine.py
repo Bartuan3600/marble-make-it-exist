@@ -368,8 +368,8 @@ class RecallEngine:
         return meta.get("kind") == "repeat_offer" or meta.get("suggested_routine") == "draft"
 
     def _apply_budget(self, event: Dict[str, Any], proposal: Dict[str, Any], meta: Dict[str, Any]) -> Dict[str, Any]:
-        if proposal.get("decision") == "stay_silent" or meta.get("note_result") or meta.get("trust_auto"):
-            return proposal  # the budget holds back interruptions only, never work or replies to notes
+        if proposal.get("decision") == "stay_silent" or meta.get("note_result"):
+            return proposal
         session = str(event.get("session_id") or "")
         now = self.budget_now(session, meta.get("routine_id"))
         left = now["left"]
@@ -388,8 +388,6 @@ class RecallEngine:
             kind = "held_back"
         elif meta.get("kind") in ("repeat_offer", "question"):
             kind = meta["kind"]
-        elif meta.get("trust_auto") and not meta.get("note_result"):
-            kind = "learned_note"  # done on its own: a note with Undo, not a question
         elif meta.get("tier") == "unsure":
             kind = "question"
         else:
@@ -517,7 +515,7 @@ class RecallEngine:
         return trustlib.entry_for(self.learning.trust(card["id"], option["id"]), card, option)
 
     def _trust_check(self, card: dict, option: dict, meta: Dict[str, Any]) -> None:
-        """A sure decision on an option the person trusts: runnable without asking (done-note + Undo)."""
+        """Track eligibility separately from execution. A notice has no save receipt."""
         entry = self._trust_entry(card, option)
         fp = self._fingerprint(card)
         never = trustlib.never_auto_reason(card, option)
@@ -605,7 +603,7 @@ class RecallEngine:
         pub = trustlib.public(entry, card, option, fp)
         if entry["state"] != before["state"]:
             self._log(str(recent.get("session_id") or offer.get("session_id") or ""), case_id, "learned",
-                      f"{option['label']}: " + ("does this on its own now" if entry["state"] == trustlib.AUTO
+                      f"{option['label']}: " + ("trusted for future runs" if entry["state"] == trustlib.AUTO
                                                 else "asks first again"), routine_id=card["id"],
                       option_id=option["id"])
             self._emit_event("trust_ladder", {"kind": "trust_change", "decided_by": "rules", "routine_id": card["id"],
@@ -1120,9 +1118,8 @@ class RecallEngine:
             summary += " · Learned: " + "; ".join(i["name"] for i in learned)
         pill = make_pill(core, key)
         if meta.get("trust_auto") and note is None:
-            # The trust ladder: Pip does it and says so; the UI shows the done-note with Undo.
-            pill = make_pill("Done: " + _one_line(render(opt.get("pill"), values) or core).rstrip("?"), " · Undo", "")
-            summary = "Does this on its own · Undo any time · " + summary
+            # Only an executor receipt can report a save or provide an Undo token.
+            summary = "Trusted routine · Review before saving · " + summary
             meta["learned_ids"] = [meta["trust_id"]] + [i for i in meta.get("learned_ids") or []
                                                          if i != meta["trust_id"]]
         elif meta.get("auto_run_allowed"):
@@ -1243,12 +1240,10 @@ class RecallEngine:
                 self.diary.remember_offer(session, repeatlib.REPEAT_PREFIX + pid, {
                     "proposal_id": pid, "case_id": case_id, "targets": meta.get("repeat_targets") or []})
                 return
-            auto = bool(meta.get("trust_auto")) and not meta.get("note_result")
             self._log(session, case_id, "offered", proposal.get("pill_text") or proposal.get("what"),
-                           routine_id=routine, option_id=option, action_type=proposal.get("action_type"),
-                           proposal_id=pid, ts_ms=int(self._clock()),
-                           detail={"popup": not meta.get("note_result") and not auto, "kind": meta.get("kind"),
-                                   "auto": auto})
+                      routine_id=routine, option_id=option, action_type=proposal.get("action_type"),
+                      proposal_id=pid, ts_ms=int(self._clock()),
+                      detail={"popup": not meta.get("note_result"), "kind": meta.get("kind")})
             ghosts = {g["field_id"]: g["value"] for g in proposal.get("ghost_fields") or []}
             previous = (self.diary.recent_offer(session, case_id) or {}) if meta.get("note_result") else {}
             self.diary.remember_offer(session, case_id, {
