@@ -116,10 +116,19 @@ def find_payment_date(text: str, today: date) -> Optional[DateMatch]:
     return None
 
 
+# Days most offices are closed around the year end (month, day): Christmas Eve to
+# Boxing Day, New Year's Eve and New Year's Day. A follow-up never lands on them.
+CLOSED_DAYS = frozenset({(12, 24), (12, 25), (12, 26), (12, 31), (1, 1)})
+
+
+def is_workday(d: date) -> bool:
+    return d.weekday() < 5 and (d.month, d.day) not in CLOSED_DAYS
+
+
 def next_workday(after: date) -> date:
-    """First Monday-Friday strictly after `after`."""
+    """First workday (Mon-Fri, not a CLOSED_DAYS date) strictly after `after`."""
     d = after + timedelta(days=1)
-    while d.weekday() >= 5:
+    while not is_workday(d):
         d += timedelta(days=1)
     return d
 
