@@ -396,7 +396,8 @@ class ExecutorRunner:
         metadata = {"run_id": receipt["run_id"], "kind": kind}
         session, case_id = key
         try:
-            result = self.recall.record_outcome(session, case_id, kind, detail, pid)
+            timing = {"run_ms": receipt["elapsed_ms"]} if kind == "finished" else {}
+            result = self.recall.record_outcome(session, case_id, kind, detail, pid, **timing)
             if isinstance(result, dict) and result.get("recorded") is False:
                 metadata["recorded"] = False
             elif pid in self.feedback:

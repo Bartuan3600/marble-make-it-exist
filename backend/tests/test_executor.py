@@ -399,6 +399,8 @@ class ExecutorTests(unittest.TestCase):
         self.assertNotIn("private note", str(entries))
         self.assertEqual([e["kind"] for e in entries if e["kind"] != "noticed"],
                          ["offered", "accepted", "edited", "finished", "undone"])
+        self.assertEqual(entries[-2]["detail"]["run_ms"], done["elapsed_ms"])
+        self.assertNotIn("run_ms", entries[-1].get("detail") or {})
         self.assertEqual(self.runner.get_progress(req["proposal_id"])["status"], "undone")
 
     def test_refused_feedback_is_neither_acknowledged_nor_cached(self):
@@ -435,9 +437,9 @@ class ExecutorTests(unittest.TestCase):
         self.assertEqual(outcomes.call_args_list, [
             call(*key, "accepted", None, pid),
             call(*key, "edited", "followup-date=2026-12-16", pid),
-            call(*key, "finished", first["receipt_text"], pid),
+            call(*key, "finished", first["receipt_text"], pid, run_ms=first["elapsed_ms"]),
             call(*key, "accepted", None, next_pid),
-            call(*key, "finished", second["receipt_text"], next_pid),
+            call(*key, "finished", second["receipt_text"], next_pid, run_ms=second["elapsed_ms"]),
             call(*key, "undone", None, next_pid),
             call(*key, "undone", None, pid),
         ])
@@ -467,7 +469,7 @@ class ExecutorTests(unittest.TestCase):
         self.assertEqual(self.post("undo", undo_token=rec["undo_token"])["status"], "failed")
         self.assertEqual(outcomes.call_args_list[2:], [
             call(*key, "edited", "reminder-draft", pid),
-            call(*key, "finished", "Reminder sent (simulation)", pid),
+            call(*key, "finished", "Reminder sent (simulation)", pid, run_ms=rec["elapsed_ms"]),
         ])
 
     def test_no_confirmation_after_keep_undo_switch_or_cancel(self):
@@ -540,7 +542,7 @@ class ExecutorTests(unittest.TestCase):
         self.assertEqual(outcomes.call_args_list, [
             call(*key, "accepted", None, pid),
             call(*key, "answered", "Budget review", pid),
-            call(*key, "finished", done["receipt_text"], pid),
+            call(*key, "finished", done["receipt_text"], pid, run_ms=done["elapsed_ms"]),
         ])
 
     def test_all_purchase_examples(self):

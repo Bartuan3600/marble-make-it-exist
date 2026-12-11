@@ -2,6 +2,8 @@
 
 Pip runs on the local Marble practice desks. Each offer belongs to one session and case. A new browser case invalidates the old approval. An approved, isolated desktop run can keep going while the Mac watcher notices another app. Cancel still stops the run.
 
+This API requires approval even for trusted options. Treat the executor receipt as evidence of a save. On completion the executor passes the receipt's measured `elapsed_ms` to Recall as `run_ms`. Any estimate of time saved is separate.
+
 ## Try faster invoice saves
 
 From the repository root in PowerShell, with Chrome installed, run
