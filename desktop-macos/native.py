@@ -6,7 +6,6 @@ from pathlib import Path
 import platform
 import plistlib
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,7 +13,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from bundle import APP, RES, checksum, require, sha, verify_layout
+from bundle import APP, checksum, require, sha, verify_layout
 
 SYSTEM = "/usr/bin:/bin:/usr/sbin:/sbin"
 
@@ -44,7 +43,8 @@ def seal(app):
     for path in sorted(app.rglob("*"), key=lambda p: -len(p.parts)):
         if path.is_symlink():
             continue
-        if path.is_file() and (path.suffix in (".so", ".dylib") or path.name in ("python3.13", "ShipIt", "chrome_crashpad_handler")):
+        if path.is_file() and (path.suffix in (".so", ".dylib") or path.name in (
+                "python3.13", "ShipIt", "chrome_crashpad_handler", "app_shim_loader")):
             sign(path)
         elif path.suffix in (".framework", ".app") and path.is_dir():
             sign(path)

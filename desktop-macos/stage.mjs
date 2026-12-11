@@ -82,6 +82,12 @@ export function payload(source, base) {
       body = candidate;
     }
     if (name === "desktop-shell/backend.mjs") body = pinBackend(body);
+    if (name === "desktop-shell/desk.mjs") {
+      // The shared controller already refreshes "what" for edited and invalid
+      // values. Do not overwrite that heading with the original proposal date.
+      body = replaceOnce(body, /    \/\/ The full proposal's "what"[^\n]*\n    proposal\.what = [^\n]+;/,
+        '    if (proposal.action_type === "schedule_followup" && proposal.what) proposal.pill_text = proposal.what;');
+    }
     if (name === "desktop-shell/desk-preload.cjs") body +=
       '\nipcRenderer.on("pip:guide", () => document.querySelector("nav [data-go=guide]")?.click());\n';
     if (name === "desktop-shell/overlay-preload.cjs") body +=
@@ -94,8 +100,13 @@ export function payload(source, base) {
       body = replaceOnce(body, "</head>", '<link rel="stylesheet" href="/access.css">\n</head>');
       body = replaceOnce(body, /<noscript>/, read(join(here, "runtime/access.html")) + "\n  <noscript>");
     }
-    if (name === "desktop/onboarding.mjs") body = replaceOnce(body, /export const PRIVACY_LINE = .*;/,
-      'export const PRIVACY_LINE = "Simulation only · No real app access. Mac Watch has separate controls above.";');
+    if (name === "desktop/onboarding.mjs") {
+      body = replaceOnce(body, /export const PRIVACY_LINE = .*;/,
+        'export const PRIVACY_LINE = "Simulation only · No real app access. Mac Watch has separate controls above.";');
+      body = replaceOnce(body, /export const scopeLabel = .*;/,
+        'export const scopeLabel = n => n + " demo app" + (n === 1 ? "" : "s") + " selected";');
+    }
+    if (name === "desktop/insights.mjs") body = replaceOnce(body, '"Watching · ready"', '"Demo · ready"');
     entries.set(name, Buffer.from(body));
   }
   for (const name of mac) {
@@ -103,7 +114,7 @@ export function payload(source, base) {
     entries.set("desktop_macos/" + name, name.endsWith(".png") ? readFileSync(file) : Buffer.from(read(file)));
   }
   entries.set("package.json", Buffer.from(JSON.stringify({
-    name: "pip-companion", productName: "Pip", version: meta.version, main: "desktop_macos/main.cjs", source,
+    name: "pip-companion", type: "module", productName: "Pip", version: meta.version, main: "desktop_macos/main.cjs", source,
   }, null, 2) + "\n"));
   return entries;
 }

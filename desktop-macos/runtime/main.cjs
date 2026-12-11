@@ -27,7 +27,13 @@ function secureSession(id) {
   const ses = session.fromPartition(id, { cache: false });
   ses.setPermissionCheckHandler(() => false);
   ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
-  ses.on("will-download", event => event.preventDefault());
+  ses.on("will-download", (event, item, sender) => {
+    // The Builder's local draft card is the only supported export.
+    if (id === "ambient" && currentPage === "builder" && active === views && sender === views.webContents &&
+        item.getURL().startsWith("blob:pip://local/") && item.getMimeType() === "application/json" &&
+        /^[a-z0-9_-]+\.json$/i.test(item.getFilename())) return;
+    event.preventDefault();
+  });
   return ses;
 }
 function makeWindow(ses, preload, options) {
@@ -136,7 +142,7 @@ function menu() {
   const items = [
     { label: engaged ? "Turn Mac Watch off" : "Turn Mac Watch on…", click: async () => {
       if (engaged) return watch.stop();
-      if (selected.length && await watch.enable(selected)) return;
+      if (selected.length && (await watch.enable(selected) || hidden || quitting)) return;
       await open("onboarding");
       views.webContents.send("mac:expand");
     } },
@@ -149,8 +155,8 @@ function menu() {
     { label: "Hide and turn Watch off", click: hide },
     { label: "Quit Pip", accelerator: "Cmd+Q", click: () => app.quit() },
   ];
-  tray.setTitle(engaged ? " ON" : "");
-  tray.setToolTip(engaged ? "Pip · Mac Watch active" : "Pip · Mac Watch off");
+  tray.setTitle(phase === "on" ? " ON" : "");
+  tray.setToolTip("Pip · Mac Watch " + phase);
   tray.setContextMenu(Menu.buildFromTemplate(items));
   Menu.setApplicationMenu(Menu.buildFromTemplate([{ label: "Pip", submenu: items }, { role: "editMenu" }]));
   views.webContents.send("mac:status", watch.status());
@@ -230,7 +236,8 @@ async function start() {
   });
   const ambient = secureSession("ambient");
   ambient.protocol.handle("pip", req => resource(req.url, req.method));
-  ambient.webRequest.onBeforeRequest((req, cb) => cb({ cancel: !req.url.startsWith("pip://local/") }));
+  ambient.webRequest.onBeforeRequest((req, cb) => cb({ cancel: !req.url.startsWith("pip://local/") &&
+    !(currentPage === "builder" && req.url.startsWith("blob:pip://local/")) }));
   views = makeWindow(ambient, path.join(__dirname, "preload.cjs"), {});
   watch = watchController({
     signal, changed: menu,
@@ -271,6 +278,7 @@ if (process.argv.includes("--pip-offline-smoke")) {
 else {
   app.on("second-instance", show);
   app.on("activate", show);
+  app.on("hide", () => { if (active && !quitting) hide(); });
   app.on("before-quit", () => { quitting = true; watch?.stop(); });
   app.on("will-quit", () => {
     tray?.destroy();

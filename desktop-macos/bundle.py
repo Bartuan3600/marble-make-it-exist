@@ -122,7 +122,7 @@ def electron(out, archive, version):
     put(out, RES + "Pip.icns", (HERE / "Pip.icns").read_bytes())
 
 
-def python_runtime(out, archive, node, stage):
+def python_runtime(out, archive, node):
     # The full release includes third-party notices omitted from install_only.
     # Decompress with the build host's Node 24, never a downloaded executable.
     script = ("const fs=require('node:fs'),z=require('node:zlib');"
@@ -143,7 +143,7 @@ def python_runtime(out, archive, node, stage):
                     if any(s in file.split("/") for s in ("test", "tests", "site-packages", "idlelib", "tkinter",
                                                          "ensurepip", "turtledemo", "__pycache__", "venv")):
                         continue
-                    if posix.basename(file).startswith(("_tkinter.", "_test", "_xxtest", "turtle.")):
+                    if posix.basename(file).startswith(("_tkinter.", "_test", "_ctypes_test.", "_xxtest", "turtle.")):
                         continue
                 target = PY + file
             else:
@@ -171,7 +171,8 @@ def macho(data, name, arch):
 def verify_layout(archive, arch, expected=None):
     with zipfile.ZipFile(archive) as z:
         names = set(z.namelist())
-        require(len(names) == len(z.infolist()) and all(safe(n) for n in names), "Unexpected ZIP layout")
+        require(len({n.casefold() for n in names}) == len(z.infolist()) and all(safe(n) for n in names),
+                "Unexpected or case-colliding ZIP entries")
         for path in ["Info.plist", "MacOS/Pip", "Resources/Pip.icns", "Resources/python/bin/python3.13",
                      "Resources/python/lib/python3.13/encodings/__init__.py",
                      "Resources/Licenses/Electron/LICENSE", "Resources/Licenses/Electron/LICENSES.chromium.html",
@@ -180,7 +181,8 @@ def verify_layout(archive, arch, expected=None):
             require(CONTENTS + path in names, "Missing " + path)
         for part in ("_sqlite3", "_ctypes", "_socket"):
             require(any(n.startswith(PY + "lib/python3.13/lib-dynload/" + part + ".") for n in names), "Missing " + part)
-        require(not any(re.search(r"/(\.env[^/]*|node_modules|\.git|site-packages|__pycache__|default_app\.asar)(/|$)", n)
+        require(not any(re.search(r"/(\.env[^/]*|node_modules|\.git|site-packages|__pycache__|default_app\.asar|"
+                                  r"pip-settings\.json|[^/]*\.(?:key|p12|pfx|pem|sqlite3?|db|pyc|log))(/|$)", n, re.I)
                         for n in names), "Unexpected development content")
         for name in names:
             if name.endswith(".app/Contents/Info.plist"):
@@ -189,15 +191,18 @@ def verify_layout(archive, arch, expected=None):
                 require(exe in names and plist["CFBundleIdentifier"].startswith(BUNDLE), "Invalid bundle " + name)
         manifest = json.loads(z.read(RES + "Pip-files.json"))
         if expected is not None:
-            require(manifest == expected, "Source allowlist mismatch")
+            changed = sorted(k for k in set(manifest) | set(expected) if manifest.get(k) != expected.get(k))
+            require(not changed, "Stale package or different source. Rebuild before verification: " + ", ".join(changed[:5]))
         require(set(n[len(APP):] for n in names if n.startswith(APP)) == set(manifest), "Unexpected app file")
         links, binaries = {}, {}
         for item in z.infolist():
             name, mode = item.filename, item.external_attr >> 16
             if stat.S_ISLNK(mode):
+                require(name.startswith(CONTENTS + "Frameworks/") and not any(p.startswith(name + "/") for p in names),
+                        "Unexpected symlink: " + name)
                 target = z.read(item).decode()
                 links[name] = posix.normpath(posix.join(posix.dirname(name), target))
-                require(safe(links[name]), "Escaping link: " + name)
+                require(safe(links[name]) and links[name].startswith(CONTENTS + "Frameworks/"), "Escaping link: " + name)
                 continue
             require(stat.S_ISREG(mode), "Invalid entry: " + name)
             if name.startswith(APP):
@@ -255,7 +260,7 @@ def build(stage, arch, node, offline):
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as z:
         electron(z, shell, meta["version"])
-        python_runtime(z, runtime, node, stage)
+        python_runtime(z, runtime, node)
         for name in sorted(manifest):
             put(z, APP + name, (stage / "app" / name).read_bytes())
         put(z, RES + "Pip-files.json", json.dumps(manifest, sort_keys=True).encode())

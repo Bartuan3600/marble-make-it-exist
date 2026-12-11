@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { join, isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Script } from "node:vm";
+import { registerHooks } from "node:module";
 
 const root = process.env.PIP_VERIFY_ROOT;
 const load = name => import(pathToFileURL(join(root, name)));
@@ -104,8 +105,12 @@ test("only confirmed apps reach Watch, stop kills once, late results are discard
 
 // Execute the shared contract tests against the staged modules, including both
 // invoice approval and draft-only flows for Python and the JS replay.
-const testCode = readFileSync(new URL("../desktop-shell/test/service.test.mjs", import.meta.url), "utf8");
-const fixtureURL = new URL("../browser/testing/fake-dom.mjs", import.meta.url).href;
-const source = testCode.replaceAll('"../../browser/testing/fake-dom.mjs"', JSON.stringify(fixtureURL))
-  .replace(/from "(\.\.[^"]+)"/g, (_, name) => "from " + JSON.stringify(pathToFileURL(resolve(root, "desktop-shell/test", name)).href));
-await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
+const shared = new URL("../desktop-shell/test/service.test.mjs", import.meta.url);
+const redirect = registerHooks({ resolve(id, context, next) {
+  if (context.parentURL === shared.href && id.startsWith("../") && !id.includes("/testing/")) {
+    return next(pathToFileURL(resolve(root, "desktop-shell/test", id)).href, context);
+  }
+  return next(id, context);
+} });
+try { await import(shared); }
+finally { redirect.deregister(); }

@@ -11,3 +11,6 @@
 .mac-band input { accent-color:var(--pip-bronze); }
 .mac-band legend { font-weight:650; }
 #mac-scope { color:var(--pip-muted); }
+/* The shared receipt and the animated bar both use the same fixed position. */
+.ins-root .done-note { bottom:94px; animation:none; }
+.ins-root:has(.done-note) .page { padding-bottom:166px; }

@@ -24,7 +24,8 @@ function render(state) {
     : "Permissions unavailable · Continue offline";
 }
 async function refresh() {
-  access = await api.status();
+  try { access = await api.status(); }
+  catch { access = { checked: false, selected: [], phase: "off" }; }
   render(access);
 }
 if (page !== "onboarding") {
@@ -35,6 +36,7 @@ el('[data-view="' + page + '"]').setAttribute("aria-current", "page");
 document.addEventListener("click", event => {
   const link = event.target.closest("a[href]");
   const target = event.target.closest("[data-view]")?.dataset.view;
+  if (page === "builder" && link?.hasAttribute("download") && link.protocol === "blob:") return;
   if (link && !link.getAttribute("href").startsWith("#")) {
     event.preventDefault();
     const dest = new URL(link.href).pathname.split("/").at(-1).split(".")[0];
@@ -48,7 +50,7 @@ el("#mac-stop").onclick = () => api.watch(null);
 el("#mac-check").onclick = refresh;
 api.onChange(render);
 api.onExpand(() => { panel.open = true; panel.scrollIntoView({ block: "start" }); });
-await refresh();
+void refresh();
 const mount = { onboarding: "mountOnboarding", insights: "mountInsights", builder: "mountBuilder" };
 const mod = await import("./desktop/" + page + ".mjs");
 await mod[mount[page]]();

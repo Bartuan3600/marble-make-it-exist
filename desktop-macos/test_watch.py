@@ -1,5 +1,4 @@
 """Stage-only privacy tests. Never call macOS, even when running on a Mac."""
-import os
 from pathlib import Path
 import sys
 import unittest
@@ -9,7 +8,7 @@ ROOT = Path(sys.argv.pop())
 sys.path.insert(0, str(ROOT))
 from backend.api.server import PipApp
 from backend.watch.axtext import TextBounds, TextResult
-from backend.watch.macos import MacSystem
+from backend.watch.macos import MacSystem, _AxTextAccessor
 from desktop_macos.watch import MacReader, current_signal, make_watcher
 from desktop_macos import worker
 
@@ -97,6 +96,13 @@ class PrivacyTests(unittest.TestCase):
             with patch.object(MacSystem, "window_text", return_value=result):
                 self.assertEqual(reader.window_text(42, TextBounds()).text, "")
         self.assertIsNone(reader.focused(42))
+
+    def test_secure_role_and_subrole_never_read_values(self):
+        for key in ("AXRole", "AXSubrole"):
+            attrs = {"AXRole": "AXTextField", "AXSubrole": "", key: "AXSecureTextField"}
+            reader = MacReader.__new__(MacReader)
+            reader._ax_string = lambda node, attr: attrs[attr]  # Any value query fails the test.
+            self.assertEqual(_AxTextAccessor(reader).describe(1).strings, ())
 
     def test_name_alone_cannot_authorize_another_bundle(self):
         reader = MacReader.__new__(MacReader)
