@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pip — Insights &amp; Routines</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./pip.css" />
+  <link rel="stylesheet" href="./insights.css" />
+</head>
+<body class="ins-body">
+  <noscript>Pip's Insights need JavaScript.</noscript>
+  <div id="app" class="ins-root"></div>
+  <script type="module">
+    import { mountInsights } from "./insights.mjs";
+    // ?api=mock (offline, labelled simulation) | live | auto (default: try http://127.0.0.1:8000, fall back per feature) · &base=<url>
+    mountInsights().catch((err) => {
+      const app = document.getElementById("app");
+      const p = document.createElement("p");
+      p.className = "boot-error";
+      p.textContent = "Pip's screens couldn't start: " + err.message;
+      app.replaceChildren(p);
+    });
+  </script>
+</body>
+</html>

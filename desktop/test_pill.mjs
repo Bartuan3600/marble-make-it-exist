@@ -1,7 +1,7 @@
 // Unit + contract tests for the Pip desktop pill. Run: node --test desktop/test_pill.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -10,7 +10,10 @@ import { createApiClient } from "./api-client.mjs";
 import { createMockBackend } from "./mock-backend.mjs";
 import { validateDef, ENDPOINT_DEFS } from "./contract-validate.mjs";
 import { keyToAction } from "./keys.mjs";
+import { decideOffline, resolveToday, isoOf, GENERATED } from "./offline-rules.mjs";
+import { renderBlock, spliced, TARGETS } from "./gen-routines.mjs";
 import {
+  humanReason, learnedText, notesView, panelView, createWebSpeech,
   createPipController, pillView, cardView, shortPill, buildNoticeEvent, buildExecutionRequest,
   answerFromQuestion, MODES, MAX_PILL_WORDS,
 } from "./pill-state.mjs";
@@ -32,7 +35,8 @@ function contractValidator(calls) {
     assert.ok(defs, "unexpected endpoint " + p);
     const errs = validateDef(SCHEMAS, defs[direction], payload);
     assert.deepEqual(errs, [], direction + " " + p + " violates contract: " + errs.join("; "));
-    if (direction === "request") calls.push({ path: p, body: structuredClone(payload) });
+    // Outcome reports are a best-effort side channel: validated like everything else, but kept out of the main call log.
+    if (direction === "request") (p === "/api/v1/outcome" ? (calls.outcomes ||= []) : calls).push({ path: p, body: structuredClone(payload) });
   };
 }
 
@@ -102,7 +106,7 @@ test("offer: mascot peeks with slim pill (≤6 words) and ⌥↑ opens 3-part ca
   assert.equal(s.mode, MODES.OFFER);
   assert.equal(v.visible, true);
   assert.equal(v.mascot, "peek");
-  assert.equal(v.text, "Follow up INV-204?");
+  assert.equal(v.text, "Follow up Mon 14 Dec?", "text comes from the routine card: the real next workday, not a fixed date");
   assert.ok(v.text.split(/\s+/).length <= MAX_PILL_WORDS);
   assert.equal(v.hint, "⌥→");
   assert.equal(cardView(s).open, false);
@@ -295,7 +299,7 @@ test("⌥↓ cycles alternatives and maps them onto the execution request", asyn
   h.pip.setWatching(true);
   await h.pip.notice(CASES["INV-204"]);
   assert.equal(h.key("ArrowDown", { altKey: true }), "other");
-  assert.equal(cardView(h.pip.getState()).what[0], "Prepare reminder draft instead");
+  assert.equal(cardView(h.pip.getState()).what[0], "Prepare reminder draft");
   await h.pip.accept();
   const exec = h.calls.find((c) => c.path === "/api/v1/execute").body;
   assert.equal(exec.action_type, "draft_reminder");
@@ -473,6 +477,389 @@ test("live: full flows against backend/api/server.py honour the contract", { ski
   assert.ok(calls.length >= 8);
 });
 
+
+// ---- issue #42: fallback mock derives from backend/recall/routines/*.json -----------------------------------------
+const noticeEv = (text, extra = {}) => buildNoticeEvent({ workflow_hint: "invoice-follow-up", case_id: "INV-204", case_title: "Northwind Ltd", visible_text: text, reply_visible: true, idle_ms: 800, user_typing: false, ...extra }, { sessionId: "s" });
+const mockNotice = (text, extra, opts) => createMockBackend(opts).handle("/api/v1/notice", noticeEv(text, extra));
+
+test("offline rules inside both mocks are in sync with desktop/offline-rules.mjs + backend/recall/routines/*.json (run node desktop/gen-routines.mjs)", () => {
+  const block = renderBlock();
+  for (const file of TARGETS) assert.equal(readFileSync(file, "utf8"), spliced(file, block), path.relative(REPO, file) + " has a stale generated block");
+  assert.deepEqual(GENERATED.cards.map((c) => c.id), ["invoice-follow-up", "log-new-orders", "purchase-routing"]);
+  assert.ok(block.includes(JSON.stringify(GENERATED)), "embedded cards are the backend cards");
+  assert.ok(!/\bfetch\(|localhost|127\.0\.0\.1|mailto:|WebSocket|XMLHttpRequest|sendBeacon|https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]+/i.test(block), "the demo-site bundle check forbids these strings");
+});
+
+test("no new served module: every import of a shipped file is already in the fixed file lists (server ASSETS, chrome-extension, desktop-shell, demo-site)", () => {
+  const server = readFileSync(path.join(REPO, "backend", "api", "server.py"), "utf8");
+  const assets = new Set([...server.matchAll(/"(\/(?:browser|desktop)\/[^"]+)"/g)].map((m) => m[1]));
+  for (const rel of ["browser/api-client.js", "browser/pip-browser.js", "browser/notice.js", "browser/ghost-overlay.js", "desktop/pill-state.mjs", "desktop/pip-ui.mjs",
+    "desktop/mock-backend.mjs", "desktop/api-client.mjs", "desktop/keys.mjs"]) {
+    const src = readFileSync(path.join(REPO, rel), "utf8");
+    for (const m of src.matchAll(/^import [^;]*? from "(\.[^"]+)";/gms)) {
+      const target = "/" + path.relative(REPO, path.resolve(REPO, path.dirname(rel), m[1])).replaceAll("\\", "/");
+      assert.ok(assets.has(target), rel + " imports " + target + ", which no static allowlist ships");
+    }
+  }
+  // the exact import graph of the two files bundled by demo-site / chrome-extension must not grow
+  assert.deepEqual([...readFileSync(path.join(REPO, "desktop/pill-state.mjs"), "utf8").matchAll(/^import .* from "([^"]+)"/gm)].map((m) => m[1]), ["./keys.mjs"]);
+  assert.deepEqual([...readFileSync(path.join(REPO, "desktop/mock-backend.mjs"), "utf8").matchAll(/^import /gm)], []);
+  assert.deepEqual([...readFileSync(path.join(REPO, "browser/api-client.js"), "utf8").matchAll(/^import /gm)], []);
+});
+
+test("offline rules reproduce EVERY example of every active routine card (no hardcoded regexes)", () => {
+  let n = 0;
+  const dir = path.join(REPO, "backend", "recall", "routines");
+  const fullCards = readdirSync(dir).filter((f) => f.endsWith(".json")).sort().map((f) => JSON.parse(readFileSync(path.join(dir, f), "utf8")));
+  for (const card of fullCards.filter((c) => c.status === "active")) {
+    for (const opt of card.options) for (const ex of opt.examples || []) {
+      const hint = card.where.workflow_hint;
+      const known = ["invoice-follow-up", "purchase-routing"].includes(hint);
+      const ev = { session_id: "ex", surface: known && card.where.surfaces.includes("browser") ? "browser" : "desktop", workflow_hint: known ? hint : "unknown",
+        case_id: ex.case_id, case_title: ex.case_title || ex.case_id, visible_text: ex.says, idle_ms: 900, user_typing: false };
+      if (card.limits && card.limits.screen_flag) ev[card.limits.screen_flag] = true;
+      const p = decideOffline(ev, { today: ex.today || "2026-12-11" });
+      const q = createMockBackend({ today: ex.today || "2026-12-11" }).handle("/api/v1/notice", ev); // the copy embedded in the mock
+      const norm = (x) => JSON.stringify({ ...x, proposal_id: "", run_id: "" });
+      assert.equal(norm(q), norm(p), "embedded mock matches the source engine: " + ex.case_id + " " + ex.says.slice(0, 40));
+      const want = card.options.find((o) => o.id === ex.expect);
+      const label = card.id + "/" + ex.expect + " " + JSON.stringify(ex.says).slice(0, 60);
+      assert.deepEqual(validateDef(SCHEMAS, "Proposal", p), [], label);
+      if (want.action.type === "none" || (want.always_ask && !want.safe_when_unsure)) {
+        assert.equal(p.decision, "stay_silent", label);
+        if (want.action.type === "none" && !want.catch_all) assert.equal(p.reason_silent, want.action.silent_reason, label);
+      } else {
+        assert.equal(p.decision, want.operator_must_confirm ? "ask_mid_run" : "offer", label);
+        assert.equal(p.action_type, want.action.type, label);
+        if (want.always_ask) assert.equal(p.kind, "question", label);
+        if (want.action.type === "route_purchase") assert.match(p.what, new RegExp(want.action.queue), label);
+        if (ex.followup) assert.equal(p.ghost_fields[0].value, ex.followup, label);
+      }
+      n++;
+    }
+  }
+  assert.ok(n >= 20, "examples checked: " + n);
+});
+
+test("fallback mock: 'We paid this on Tuesday' stays silent, resend stays silent, dates are parsed", () => {
+  const paid = mockNotice("We paid this on Tuesday, can you check?");
+  assert.equal(paid.decision, "stay_silent");
+  assert.equal(paid.reason_silent, "payment_already_made");
+  assert.equal(paid.why, "says already paid");
+  assert.equal(humanReason(paid), "says already paid");
+  assert.deepEqual(validateDef(SCHEMAS, "Proposal", paid), []);
+  const resend = mockNotice("Can you resend the invoice? We can't find it.");
+  assert.equal(resend.reason_silent, "not_a_payment_reply");
+  assert.deepEqual(validateDef(SCHEMAS, "Proposal", resend), []);
+  assert.equal(mockNotice("Please resend the invoice, then we will pay on 18 December.").reason_silent, "not_a_payment_reply");
+  const dated = mockNotice("We will pay on 18 December.");
+  assert.equal(dated.ghost_fields[0].value, "2026-12-21");
+  assert.match(dated.what, /Mon 21 Dec/);
+  assert.equal(mockNotice("We will pay this Friday, 11 December.").ghost_fields[0].value, "2026-12-14");
+  assert.equal(mockNotice("We will pay on 2 December.").reason_silent, "date_in_past");
+  assert.equal(isoOf(resolveToday("2026-12-14")), "2026-12-14");
+  assert.equal(mockNotice("We will pay this Friday, 11 December.", {}, { today: "2026-12-15" }).reason_silent, "date_in_past", "today is injectable");
+  const q = mockNotice("We will pay next week.");
+  assert.equal(q.kind, "question");
+  assert.ok(q.alternatives.length >= 1);
+  assert.ok(q.pill_text.endsWith("⌥→"), "ONE accept key in every pill: " + q.pill_text);
+  assert.ok(![paid, resend, dated, q].some((p) => /⌥↑/.test(p.pill_text)));
+});
+
+test("fallback mock: purchase routing facts come from the card + case records", () => {
+  const m = createMockBackend();
+  const ask = (id, text = "") => m.handle("/api/v1/notice", buildNoticeEvent({ workflow_hint: "purchase-routing", case_id: id, visible_text: text, facts_visible: true, idle_ms: 800, user_typing: false }, { sessionId: "s" }));
+  assert.equal(ask("P-104").decision, "ask_mid_run");
+  assert.match(ask("P-104").what, /Vendor review/);
+  assert.equal(ask("P-101").decision, "offer");
+  assert.match(ask("P-101").what, /Purchasing/);
+  assert.match(ask("P-103").what, /Budget review/);
+  assert.equal(ask("P-104", "").evidence_quote === null || typeof ask("P-104").evidence_quote === "string", true);
+});
+
+// ---- issue #42: silence is invisible, History keeps it ----------------------------------------------------------------
+test("held back: stay_silent never shows a note or pill; it is written to History only and readable in the panel", async () => {
+  const h = harness();
+  h.pip.setWatching(true);
+  const res = await h.pip.notice({ ...CASES["INV-204"], case_id: "INV-342", case_title: "Linden Supply", visible_text: "We paid this on Tuesday, can you check?" });
+  assert.deepEqual(res, { silent: "payment_already_made" });
+  const s = h.pip.getState();
+  assert.equal(s.mode, MODES.WATCHING);
+  assert.equal(pillView(s).visible, false);
+  assert.equal(cardView(s).open, false);
+  assert.deepEqual(notesView(s), [], "no 'held back' note");
+  assert.deepEqual(s.history.map((e) => [e.case_id, e.text]), [["INV-342", "stayed quiet: says already paid"]]);
+  assert.equal(panelView(s).open, false);
+  h.pip.togglePanel("history");
+  const pv = panelView(h.pip.getState());
+  assert.equal(pv.open, true);
+  assert.deepEqual(pv.history.map((e) => e.text), ["INV-342 · stayed quiet: says already paid"]);
+  // Local guards and "screen not ready" are not decisions Pip made: nothing to log.
+  await h.pip.notice({ ...CASES["INV-204"], user_typing: true });
+  await h.pip.notice({ ...CASES["INV-204"], reply_visible: false });
+  assert.equal(h.pip.getState().history.length, 1);
+  // Resend request: also silent + logged.
+  await h.pip.notice({ ...CASES["INV-204"], case_id: "INV-322", visible_text: "Can you resend the invoice? We can't find it." });
+  assert.equal(h.pip.getState().history[0].text, "stayed quiet: asks for the invoice, no payment promise");
+  assert.equal(h.pip.getState().mode, MODES.WATCHING);
+});
+
+// ---- issue #42: question pill, learned/done notes, repeat prompt -----------------------------------------------------------
+const VAGUE_NEXT_WEEK = { ...CASES["INV-118"], visible_text: "We will pay next week." };
+
+test("question pill: medium-sure offer is a question with clickable choices (safe default + alternatives)", async () => {
+  const h = harness();
+  h.pip.setWatching(true);
+  const { proposal } = await h.pip.notice(VAGUE_NEXT_WEEK);
+  assert.equal(proposal.kind, "question");
+  const v = pillView(h.pip.getState());
+  assert.equal(v.text, "No exact day. Draft reminder?");
+  assert.equal(v.hint, "⌥→");
+  assert.deepEqual(v.choices.map((c) => c.label), ["Yes", "Schedule follow-up"]);
+  assert.equal(v.choices[0].primary, true);
+  assert.deepEqual(v.buttons.map((b) => b.id), ["wave_off"]);
+  // alternative chosen: runs that alternative immediately
+  const r = await h.pip.choose(0);
+  assert.equal(h.calls.find((c) => c.path === "/api/v1/execute").body.action_type, "schedule_followup");
+  assert.equal(h.pip.getState().mode, MODES.DONE);
+  assert.ok(r.receipt);
+
+  const h2 = harness();
+  h2.pip.setWatching(true);
+  await h2.pip.notice(VAGUE_NEXT_WEEK);
+  await h2.pip.choose(-1); // safe default = the draft, which still waits for Confirm & Send
+  assert.equal(h2.calls.find((c) => c.path === "/api/v1/execute").body.action_type, "draft_reminder");
+  assert.equal(h2.pip.getState().mode, MODES.CONFIRM_SEND);
+  assert.deepEqual((await harness().pip.choose(5)), { ignored: "off" });
+});
+
+test("learned note: 'Learned: … · Undo' is a quiet note (no pill, no mascot) and Undo reports undo_learning", async () => {
+  const learnedP = { proposal_id: "p", decision: "stay_silent", reason_silent: "learned", workflow_id: "invoice-follow-up", case_id: "INV-342", action_type: "none", pill_text: "", what: "Learned: already paid -> stay quiet", why: "", kind: "learned_note", learned_id: "L1" };
+  assert.deepEqual(validateDef(SCHEMAS, "Proposal", learnedP), []);
+  const calls = [];
+  const api = createApiClient({ mode: "mock", validate: contractValidator(calls) });
+  const h = harness({ api });
+  h.pip.setWatching(true);
+  assert.deepEqual(h.pip.present(learnedP), { note: "learned" });
+  const s = h.pip.getState();
+  assert.equal(s.mode, MODES.WATCHING);
+  assert.equal(pillView(s).visible, false);
+  assert.equal(pillView(s).mascot, "hidden");
+  assert.deepEqual(notesView(s), [{ id: s.notes[0].id, kind: "learned", text: "Learned: already paid -> stay quiet", undo: "Undo" }]);
+  assert.equal(learnedText({ what: "already paid -> stay quiet" }), "Learned: already paid -> stay quiet");
+  assert.deepEqual(await h.pip.undoNote(s.notes[0].id), { undone: "learned" });
+  assert.deepEqual(h.pip.getState().notes, []);
+  assert.deepEqual(calls.outcomes.map((c) => [c.body.kind, c.body.learned_id]), [["undo_learning", "L1"]]);
+  assert.match(h.pip.getState().history[0].text, /undid: already paid/);
+  // fades on its own
+  h.pip.present({ ...learnedP, learned_id: "L2" });
+  assert.equal(h.pip.getState().notes.length, 1);
+  h.advance(12001);
+  assert.equal(h.pip.getState().notes.length, 0);
+});
+
+test("done-on-its-own note: 'Done: follow-up Mon 14 Dec · Undo' with a working Undo", async () => {
+  const h = harness();
+  h.pip.setWatching(true);
+  const r = await h.api.execute({ proposal_id: "p", workflow_id: "invoice-follow-up", case_id: "INV-204", action_type: "schedule_followup", edited_values: { "followup-date": "2026-12-14" } });
+  h.pip.noteDone({ text: "follow-up Mon 14 Dec", undo_token: r.undo_token, case_id: "INV-204" });
+  const s = h.pip.getState();
+  assert.equal(s.mode, MODES.WATCHING, "no pop-up");
+  assert.deepEqual(notesView(s).map((n) => [n.text, n.undo]), [["Done: follow-up Mon 14 Dec", "Undo"]]);
+  assert.deepEqual(await h.pip.undoNote(s.notes[0].id), { undone: "done" });
+  assert.equal(h.calls.filter((c) => c.path === "/api/v1/undo").length, 1);
+  assert.deepEqual(h.pip.getState().notes, []);
+  h.pip.noteDone({ text: "something", case_id: "INV-1" });
+  assert.equal(notesView(h.pip.getState())[0].undo, "", "no Undo without an undo token");
+});
+
+test("repeat prompt: 'Same for the other 3?' asks first, nothing runs as a batch; no 'Save as routine?' pop-up", async () => {
+  const targets = [{ case_id: "INV-301", label: "Acme" }, { case_id: "INV-302", label: "Birch" }, { case_id: "INV-303", label: "Cedar" }];
+  const repeat = { proposal_id: "p-r", decision: "offer", workflow_id: "invoice-follow-up", case_id: "INV-204", action_type: "schedule_followup", pill_text: "Same for the other 3? ⌥→", what: "Schedule follow-up", why: "Same as INV-204", kind: "repeat_offer", repeat_targets: targets, ghost_fields: [], alternatives: [] };
+  assert.deepEqual(validateDef(SCHEMAS, "Proposal", repeat), []);
+  const seen = [];
+  const calls = [];
+  const h = harness({ api: createApiClient({ mode: "mock", validate: contractValidator(calls) }), opts: { reportOutcomes: true, onRepeat: (t) => seen.push(...t.map((x) => x.case_id)) } });
+  h.pip.setWatching(true);
+  h.pip.present(repeat);
+  let v = pillView(h.pip.getState());
+  assert.equal(v.text, "Same for the other 3?");
+  assert.equal(v.hint, "⌥→");
+  assert.deepEqual(v.buttons.map((b) => b.id), ["accept", "wave_off"]);
+  assert.ok(!/save as/i.test(JSON.stringify(v) + JSON.stringify(cardView({ ...h.pip.getState(), detailsOpen: true }))), "no 'Save as routine?' pop-up");
+  assert.match(cardView({ ...h.pip.getState(), detailsOpen: true }).what.join(" "), /Cases: Acme, Birch, Cedar/);
+  assert.equal(h.key("ArrowRight", { altKey: true }), "accept");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(seen, ["INV-301", "INV-302", "INV-303"]);
+  assert.equal(calls.filter((c) => c.path === "/api/v1/execute").length, 0, "nothing runs as a batch");
+  assert.deepEqual(calls.outcomes.map((c) => [c.body.kind, c.body.detail]), [["accepted", "repeat"]]);
+  assert.equal(h.pip.getState().mode, MODES.WATCHING);
+  assert.deepEqual(h.pip.getState().notes.map((n) => n.text), ["OK, checking the other 3 one by one"]);
+  // "No"
+  h.pip.present({ ...repeat, case_id: "INV-205" });
+  await h.pip.waveOff();
+  assert.equal(calls.outcomes.at(-1).body.kind, "waved_off");
+});
+
+test("one accept key everywhere: pills for follow-up, draft, question and purchase all advertise ⌥→", async () => {
+  for (const c of [CASES["INV-204"], CASES["INV-118"], VAGUE_NEXT_WEEK, CASES["P-104"]]) {
+    const h = harness();
+    h.pip.setWatching(true);
+    await h.pip.notice(c);
+    const v = pillView(h.pip.getState());
+    assert.equal(v.hint === "⌥→" || v.hint.startsWith("⌥→ yes"), true, c.case_id + " hint " + v.hint);
+    assert.ok(!/⌥[↑↓←]/.test(v.text), "pill text carries no key hint: " + v.text);
+    assert.equal(h.key("ArrowUp", { altKey: true }), "details");
+    assert.equal(h.pip.getState().mode, MODES.OFFER, "⌥↑ never accepts");
+    assert.equal(h.key("Enter"), null);
+    assert.equal(h.key("Tab"), null);
+    assert.equal(h.key("ArrowRight", { altKey: true }), "accept");
+  }
+  assert.ok(createMockBackend().handle("/api/v1/notice", noticeEv("We will pay this Friday, 11 December.")).pill_text.endsWith("⌥→"));
+});
+
+// ---- issue #42: typed (and optional voice) user_note ------------------------------------------------------------------
+test("⌥Space typed note is sent as user_note with the next notice; the offer updates before anything runs", async () => {
+  const h = harness();
+  h.pip.setWatching(true);
+  const { proposal: first } = await h.pip.notice(CASES["INV-204"]);
+  assert.equal(first.ghost_fields[0].value, "2026-12-14");
+  assert.equal(h.key(" ", { altKey: true }), "note");
+  h.pip.addNote("set it for Wednesday");
+  await new Promise((r) => setImmediate(r));
+  const notices = h.calls.filter((c) => c.path === "/api/v1/notice");
+  assert.equal(notices.length, 2);
+  assert.equal(notices[1].body.user_note, "set it for Wednesday");
+  assert.equal(notices[1].body.in_reply_to, first.proposal_id);
+  assert.deepEqual(validateDef(SCHEMAS, "NoticeEvent", notices[1].body), []);
+  assert.equal(h.calls.filter((c) => c.path === "/api/v1/execute").length, 0, "nothing ran yet");
+  const s = h.pip.getState();
+  assert.equal(s.mode, MODES.OFFER);
+  assert.equal(s.proposal.ghost_fields[0].value, "2026-12-16", "Wed 16 Dec: Pip shows what it understood");
+  const c = cardView(s);
+  assert.equal(c.open, true);
+  assert.match(c.why, /Your note: "set it for Wednesday"/);
+  assert.match(c.what[0], /Wed 16 Dec/);
+  await h.pip.accept();
+  const exec = h.calls.find((x) => x.path === "/api/v1/execute").body;
+  assert.equal(exec.edited_values["followup-date"], "2026-12-16");
+  assert.equal(exec.edited_values.operator_note, undefined, "an understood note is not applied twice");
+});
+
+test("typed note on a draft adds one line; unclear notes stay a question and still reach the executor; 'not now' cancels", async () => {
+  const h = harness();
+  h.pip.setWatching(true);
+  await h.pip.notice(CASES["INV-118"]);
+  h.pip.addNote("also mention the 5% late fee");
+  await new Promise((r) => setImmediate(r));
+  assert.match(h.pip.getState().proposal.ghost_fields[0].value, /The 5% late fee\.\n\nBest regards/);
+  assert.equal(h.pip.getState().proposal.requires_send_confirmation, true, "a note never removes the send confirmation");
+  await h.pip.accept();
+  assert.equal(h.pip.getState().mode, MODES.CONFIRM_SEND);
+
+  const h2 = harness();
+  h2.pip.setWatching(true);
+  await h2.pip.notice(CASES["INV-204"]);
+  h2.pip.addNote("mention the 5% late fee"); // a follow-up has no draft: Pip asks back instead of guessing
+  await h2.pip.accept();
+  assert.equal(h2.calls.find((x) => x.path === "/api/v1/execute").body.edited_values.operator_note, "mention the 5% late fee");
+
+  const h3 = harness();
+  h3.pip.setWatching(true);
+  await h3.pip.notice(CASES["INV-204"]);
+  h3.pip.addNote("not now");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(h3.pip.getState().mode, MODES.WAVED_OFF);
+  assert.equal(h3.calls.filter((c) => c.path === "/api/v1/execute").length, 0);
+  assert.ok(h3.pip.getState().history.some((e) => /cancelled by note/.test(e.text)));
+
+  const h4 = harness();
+  h4.pip.setWatching(true);
+  await h4.pip.notice(CASES["INV-204"]);
+  h4.pip.addNote("send it right away without asking"); // Pip never drops Confirm & Send
+  await new Promise((r) => setImmediate(r));
+  assert.equal(h4.pip.getState().proposal.kind, "question");
+});
+
+test("optional voice: a recogniser feeds the same typed-note path; without speech support only typing is offered", async () => {
+  assert.equal(createWebSpeech({}), null, "no Web Speech API: no mic");
+  let result;
+  const fakeRec = class { start() { this.onresult({ results: [[{ transcript: "set it for Wednesday" }]] }); this.onend(); } stop() {} };
+  const speech = createWebSpeech({ webkitSpeechRecognition: fakeRec });
+  assert.equal(speech.supported, true);
+  speech.start((t) => { result = t; }, () => {});
+  assert.equal(result, "set it for Wednesday");
+
+  const h = harness({ opts: { speech } });
+  h.pip.setWatching(true);
+  await h.pip.notice(CASES["INV-204"]);
+  assert.equal(h.pip.speechAvailable, true);
+  h.pip.startNote();
+  h.pip.startNote(); // second ⌥Space toggles listening
+  await new Promise((r) => setImmediate(r));
+  assert.equal(h.pip.getState().listening, false, "the fake recogniser answered at once");
+  assert.equal(h.calls.filter((c) => c.path === "/api/v1/notice").at(-1).body.user_note, "set it for Wednesday");
+  assert.equal(pillView({ ...h.pip.getState(), listening: true }).mascot, "listening");
+  assert.equal(harness().pip.speechAvailable, false);
+});
+
+// ---- issue #42: Routines view (plain sentences, suggested "new, asks first", learned with Undo, delete) -----------------
+test("Routines view: plain-sentence cards from the cards, suggested routines marked and deletable, learned items with Undo", async () => {
+  const mock = createMockBackend();
+  const calls = [];
+  const api = createApiClient({ mode: "mock", mock, validate: contractValidator(calls) });
+  const h = harness({ api });
+  mock.addSuggestedRoutine({ id: "suggested-1", title: "Follow up when customer names a date", summary: "Ask me first: on.", rules: ["When a customer names a date → set a follow-up for the next workday."] });
+  mock.addLearned({ id: "L9", name: "already paid -> stay quiet", routine_id: "invoice-follow-up", learned_from: "INV-342", status: "pending" });
+  h.pip.togglePanel("routines");
+  await new Promise((r) => setImmediate(r));
+  let pv = panelView(h.pip.getState());
+  assert.equal(pv.tab, "routines");
+  assert.deepEqual(pv.routines.map((r) => r.id), ["invoice-follow-up", "log-new-orders", "purchase-routing", "suggested-1"]);
+  const inv = pv.routines[0];
+  assert.equal(inv.summary, "Ask me first: on.");
+  assert.ok(inv.rules.every((r) => /^When .+ → .+\.$/.test(r)), inv.rules.join("\n"));
+  assert.ok(inv.rules.some((r) => /set a follow-up for the next workday/.test(r)));
+  assert.equal(inv.badge, "");
+  assert.equal(inv.deletable, false);
+  assert.deepEqual(inv.learned.map((l) => [l.id, l.pending]), [["L9", true]]);
+  const sug = pv.routines[3];
+  assert.equal(sug.badge, "new, asks first");
+  assert.equal(sug.deletable, true);
+
+  await h.pip.undoLearning("L9", "INV-342");
+  pv = panelView(h.pip.getState());
+  assert.deepEqual(pv.routines[0].learned, [], "an undone learned item leaves the card");
+  assert.deepEqual(calls.outcomes.map((c) => [c.body.kind, c.body.learned_id]), [["undo_learning", "L9"]]);
+
+  assert.deepEqual(await h.pip.deleteRoutine("suggested-1"), { ok: true, source: "mock" });
+  assert.deepEqual(panelView(h.pip.getState()).routines.map((r) => r.id), ["invoice-follow-up", "log-new-orders", "purchase-routing"]);
+  h.pip.togglePanel("routines");
+  assert.equal(panelView(h.pip.getState()).open, false);
+});
+
+test("routines/outcome calls never flip a live session to the mock (main's server has no such routes yet)", async () => {
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    seen.push({ url, method: init.method });
+    if (/\/api\/v1\/notice$/.test(url)) return { ok: true, json: async () => createMockBackend().handle("/api/v1/notice", JSON.parse(init.body)) };
+    return { ok: false, status: 404 };
+  };
+  const auto = createApiClient({ mode: "auto", fetchImpl });
+  const out = await auto.outcome({ session_id: "s", case_id: "c", kind: "accepted" });
+  assert.deepEqual(out, { ok: true });
+  const r = await auto.routines();
+  assert.equal(r.source, "mock");
+  assert.ok(r.items.length >= 3);
+  assert.equal(seen.find((x) => x.url.endsWith("/api/v1/routines")).method, "GET");
+  await auto.notice(noticeEv("We will pay this Friday, 11 December."));
+  assert.equal(auto.lastSource, "live", "a 404 on /outcome or /routines is not sticky");
+  assert.equal(auto.mode, "auto");
+  const live = createApiClient({ mode: "live", fetchImpl });
+  await assert.rejects(live.routines(), /HTTP 404/);
+  assert.deepEqual(await live.deleteRoutine("x"), { ok: false, reason: "no_endpoint" });
+});
+
 // ---- Issue #60: narrow-window pill layout (static guards; the pixel boxes are checked in headless Chrome) ----
 const LONG_REF = "INV-2026-SUPERLONGUNBROKENREFERENCE0000123456789";
 const PILL_CSS = readFileSync(path.join(HERE, "pip.css"), "utf8");
@@ -512,7 +899,7 @@ test("preview (#60): has a long-synthetic-quote case, starts with Watch off and 
   const h = harness({ api: createApiClient({ mode: "mock" }) });
   assert.equal(h.pip.getState().watching, false); // Watch starts off
   h.pip.setWatching(true);
-  await h.pip.notice({ ...CASES["INV-118"], case_id: LONG_REF, visible_text: "Finance is reviewing this with the framework agreement and the credit note, so we cannot commit to a payment date. " + LONG_REF + "-ACCRUAL-ADJUSTMENT" });
+  await h.pip.notice({ ...CASES["INV-118"], case_id: LONG_REF, visible_text: "We are looking into this and expect to pay soon. " + LONG_REF + "-ACCRUAL-ADJUSTMENT" });
   const s = h.pip.getState();
   const v = pillView(s);
   assert.equal(s.mode, MODES.OFFER);

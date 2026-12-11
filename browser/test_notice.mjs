@@ -25,7 +25,7 @@ const followupProposal = (caseId = "INV-204") => ({
   playbook_version: 1,
   case_id: caseId,
   action_type: "schedule_followup",
-  pill_text: "Follow up " + caseId + "? ⌥↑",
+  pill_text: "Follow up " + caseId + "? ⌥→",
   what: "Schedule follow-up: Mon 14 Dec (2026-12-14)",
   why: "Reply names a payment date -> follow up next workday",
   evidence_quote: FRIDAY,
@@ -39,7 +39,7 @@ const draftProposal = (caseId = "INV-118") => ({
   ...followupProposal(caseId),
   proposal_id: "prop-2",
   action_type: "draft_reminder",
-  pill_text: "Draft reminder " + caseId + "? ⌥↑",
+  pill_text: "Draft reminder " + caseId + "? ⌥→",
   evidence_quote: VAGUE,
   requires_send_confirmation: true,
   ghost_fields: [{ field_id: "reminder-draft", label: "Reminder draft", value: "Hi Alder Studio,\n\nCould you share the payment date?\n\nBest regards," }],
@@ -63,7 +63,7 @@ function makeFetch({
 } = {}) {
   const calls = [];
   const impl = async (url, init) => {
-    const body = JSON.parse(init.body);
+    const body = init.body ? JSON.parse(init.body) : null;
     calls.push({ url, body });
     if (fail) throw new TypeError("fetch failed");
     const path = new URL(url).pathname.replace(/^.*(\/api\/v1\/)/, "$1");
@@ -547,9 +547,12 @@ test("INV-204 joined flow: quote + source, 14 Dec preview in the real date field
   assert.equal(mode(env), "offer", "editing the ghost does not withdraw the offer");
 
   const tab = key(env.desk.date, "Tab");
-  assert.equal(tab.defaultPrevented, true);
+  assert.equal(tab.defaultPrevented, false, "Tab keeps its normal meaning: ⌥→ is the ONE accept key");
+  assert.equal(mode(env), "offer");
+  const accept = key(env.desk.date, "ArrowRight", { altKey: true });
+  assert.equal(accept.defaultPrevented, true);
   assert.equal(mode(env), "running");
-  key(env.desk.date, "Tab", { repeat: true }); // held key
+  key(env.desk.date, "ArrowRight", { altKey: true, repeat: true }); // held key
   key(env.desk.date, "ArrowRight", { altKey: true }); // second approval while the run is in flight
   await flush();
   const execs = env.fetchApi.of("/api/v1/execute");
@@ -645,7 +648,8 @@ test("launcher API location is preserved for every endpoint", async () => {
   await readReplyAndWait(env);
   await env.ctl.accept();
   await env.ctl.undo();
-  assert.equal(fetchApi.calls.length, 3);
+  const core = fetchApi.calls.filter((c) => !c.url.endsWith("/api/v1/outcome")); // outcomes are best-effort side reports
+  assert.equal(core.length, 3);
   for (const c of fetchApi.calls) assert.ok(c.url.startsWith("http://10.1.2.3:9123/pip/api/v1/"), c.url);
   const w = createDesk();
   const viaWindow = mountPipBrowser({ doc: w.doc, win: { PIP_API_URL: "http://127.0.0.1:8123" }, fetchImpl: fetchApi.impl });
@@ -769,12 +773,13 @@ test("keyboard: preview keys, desktop ⌥ keys, and nothing while Pip is hidden"
   assert.equal(keyAction(offer, k("ArrowRight", { altKey: true })), "accept");
   assert.equal(keyAction(offer, k("Escape")), "wave_off");
   assert.equal(keyAction(offer, k("Tab")), null, "Tab does nothing until the preview is open");
-  assert.equal(keyAction(preview, k("Tab")), "accept");
-  assert.equal(keyAction(preview, k("Tab", { shiftKey: true })), null);
-  assert.equal(keyAction(preview, k("Enter")), "accept");
-  assert.equal(keyAction(preview, k("Enter", {}, "TEXTAREA")), null, "Enter in the draft stays a newline");
-  assert.equal(keyAction(preview, k("Enter", { metaKey: true }, "TEXTAREA")), "accept");
-  assert.equal(keyAction(preview, k("Enter", {}, "BUTTON")), null, "Enter on a button is the button's own job");
+  // ONE accept key everywhere (⌥→): Tab / Enter keep their normal meaning, also while the preview is open.
+  assert.equal(keyAction(preview, k("Tab")), null);
+  assert.equal(keyAction(preview, k("Enter")), null);
+  assert.equal(keyAction(preview, k("Enter", { metaKey: true }, "TEXTAREA")), null);
+  assert.equal(keyAction(preview, k("ArrowRight", { altKey: true })), "accept");
+  assert.equal(keyAction(preview, k("ArrowUp", { altKey: true })), "details", "⌥↑ only opens details, it never accepts");
+  assert.equal(keyAction(preview, k(" ", { altKey: true })), "note");
   assert.equal(keyAction(preview, k("Escape")), "dismiss");
   assert.equal(keyAction(preview, k("ArrowLeft", { altKey: true })), "wave_off");
   assert.equal(keyAction({ mode: "confirm_send" }, k("Escape")), "wave_off", "Esc = keep draft in Confirm & Send");
@@ -824,7 +829,7 @@ test("#59 cleared date (INV-204): card shows the empty field, cue appears, every
   assert.match(cardText(env.desk), /Follow-up date: \(empty\)/);
   assert.deepEqual(cueTexts(env.desk), ["Enter a valid follow-up date before running."]);
 
-  key(env.desk.date, "Tab");
+  key(env.desk.date, "ArrowRight", { altKey: true });
   await flush();
   key(env.desk.date, "Enter");
   key(env.desk.date, "ArrowRight", { altKey: true });
@@ -868,7 +873,7 @@ test("#59 invalid date (not a real calendar day / before the desk minimum) block
   for (const bad of ["2026-02-31", "2026-12-01", "tomorrow"]) {
     env.desk.date.value = bad;
     env.desk.date.fire("input");
-    key(env.desk.date, "Tab");
+    key(env.desk.date, "ArrowRight", { altKey: true });
     await flush();
     assert.equal(execCount(env), 0, bad);
     assert.equal(mode(env), "offer");
@@ -883,7 +888,7 @@ test("#59 correction after clearing: valid edit shows in the review, one approva
   env.ctl.openDetails();
   env.desk.date.value = "";
   env.desk.date.fire("input");
-  key(env.desk.date, "Tab");
+  key(env.desk.date, "ArrowRight", { altKey: true });
   await flush();
   assert.equal(execCount(env), 0);
   env.desk.date.value = "2026-12-16";
@@ -891,8 +896,8 @@ test("#59 correction after clearing: valid edit shows in the review, one approva
   assert.match(cardText(env.desk), /Follow-up date: 2026-12-16/, "review shows the value that will be submitted");
   assert.match(cardText(env.desk), /Schedule follow-up/);
   assert.deepEqual(cueTexts(env.desk), [], "cue disappears after a valid edit");
-  key(env.desk.date, "Tab");
-  key(env.desk.date, "Tab", { repeat: true });
+  key(env.desk.date, "ArrowRight", { altKey: true });
+  key(env.desk.date, "ArrowRight", { altKey: true, repeat: true });
   await flush();
   const execs = env.fetchApi.of("/api/v1/execute");
   assert.equal(execs.length, 1);
@@ -981,6 +986,326 @@ test("desktop preview stays usable for P-104 (separate page, same mascot UI)", (
   assert.match(html, /mountPip\(pip\)/);
 });
 
+
+// ---- 10. issue #42: trust notes, fallback mocks that read the routine cards, one accept key -----------------
+const ev42 = (visibleText, o = {}) => buildNoticeEvent({ sessionId: "s", caseId: "INV-204", caseTitle: "Fern Workshop", visibleText, replyVisible: true, idleMs: 700, userTyping: false, ...o });
+const silentFixture = (caseId, extra = {}) => ({
+  proposal_id: "prop-s", decision: "stay_silent", reason_silent: "payment_already_made", workflow_id: "invoice-follow-up", playbook_version: 2, case_id: caseId,
+  action_type: "none", pill_text: "", what: "", why: "says already paid", evidence_quote: "We paid this on Tuesday", source_summary: "", confidence: 0,
+  ghost_fields: [], requires_send_confirmation: false, alternatives: [], kind: "held_back", held_back_reason: "says already paid", ...extra,
+});
+const questionFixture = (caseId = "INV-118") => ({
+  ...draftProposal(caseId), proposal_id: "prop-q", kind: "question", pill_text: "No exact day. Draft reminder? ⌥→", alternatives: ["Schedule follow-up"],
+  why: "Not sure, please check: Reply gives timing but no exact day",
+});
+const panelEl = (desk) => q(desk, ".pip-panel");
+const toolBtn = (desk, name) => q(desk, ".pip-tools").all().find((n) => n.dataset.panel === name);
+const noteLines = (desk) => q(desk, ".pip-notes").all().filter((n) => String(n.className).includes("pip-note-text")).map((n) => n.textContent);
+const noteUndo = (desk) => q(desk, ".pip-notes").all().find((n) => n.dataset.action === "undo_note");
+
+test("fallback mock reads the routine cards: paid and resend stay silent, dates are the real next workday", () => {
+  const paid = mockNotice(ev42("We paid this on Tuesday, can you check?"));
+  assert.equal(paid.decision, "stay_silent");
+  assert.equal(paid.reason_silent, "payment_already_made");
+  assert.equal(paid.why, "says already paid");
+  assert.equal(paid.kind, "held_back");
+  assert.deepEqual(paid.ghost_fields, []);
+  assertValid("Proposal", paid);
+
+  const resend = mockNotice(ev42("Can you resend the invoice? We can't find it."));
+  assert.equal(resend.decision, "stay_silent");
+  assert.equal(resend.reason_silent, "not_a_payment_reply");
+  assertValid("Proposal", resend);
+  assert.equal(mockNotice(ev42("Please resend the invoice, then we will pay on 18 December.")).reason_silent, "not_a_payment_reply", "a request beats a date");
+  assert.equal(mockNotice(ev42("The invoice was not paid yet, we will pay on 18 Dec.")).action_type, "schedule_followup", "never_if: 'not paid' is not 'already paid'");
+
+  const fri = mockNotice(ev42(FRIDAY));
+  assert.equal(fri.ghost_fields[0].value, "2026-12-14");
+  assert.match(fri.what, /Mon 14 Dec/);
+  const later = mockNotice(ev42("We will pay on 18 December."));
+  assert.equal(later.ghost_fields[0].value, "2026-12-21", "the date is parsed, not always Mon 14 Dec");
+  assert.match(later.what, /Mon 21 Dec/);
+  assertValid("Proposal", later);
+  assert.equal(mockNotice(ev42("We will pay on 2 December.")).reason_silent, "date_in_past");
+  assert.equal(mockNotice(ev42(FRIDAY), { today: "2026-12-15" }).reason_silent, "date_in_past", "today is injectable");
+
+  assert.equal(mockNotice(ev42(VAGUE)).action_type, "draft_reminder");
+  const next = mockNotice(ev42("We will pay next week."));
+  assert.equal(next.kind, "question", "always_ask options come back as a question");
+  assert.equal(next.decision, "offer");
+  assert.ok(next.alternatives.includes("Schedule follow-up"));
+  assert.ok(next.pill_text.endsWith("⌥→"), "one accept key in every pill: " + next.pill_text);
+  assertValid("Proposal", next);
+  assert.ok(!/⌥↑/.test(fri.pill_text + later.pill_text + next.pill_text));
+});
+
+test("silence stays silent on screen: stay_silent goes to History only, never a note or a pill", async () => {
+  const env = mount({ fetchApi: makeFetch({ notice: (b) => silentFixture(b.case_id) }) });
+  await readReplyAndWait(env);
+  assert.equal(pillVisible(env.desk), false, "no pill");
+  assert.equal(cardVisible(env.desk), false, "no card");
+  assert.deepEqual(noteLines(env.desk), [], "no 'held back' note");
+  assert.equal(mode(env), "watching");
+  const hist = env.ctl.getState().history;
+  assert.equal(hist.length, 1);
+  assert.equal(hist[0].text, "stayed quiet: says already paid");
+  assert.equal(panelEl(env.desk).hidden, true, "History is closed until the person opens it");
+  assert.match(toolBtn(env.desk, "history").textContent, /History \(1\)/);
+
+  toolBtn(env.desk, "history").fire("click");
+  assert.equal(panelEl(env.desk).hidden, false);
+  assert.ok(panelEl(env.desk).all().some((n) => n.textContent === "INV-204 · stayed quiet: says already paid"));
+  toolBtn(env.desk, "history").fire("click");
+  assert.equal(panelEl(env.desk).hidden, true);
+});
+
+test("History skips local guards (typing, idle, waved off) and screen-not-ready reasons", async () => {
+  const env = mount({ fetchApi: makeFetch({ notice: (b) => silentFixture(b.case_id, { reason_silent: "reply_not_visible", why: "reply not open yet", held_back_reason: "reply not open yet" }) }) });
+  await readReplyAndWait(env);
+  assert.deepEqual(env.ctl.getState().history, []);
+});
+
+test("question pill: the safe option is worded as a question, alternatives are clickable choices", async () => {
+  const desk = createDesk({ caseId: "INV-118", name: "Alder Studio", reply: VAGUE });
+  const fetchApi = makeFetch({
+    notice: () => questionFixture(),
+    execute: (b) => ({ ...receiptFor(b, b.action_type === "draft_reminder" ? "awaiting_send_confirmation" : "done"), confirm_send_prompt: b.action_type === "draft_reminder" ? "Reminder email for INV-118 is ready. Confirm & Send?" : null }),
+  });
+  const env = mount({ desk, fetchApi });
+  await readReplyAndWait(env);
+  assert.match(pillText(desk), /No exact day\. Draft reminder\?/);
+  const choices = pillEl(desk).children.filter((c) => c.dataset.action === "choose");
+  assert.deepEqual(choices.map((c) => c.textContent), ["Yes", "Schedule follow-up"]);
+  assert.deepEqual(pillButtons(desk), ["choose", "choose", "wave_off"]);
+  assert.match(pillText(desk), /⌥→/);
+
+  choices[1].fire("click"); // pick the alternative
+  await flush();
+  const exec = fetchApi.of("/api/v1/execute");
+  assert.equal(exec.length, 1);
+  assert.equal(exec[0].body.action_type, "schedule_followup");
+  assert.deepEqual(exec[0].body.edited_values, {}, "the safe default's ghost values are not sent for an alternative");
+  assertValid("ExecutionRequest", exec[0].body);
+  assert.equal(desk.body.value, "", "nothing was written into the draft field");
+  assert.equal(mode(env), "done");
+});
+
+test("question pill: the default choice runs the safe option", async () => {
+  const desk = createDesk({ caseId: "INV-118", name: "Alder Studio", reply: VAGUE });
+  const fetchApi = makeFetch({ notice: () => questionFixture(), execute: (b) => ({ ...receiptFor(b, "awaiting_send_confirmation"), confirm_send_prompt: "ready" }) });
+  const env = mount({ desk, fetchApi });
+  await readReplyAndWait(env);
+  pillEl(desk).children.find((c) => c.dataset.action === "choose" && c.dataset.index === "-1").fire("click");
+  await flush();
+  assert.equal(fetchApi.of("/api/v1/execute")[0].body.action_type, "draft_reminder");
+  assert.equal(mode(env), "confirm_send", "a draft still waits for Confirm & Send");
+});
+
+test("learned note: 'Learned: already paid -> stay quiet · Undo' is a quiet line with a working Undo (no pop-up)", async () => {
+  const learned = { ...silentFixture("INV-342"), kind: "learned_note", learned_id: "L1", what: "Learned: already paid -> stay quiet", pill_text: "Learned: already paid -> stay quiet", why: "learned" };
+  const fetchApi = makeFetch({ notice: () => learned });
+  const env = mount({ fetchApi });
+  await readReplyAndWait(env);
+  assert.equal(mode(env), "watching", "no mascot peek, no pill");
+  assert.equal(pillVisible(env.desk), false);
+  assert.deepEqual(noteLines(env.desk), ["Learned: already paid -> stay quiet"]);
+  assert.equal(noteUndo(env.desk).textContent, "· Undo");
+  noteUndo(env.desk).fire("click");
+  await flush();
+  assert.deepEqual(noteLines(env.desk), []);
+  const outs = fetchApi.of("/api/v1/outcome");
+  assert.equal(outs.length, 1);
+  assert.equal(outs[0].body.kind, "undo_learning");
+  assert.equal(outs[0].body.learned_id, "L1");
+  assertValid("OutcomeEvent", outs[0].body);
+  assert.ok(env.ctl.getState().history.some((h) => h.kind === "undone" && /already paid/.test(h.text)));
+});
+
+test("done-on-its-own note: 'Done: follow-up Mon 14 Dec · Undo' with a working Undo (no pop-up)", async () => {
+  const env = mount();
+  env.ctl.noteDone({ text: "follow-up Mon 14 Dec", undo_token: "u-9", case_id: "INV-204" });
+  assert.deepEqual(noteLines(env.desk), ["Done: follow-up Mon 14 Dec"]);
+  assert.equal(pillVisible(env.desk), false);
+  assert.equal(mode(env), "watching");
+  noteUndo(env.desk).fire("click");
+  await flush();
+  assert.deepEqual(noteLines(env.desk), []);
+  assert.ok(env.ctl.getState().history.some((h) => h.kind === "undone" && /follow-up Mon 14 Dec/.test(h.text)));
+  assert.equal(env.fetchApi.of("/api/v1/undo").length, 0, "a simulated action is undone locally, never over the network");
+  env.ctl.noteDone({ text: "no token", case_id: "INV-1" });
+  assert.equal(noteUndo(env.desk), undefined, "no Undo without an undo token");
+  await env.clock.advance(13000);
+  assert.deepEqual(noteLines(env.desk), [], "quiet notes fade on their own");
+});
+
+test("repeat prompt: 'Same for the other 3?' asks once, nothing runs as a batch, no 'Save as routine?' pop-up", async () => {
+  const repeat = {
+    ...followupProposal("INV-204"), proposal_id: "prop-r", kind: "repeat_offer", action_type: "schedule_followup", pill_text: "Same for the other 3? ⌥→", ghost_fields: [],
+    repeat_targets: [{ case_id: "INV-301", label: "Acme" }, { case_id: "INV-302", label: "Birch" }, { case_id: "INV-303", label: "Cedar" }],
+  };
+  assertValid("Proposal", repeat);
+  const seen = [];
+  const fetchApi = makeFetch({ notice: () => repeat });
+  const env = mount({ fetchApi, reportOutcomes: true, onRepeat: (targets) => seen.push(...targets.map((x) => x.case_id)) });
+  await readReplyAndWait(env);
+  assert.match(pillText(env.desk), /Same for the other 3\?/);
+  assert.deepEqual(pillButtons(env.desk), ["accept", "wave_off"]);
+  assert.ok(!/save as/i.test(pillText(env.desk) + cardText(env.desk)), "no 'Save as routine?' pop-up");
+  key(env.desk.read, "ArrowRight", { altKey: true });
+  await flush();
+  assert.deepEqual(seen, ["INV-301", "INV-302", "INV-303"]);
+  assert.equal(fetchApi.of("/api/v1/execute").length, 0, "nothing runs as a batch");
+  const outs = fetchApi.of("/api/v1/outcome");
+  assert.equal(outs[0].body.kind, "accepted");
+  assert.equal(outs[0].body.detail, "repeat");
+  assert.deepEqual(noteLines(env.desk), ["OK, checking the other 3 one by one"]);
+  assert.equal(mode(env), "watching");
+});
+
+test("repeat prompt: 'No' waves it off and reports waved_off", async () => {
+  const repeat = { ...followupProposal("INV-204"), kind: "repeat_offer", pill_text: "Same for the other 2? ⌥→", ghost_fields: [], repeat_targets: [{ case_id: "INV-301", label: "Acme" }, { case_id: "INV-302", label: "Birch" }] };
+  const fetchApi = makeFetch({ notice: () => repeat });
+  const env = mount({ fetchApi, reportOutcomes: true });
+  await readReplyAndWait(env);
+  pillButton(env.desk, "wave_off").fire("click");
+  await flush();
+  assert.equal(fetchApi.of("/api/v1/outcome")[0].body.kind, "waved_off");
+  assert.equal(mode(env), "waved_off");
+});
+
+test("one accept key everywhere: every pill advertises ⌥→, ⌥↑ only opens details, Tab/Enter are never accept", async () => {
+  for (const proposal of [followupProposal(), draftProposal("INV-118"), questionFixture()]) {
+    const env = mount({ desk: createDesk({ caseId: proposal.case_id }), fetchApi: makeFetch({ notice: () => proposal }) });
+    await readReplyAndWait(env);
+    assert.match(pillText(env.desk), /⌥→/);
+    assert.ok(!/⌥↑/.test(pillText(env.desk)), "no second accept hint");
+    assert.equal(key(env.desk.read, "ArrowUp", { altKey: true }).defaultPrevented, true);
+    assert.equal(mode(env), "offer", "⌥↑ never accepts");
+    key(env.desk.date, "Tab");
+    key(env.desk.date, "Enter");
+    assert.equal(mode(env), "offer", "Tab / Enter never accept");
+    key(env.desk.read, "ArrowRight", { altKey: true });
+    await flush();
+    assert.notEqual(mode(env), "offer", "⌥→ accepts");
+    env.ctl.destroy();
+  }
+});
+
+test("typed user_note (⌥Space): sent with the next notice, the offer updates BEFORE anything runs", async () => {
+  const seen = [];
+  const fetchApi = makeFetch({
+    notice: (b) => {
+      seen.push(b);
+      if (!b.user_note) return followupProposal(b.case_id);
+      return {
+        ...followupProposal(b.case_id), proposal_id: "prop-2", what: "Schedule follow-up: Wed 16 Dec (your note)", why: 'Your note: "set it for Wednesday" → date → Wed 16 Dec',
+        source_summary: "From 2 past runs · Changed by your note", ghost_fields: [{ field_id: "followup-date", label: "Follow-up date", value: "2026-12-16" }],
+      };
+    },
+  });
+  const env = mount({ fetchApi });
+  await readReplyAndWait(env);
+  assert.equal(key(env.desk.read, " ", { altKey: true }).defaultPrevented, true);
+  assert.equal(env.ctl.getState().noteEditing, true);
+  env.ctl.addNote("set it for Wednesday");
+  await flush();
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1].user_note, "set it for Wednesday");
+  assert.equal(seen[1].in_reply_to, "prop-1");
+  assertValid("NoticeEvent", seen[1]);
+  assert.equal(env.fetchApi.of("/api/v1/execute").length, 0, "nothing ran yet");
+  assert.equal(mode(env), "offer");
+  assert.equal(env.desk.date.value, "2026-12-16", "the real field shows what Pip understood");
+  assert.match(cardText(env.desk), /Your note: "set it for Wednesday"/);
+  assert.match(cardText(env.desk), /Wed 16 Dec/);
+  await env.ctl.accept();
+  const exec = env.fetchApi.of("/api/v1/execute")[0].body;
+  assert.equal(exec.edited_values["followup-date"], "2026-12-16");
+  assert.equal(exec.edited_values.operator_note, undefined, "an understood note is not applied twice");
+});
+
+test("typed user_note: a note Pip does not understand stays a question and still reaches the executor; 'not now' cancels", async () => {
+  let reply = "question";
+  const fetchApi = makeFetch({
+    notice: (b) => {
+      if (!b.user_note) return followupProposal(b.case_id);
+      return reply === "question" ? { ...followupProposal(b.case_id), kind: "question", why: "I can change the date, the draft text, the queue, or cancel. What should change?" }
+        : silentFixture(b.case_id, { reason_silent: "user_cancelled", why: "cancelled, as you asked", held_back_reason: "cancelled, as you asked" });
+    },
+  });
+  const env = mount({ fetchApi });
+  await readReplyAndWait(env);
+  env.ctl.addNote("mention the 5% late fee");
+  await env.ctl.accept();
+  assert.equal(env.fetchApi.of("/api/v1/execute")[0].body.edited_values.operator_note, "mention the 5% late fee");
+
+  const env2 = mount({ fetchApi: makeFetch({ notice: (b) => (b.user_note ? silentFixture(b.case_id, { reason_silent: "user_cancelled", why: "cancelled, as you asked" }) : followupProposal(b.case_id)) }), desk: createDesk() });
+  await readReplyAndWait(env2);
+  env2.ctl.addNote("not now");
+  await flush();
+  assert.equal(mode(env2), "waved_off");
+  assert.equal(env2.fetchApi.of("/api/v1/execute").length, 0);
+  assert.ok(env2.ctl.getState().history.some((h) => /cancelled by note/.test(h.text)));
+});
+
+test("optional voice note: a fake recogniser feeds the same user_note path; no mic without speech support", async () => {
+  const seen = [];
+  const speech = { supported: true, start(onText) { seen.push("start"); this.onText = onText; }, stop() { seen.push("stop"); } };
+  const fetchApi = makeFetch({ notice: (b) => (b.user_note ? { ...followupProposal(b.case_id), why: 'Your note: "' + b.user_note + '" → date → Wed 16 Dec' } : followupProposal(b.case_id)) });
+  const env = mount({ fetchApi, speech });
+  await readReplyAndWait(env);
+  assert.equal(env.ctl.speechAvailable, true);
+  env.ctl.startNote();
+  env.ctl.startNote(); // second ⌥Space toggles listening
+  assert.equal(env.ctl.getState().listening, true);
+  assert.equal(q(env.desk, ".pip-dock").dataset.mascot, "listening");
+  speech.onText("set it for Wednesday");
+  await flush();
+  assert.equal(env.ctl.getState().listening, false);
+  assert.equal(fetchApi.of("/api/v1/notice").at(-1).body.user_note, "set it for Wednesday");
+
+  const plain = mount({ speech: null });
+  assert.equal(plain.ctl.speechAvailable, false, "headless / unsupported: typed notes only");
+});
+
+test("Routines view: plain-sentence cards, suggested routines marked 'new, asks first' and deletable, learned items with Undo", async () => {
+  const env = mount({ fetchApi: makeFetch() });
+  const store = env.ctl.client.mockStore;
+  store.addSuggestedRoutine({ id: "suggested-1", title: "Follow up when customer names a date", summary: "Ask me first: on.", rules: ["When a customer names a payment date → set a follow-up for the next workday."] });
+  store.addLearned({ id: "L9", name: "already paid -> stay quiet", routine_id: "invoice-follow-up", learned_from: "INV-342", status: "pending" });
+  toolBtn(env.desk, "routines").fire("click");
+  await flush();
+  const text = () => panelEl(env.desk).all().map((n) => n.textContent);
+  assert.equal(panelEl(env.desk).hidden, false);
+  assert.ok(text().includes("Invoice follow-up"));
+  assert.ok(text().some((x) => /^When .* → set a follow-up for the next workday\.$/.test(x)), "plain-sentence rule");
+  assert.ok(text().includes("Offline demo data (mock)."));
+  const card = (id) => panelEl(env.desk).all().find((n) => n.dataset.routine === id);
+  assert.ok(card("suggested-1").all().some((n) => n.textContent === "new, asks first"));
+  assert.ok(card("invoice-follow-up").all().some((n) => /Learned: already paid -> stay quiet \(new\)/.test(n.textContent)));
+  assert.ok(!card("invoice-follow-up").all().some((n) => n.dataset.action === "delete_routine"), "only suggested routines are deletable");
+
+  card("invoice-follow-up").all().find((n) => n.dataset.action === "undo_learning").fire("click");
+  await flush();
+  const outs = env.fetchApi.of("/api/v1/outcome");
+  assert.equal(outs.at(-1).body.kind, "undo_learning");
+  assert.equal(outs.at(-1).body.learned_id, "L9");
+  assert.ok(!text().some((x) => /already paid -> stay quiet/.test(x)), "undone item leaves the card");
+
+  card("suggested-1").all().find((n) => n.dataset.action === "delete_routine").fire("click");
+  await flush();
+  assert.equal(card("suggested-1"), undefined, "suggested routine deleted");
+});
+
+test("outcome reports are opt-in: by default accept / wave-off / undo send only notice, execute, confirm-send, undo (desktop-shell and main's server allow no more)", async () => {
+  const fetchApi = makeFetch();
+  const env = mount({ fetchApi });
+  await readReplyAndWait(env);
+  pillButton(env.desk, "wave_off").fire("click");
+  await flush();
+  assert.deepEqual(fetchApi.of("/api/v1/outcome"), []);
+});
+
 // ---- 11. issue #73: the card and the inline cue follow the FIRST input event (document capture runs first) ----
 /** What a user does in a browser: the value changes, then ONE bubbling input event (typing, paste, cut, clear). */
 const userSets = (el, value, inputType = "insertText") => { el.value = value; return el.fire("input", { inputType }); };
@@ -1023,7 +1348,8 @@ test("#73 INV-204: clearing the date refreshes both card lines and shows the cue
   assert.ok(env.desk.date.classList.contains("pip-ghost-invalid"));
   assert.equal(execCount(env), 0);
 
-  key(env.desk.date, "Tab");
+  key(env.desk.date, "Tab"); // #42: Tab keeps its normal meaning and never approves
+  key(env.desk.date, "ArrowRight", { altKey: true }); // ⌥→ is the one accept key: blocked by the #65 guard
   await env.ctl.accept();
   await flush();
   assert.equal(execCount(env), 0, "#65 guard: an invalid edit makes zero execute requests");
@@ -1041,7 +1367,7 @@ test("#73 INV-204: entering 17 Dec updates heading AND field line, drops the cue
   assert.deepEqual(cueTexts(env.desk), [], "cue is removed once corrected");
   assert.ok(!env.desk.date.classList.contains("pip-ghost-invalid"));
   assert.equal(execCount(env), 0, "nothing is sent before approval");
-  key(env.desk.date, "Tab");
+  key(env.desk.date, "ArrowRight", { altKey: true });
   await flush();
   const execs = env.fetchApi.of("/api/v1/execute");
   assert.equal(execs.length, 1);

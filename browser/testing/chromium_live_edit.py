@@ -108,10 +108,11 @@ def main():
             assert page.evaluate("document.querySelector('.pip-edit-cue').parentElement.id") == "follow"
             assert page.evaluate("document.querySelector('.pip-card blockquote').textContent") == quote0, "quote must stay separate"
             page.screenshot(path="/tmp/issue73-inv204-cleared.png")
-            page.keyboard.press("Tab")  # blocked: must not execute
+            page.keyboard.press("Tab")  # #42: Tab never approves
+            page.keyboard.press("Alt+ArrowRight")  # the one accept key: blocked by the #65 guard
             page.wait_for_timeout(300)
             assert count("/api/v1/execute") == 0, requests
-            results.append("INV-204 cleared: card+cue refreshed on first input, Tab -> 0 execute")
+            results.append("INV-204 cleared: card+cue refreshed on first input, Alt+Right -> 0 execute")
             # 3. type 17 Dec (mm/dd/yyyy segments), the card must follow
             page.evaluate("document.activeElement.blur()")  # focus restarts on the month segment
             page.focus("#date")
@@ -154,9 +155,10 @@ def main():
             page.screenshot(path="/tmp/issue73-inv118-cleared.png")
             page.keyboard.press("Control+Enter")
             page.keyboard.press("Tab")
+            page.keyboard.press("Alt+ArrowRight")  # blocked by the #65 guard
             page.wait_for_timeout(300)
             assert count("/api/v1/execute") == before, "blank draft must not execute"
-            results.append("INV-118 cleared: card+cue refreshed on first input, Ctrl+Enter/Tab -> 0 execute")
+            results.append("INV-118 cleared: card+cue refreshed on first input, Alt+Right -> 0 execute")
             # paste via a real paste event path: dispatch an InputEvent exactly like Chromium does for paste
             page.evaluate("""() => { const t = document.querySelector('#body'); t.focus();
                 t.value = 'Hi Alder Studio, quick nudge about INV-118.';
@@ -165,7 +167,7 @@ def main():
             assert "Reminder draft: Hi Alder Studio, quick nudge about INV-118." in c, c
             assert cues(page) == []
             assert count("/api/v1/execute") == before
-            page.keyboard.press("Control+Enter")
+            page.keyboard.press("Alt+ArrowRight")
             page.wait_for_timeout(500)
             ex = [r for r in requests if r[1] == "/api/v1/execute"]
             assert len(ex) == before + 1 and ex[-1][2]["edited_values"]["reminder-draft"].startswith("Hi Alder Studio, quick nudge"), ex

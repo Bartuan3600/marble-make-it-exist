@@ -11,13 +11,13 @@
  *
  * Flow: read reply + >=600 ms idle -> ONE POST /api/v1/notice -> offer pill
  *   -> details (⌥↑ / hover / mascot click): quote + source in the card, muted ghost values in the REAL fields
- *   -> Run (⌥→ / Tab / Enter / button): ONE POST /api/v1/execute with the inline edits
+ *   -> Run (⌥→ / button): ONE POST /api/v1/execute with the inline edits (⌥→ is the ONE accept key everywhere)
  *   -> done (+ Undo when the receipt allows it) | Confirm & Send / Keep draft (Esc keeps the draft).
  */
 import { createNoticeDetector, DEFAULT_COOLDOWN_MS } from "./notice.js";
 import { createGhostSession, findGhostElement, fieldProblem, isValidDateValue, GHOST_CSS } from "./ghost-overlay.js";
 import { createPipClient, buildExecutionRequest } from "./api-client.js";
-import { MODES, initialState } from "../desktop/pill-state.mjs";
+import { MODES, initialState, applyAlternative, createTrustLayer, createWebSpeech } from "../desktop/pill-state.mjs";
 import { keyToAction, HIDDEN_MODES } from "../desktop/keys.mjs";
 import { mountPip } from "../desktop/pip-ui.mjs";
 
@@ -45,20 +45,13 @@ function dayLabel(iso) {
 const mounted = new WeakMap(); // doc -> controller (one Pip per page, even if the launcher injects twice)
 
 /**
- * Pure keyboard mapping. While the ghost preview is open (offer + details), Tab / Enter (⌘/Ctrl+Enter in the
- * draft textarea) run it and Esc closes the preview; everything else follows the desktop ⌥ key map
- * (⌥→ run / send, Esc / ⌥← wave off or keep draft, ⌥↑ details).
+ * Pure keyboard mapping. ⌥→ is the ONE accept key (same as on the desktop and for purchases); Tab and Enter keep their
+ * normal meaning in the form. While the ghost preview is open, Esc closes the preview; everything else follows the
+ * desktop ⌥ key map (⌥→ run / send, Esc / ⌥← wave off or keep draft, ⌥↑ details, ⌥Space note).
  */
 export function keyAction(s, e) {
   if (!s || !e || HIDDEN_MODES.includes(s.mode)) return null;
-  const tag = String((e.target && e.target.tagName) || "").toUpperCase();
-  const k = e.key;
-  if (s.mode === MODES.OFFER && s.detailsOpen && !e.altKey) {
-    if ((k === "Enter" || k === " ") && (tag === "BUTTON" || tag === "SUMMARY" || tag === "A")) return null;
-    if (k === "Tab" && !e.shiftKey && !e.metaKey && !e.ctrlKey) return "accept";
-    if (k === "Enter" && (e.metaKey || e.ctrlKey || tag !== "TEXTAREA")) return "accept";
-    if (k === "Escape") return "dismiss";
-  }
+  if (s.mode === MODES.OFFER && s.detailsOpen && !e.altKey && e.key === "Escape") return "dismiss";
   return keyToAction(e, s);
 }
 
@@ -111,6 +104,8 @@ export function mountPipBrowser(opts = {}) {
 
   let s = { ...initialState(), simulated: false };
   const subs = new Set();
+  let lastEvent = null; // NoticeEvent of the offer on screen (re-sent with user_note)
+  let notePending = null;
   let proposal = null; // raw proposal on screen
   let proposalSimulated = false; // came from the local mock -> actions are simulated locally
   let session = null; // ghost session while the preview is open
@@ -130,9 +125,27 @@ export function mountPipBrowser(opts = {}) {
     for (const fn of subs) fn(s);
   };
   const idleMode = () => (s.watching ? MODES.WATCHING : MODES.OFF);
+  const sessionId = opts.sessionId || "pip-browser-" + now().toString(36);
+  const trust = createTrustLayer({
+    getState: () => s, set, sessionId, now, schedule: setTimer, cancel: clearTimer, noteMs: opts.quietNoteMs ?? 12000, reportOutcomes: opts.reportOutcomes === true,
+    speech: opts.speech !== undefined ? opts.speech : createWebSpeech(win),
+    onSpeech: (text) => addNote(text),
+    api: {
+      outcome: (body) => client.postOutcome && client.postOutcome(body),
+      routines: () => client.getRoutines(),
+      learned: () => client.getLearned(),
+      deleteRoutine: (id) => client.deleteRoutine(id),
+      undo: async (req) => {
+        const { receipt } = await client.postUndo(req, { simulated: true, caseId: "" });
+        if (receipt.status === "failed") throw new Error("undo failed");
+        return receipt;
+      },
+    },
+  });
   /**
    * Card proposal: ghost fields show what would be submitted. A cleared field shows as empty (never the
    * stale suggestion) and, while an edited field is empty / invalid, the card carries a short cue.
+   * The desk can only preview the ghost values of the offer itself; a medium-sure question keeps its alternatives as choices.
    */
   const display = (p, values, problems = []) => {
     if (!p) return p;
@@ -149,7 +162,7 @@ export function mountPipBrowser(opts = {}) {
     const bad = new Map((problems || []).map((x) => [x.field_id, x]));
     const out = {
       ...p,
-      alternatives: [], // alternatives would not match the ghost fields on the desk
+      alternatives: p.kind === "question" ? [...(p.alternatives || [])] : [],
       ghost_fields: (p.ghost_fields || []).map((g) => {
         if (!values || values[g.field_id] === undefined) return g;
         const v = values[g.field_id];
@@ -217,8 +230,10 @@ export function mountPipBrowser(opts = {}) {
     proposal = null;
     keptEdits = null;
     detector.setOfferActive(null);
+    lastEvent = null;
+    notePending = null;
     set({ mode: idleMode(), proposal: null, receipt: null, detailsOpen: false, noteEditing: false, altIndex: -1,
-      operatorNote: null, progress: null, note: null, sent: false, elapsedMs: 0, simulated: false });
+      operatorNote: null, progress: null, note: null, sent: false, elapsedMs: 0, simulated: false, listening: false, noteUnderstood: false });
   }
   function transient(mode, note) {
     clearTtl();
@@ -256,10 +271,14 @@ export function mountPipBrowser(opts = {}) {
     record("notice_sent", { case_id: event.case_id, idle_ms: event.idle_ms });
     const { proposal: p, source, error } = await client.postNotice(event);
     record("proposal", { case_id: event.case_id, decision: p.decision, source, error });
-    if (destroyed || p.decision !== "offer" || !Array.isArray(p.ghost_fields) || p.ghost_fields.length === 0) {
+    if (!destroyed && trust.noteFromProposal(p)) return p; // "Learned: … · Undo": a quiet line, never a pop-up
+    if (!destroyed && p.decision === "stay_silent" && source !== "error") trust.recordSilent(p); // History only
+    const repeat = p.kind === "repeat_offer" && p.decision === "offer";
+    if (destroyed || p.decision !== "offer" || (!repeat && (!Array.isArray(p.ghost_fields) || p.ghost_fields.length === 0))) {
       if (p.decision !== "offer") record("stay_silent", { case_id: event.case_id, reason: p.reason_silent });
       return p;
     }
+    lastEvent = event;
     // Re-check the world after the round trip: never pop up late over typing, another invoice or a wave-off.
     const current = snapshot();
     if (version !== noticeVersion || !detector.isWatching() || detector.isTyping() || !NEW_OFFER_MODES.includes(s.mode) ||
@@ -275,14 +294,14 @@ export function mountPipBrowser(opts = {}) {
     keptEdits = null;
     detector.setOfferActive(p.case_id);
     set({ mode: MODES.OFFER, proposal: display(p), receipt: null, detailsOpen: false, noteEditing: false, operatorNote: null,
-      sent: false, simulated: proposalSimulated, apiSource: source });
+      sent: false, simulated: proposalSimulated, apiSource: source, noteUnderstood: false });
     armTtl();
     record("offer_shown", { case_id: p.case_id, source });
     return p;
   }
 
   const detector = createNoticeDetector({
-    sessionId: opts.sessionId || "pip-browser-" + now().toString(36),
+    sessionId,
     getSnapshot: snapshot,
     send: sendNotice,
     onSuppressed: (reason, caseId) => record("suppressed", { reason, case_id: caseId }),
@@ -355,10 +374,26 @@ export function mountPipBrowser(opts = {}) {
     return { receipt: r, source };
   }
 
+  /** "Same for the other 3?": nothing runs as a batch. The host sends ONE notice per target (opts.onRepeat). */
+  function acceptRepeat() {
+    const p = proposal;
+    const targets = p.repeat_targets || [];
+    trust.report("accepted", p.case_id, { proposal_id: String(p.proposal_id || ""), detail: "repeat" });
+    trust.addHistory("accepted", p.case_id, "same for " + targets.length + " more: " + targets.map((t) => t.case_id).join(", "));
+    record("repeat_accepted", { case_id: p.case_id, targets: targets.map((t) => t.case_id) });
+    detector.startCooldown(p.case_id, cooldownMs);
+    backToIdle();
+    try { if (typeof opts.onRepeat === "function") opts.onRepeat(targets, p); } catch { /* host problem, never ours */ }
+    trust.pushNote({ kind: "info", text: "OK, checking the other " + targets.length + " one by one", case_id: p.case_id });
+    return { repeat: targets };
+  }
+
   async function run(operatorAnswer = null) {
     const p = proposal;
     if (!p) return null;
-    if (!session) {
+    const alt = s.altIndex >= 0 ? (p.alternatives || [])[s.altIndex] : null; // a chosen alternative: no ghost values for the original
+    if (alt) closeSession();
+    if (!session && !alt) {
       if (!keptEdits) {
         prior = {};
         for (const g of p.ghost_fields || []) {
@@ -369,7 +404,7 @@ export function mountPipBrowser(opts = {}) {
       startSession(p);
     }
     // Issue #59: a cleared / empty / invalid edit is never replaced by the original suggestion.
-    const problems = session.problems();
+    const problems = session ? session.problems() : [];
     if (problems.length) {
       clearTtl();
       session.syncCues();
@@ -378,13 +413,17 @@ export function mountPipBrowser(opts = {}) {
       return { blocked: "invalid_edit", problems };
     }
     keptEdits = null;
-    const editedFields = session.editedFieldIds();
-    const values = session.accept();
+    const editedFields = session ? session.editedFieldIds() : [];
+    const values = session ? session.accept() : {};
     session = null;
-    if (s.operatorNote) values.operator_note = s.operatorNote;
+    // A note Pip already understood (it changed the offer) is not applied a second time by the executor.
+    if (s.operatorNote && !s.noteUnderstood) values.operator_note = s.operatorNote;
     submitted = values;
     const req = buildExecutionRequest(p, values);
+    if (alt) applyAlternative(p, alt, req);
     if (operatorAnswer != null) req.operator_answer = String(operatorAnswer);
+    trust.report(operatorAnswer != null ? "answered" : "accepted", p.case_id, { proposal_id: String(p.proposal_id || "") });
+    trust.addHistory("accepted", p.case_id, "accepted: " + String(alt || p.what || p.pill_text || "").replace(/\s*⌥\S*\s*$/u, ""));
     clearTtl();
     detector.startCooldown(p.case_id, cooldownMs);
     const my = ++epoch;
@@ -438,14 +477,29 @@ export function mountPipBrowser(opts = {}) {
     clearNote();
     set({ mode: MODES.RUNNING, progress: { step: 0, total: 0, label: "Undoing…" } });
     record("undo", { case_id: caseId });
+    trust.report("undone", caseId);
+    trust.addHistory("undone", caseId, "undid: " + (s.receipt.receipt_text || "last action"));
     const { receipt, source } = await client.postUndo(req, { simulated: proposalSimulated, caseId });
     if (destroyed || my !== epoch) return { request: req, receipt, source, stale: true };
     return { request: req, ...applyReceipt(receipt, source, started) };
   }
 
+  async function choose(index) {
+    if (s.mode !== MODES.OFFER || !proposal) return { ignored: s.mode };
+    const i = Number(index);
+    if (!Number.isInteger(i) || i < -1 || i >= (proposal.alternatives || []).length) return { ignored: "no_such_choice" };
+    if (notePending) await notePending;
+    if (s.mode !== MODES.OFFER) return { ignored: s.mode };
+    set({ altIndex: i });
+    return run();
+  }
+
   async function accept() {
     switch (s.mode) {
-      case MODES.OFFER: return run();
+      case MODES.OFFER:
+        if (notePending) await notePending; // the note may still be changing this offer
+        if (s.mode !== MODES.OFFER || !proposal) return { ignored: s.mode };
+        return proposal.kind === "repeat_offer" ? acceptRepeat() : run();
       case MODES.ASKING: return run((s.receipt && s.receipt.mid_run_question) ? "Vendor review" : null);
       case MODES.CONFIRM_SEND: return confirmSend(true);
       case MODES.DONE: backToIdle(); return { dismissed: true };
@@ -459,6 +513,9 @@ export function mountPipBrowser(opts = {}) {
       case MODES.ASKING: {
         const caseId = String(proposal && proposal.case_id || "");
         closeSession();
+        if (s.mode === MODES.ASKING) trust.report("answered", caseId, { detail: "no" });
+        else trust.report("waved_off", caseId, { proposal_id: String((proposal && proposal.proposal_id) || "") });
+        trust.addHistory("waved_off", caseId, "waved off: " + String((proposal && (proposal.pill_text || proposal.what)) || "").replace(/\s*⌥\S*\s*$/u, ""));
         detector.waveOff(caseId);
         epoch++;
         noticeVersion++;
@@ -487,15 +544,53 @@ export function mountPipBrowser(opts = {}) {
 
   function startNote() {
     if (![MODES.OFFER, MODES.ASKING].includes(s.mode)) return false;
+    if (s.noteEditing && trust.speechAvailable) { // second ⌥Space while typing: toggle the optional voice input
+      if (s.listening) trust.stopListening(); else trust.startListening();
+      return true;
+    }
     if (s.mode === MODES.OFFER) openPreview();
     set({ detailsOpen: true, noteEditing: true });
     return true;
   }
+  /** Typed (or spoken) note: sent as user_note with the next notice; the updated offer replaces the old one before anything runs. */
   function addNote(text) {
     if (![MODES.OFFER, MODES.ASKING].includes(s.mode)) return false;
-    const t = String(text || "").trim();
-    set({ operatorNote: t || null, noteEditing: false });
+    const t = String(text || "").trim().slice(0, 280);
+    set({ operatorNote: t || null, noteEditing: false, listening: false, noteUnderstood: false });
+    if (t && s.mode === MODES.OFFER && lastEvent && proposal) notePending = sendNote(t);
     return true;
+  }
+  async function sendNote(t) {
+    const before = proposal;
+    const event = { ...lastEvent, user_note: t, in_reply_to: String(before.proposal_id || ""), user_typing: false };
+    record("note_sent", { case_id: before.case_id });
+    let res;
+    try {
+      res = await client.postNotice(event);
+    } finally {
+      notePending = null;
+    }
+    const { proposal: p, source } = res;
+    if (destroyed || s.mode !== MODES.OFFER || proposal !== before) return { stale: true };
+    if (source === "error") return { failed: true }; // keep the offer; the note still travels with Run as operator_note
+    if (p.decision === "stay_silent") {
+      trust.addHistory("answered", before.case_id, "cancelled by note: " + t);
+      trust.report("answered", before.case_id, { proposal_id: String(before.proposal_id || ""), detail: "no" });
+      closeSession();
+      epoch++;
+      noticeVersion++;
+      detector.startCooldown(before.case_id, cooldownMs);
+      transient(MODES.WAVED_OFF, "OK, cancelled. Left " + before.case_id + " for you");
+      return { cancelled: true };
+    }
+    if (p.decision !== "offer" || p.case_id !== before.case_id) return { ignored: true };
+    closeSession(); // the old ghost values are gone; the new offer previews its own
+    prior = {};
+    proposal = p;
+    proposalSimulated = source !== "backend";
+    set({ proposal: display(p), detailsOpen: false, altIndex: -1, noteUnderstood: p.kind !== "question" });
+    openPreview();
+    return { proposal: p };
   }
 
   function dispatch(action) {
@@ -546,7 +641,27 @@ export function mountPipBrowser(opts = {}) {
     other: () => null,
     startNote,
     addNote,
+    choose,
     handleKey,
+    pushNote: trust.pushNote, noteDone: trust.noteDone, undoNote: trust.undoNote, dismissNote: trust.dismissNote,
+    togglePanel: trust.togglePanel, closePanel: trust.closePanel, refreshRoutines: trust.refreshRoutines, deleteRoutine: trust.deleteRoutine,
+    confirmLearning: trust.confirmLearning, undoLearning: trust.undoLearning,
+    startListening: trust.startListening, stopListening: trust.stopListening, speechAvailable: trust.speechAvailable,
+    /** Host hook: show a brain proposal as if a notice had returned it (offer, question, repeat_offer, learned_note). */
+    present(p) {
+      if (trust.noteFromProposal(p)) return { note: "learned" };
+      if (p.decision === "stay_silent") { trust.recordSilent(p); return { silent: p.reason_silent || "stay_silent" }; }
+      if (!NEW_OFFER_MODES.includes(s.mode)) return { skipped: "busy" };
+      clearNote();
+      proposal = p;
+      proposalSimulated = true;
+      prior = {};
+      lastEvent = null;
+      detector.setOfferActive(p.case_id);
+      set({ mode: MODES.OFFER, proposal: display(p), receipt: null, detailsOpen: false, noteEditing: false, operatorNote: null, sent: false, simulated: true, noteUnderstood: false });
+      armTtl();
+      return { proposal: p };
+    },
     destroy() {
       destroyed = true;
       detector.destroy();
