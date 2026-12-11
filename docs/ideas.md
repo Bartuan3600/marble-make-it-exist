@@ -17,3 +17,23 @@ Each team member adds their concise concept below so `@maxihuang123-svg` can eva
   - **Finish:** One fast OpenAI Structured Output call (`gpt-4.1-mini` / `gpt-4.1`) generates the validated plan + selector actions; Playwright executes those steps deterministically (~1–3 s) with an instant `Undo` snapshot. Full `Notice → Recall → Ask → Finish` spans and domain-specific evals (Timing, Trust/Wave-Off, Latency) are logged to **Langfuse** from minute 1.
 - **7-second demo hook:**
   User opens overdue `INV-118` (Alder Studio), clicks "Read latest reply", pauses half a second → subtle pill surfaces → presses `Enter` → polite reminder draft is filled and saved, status updates to `Reminder drafted` in under 7 seconds, with live `Undo`, a real negative/wave-off moment proving Timing & Trust, and the Langfuse trace view.
+
+---
+
+## Idea 3 — Kai Qin (@nkai7)
+
+Mock (clickable): https://claude.ai/artifact/DvP2VAd5S38gEd7SAvk23m (scenes + Mac app board)
+
+- **Core workflow / user problem:**
+  A tiny **mascot** on the Mac (Wispr Flow style) that autocompletes routines it learned from past runs. Demo on Marble's desks: invoice follow-up (`INV-204` clear date → follow-up, `INV-118` vague → reminder) and purchase routing (`P-104` trap). A small Mac app lists the learned routines, their rule, a **trust level per routine** ("Always ask" / "Run without asking", like Marble's "refunds under €500 without review"), history and settings.
+- **Notice trigger (surfaces vs. silent):**
+  - *Surfaces:* the current screen matches the start of a learned routine (e.g. invoice open + latest reply read). A half ball peeks up from the bottom edge with a slim pill, max ~6 words: "Follow up INV-204? ⌥→".
+  - *Silent:* nothing on screen while it watches. No offer while typing, for unknown screens, or after a wave-off for that case.
+- **Recall → Ask → Finish flow:**
+  - **Recall:** routines learned from traces (Marble's + our own recorded runs) → steps + decision rule in plain words ("reply names a date → follow-up").
+  - **Ask:** hover the pill (0.3 s) or ⌥↑ → tiny panel: *what* with real values ("Follow-up: Fri 11 Dec"), *why* in one line, *source* ("from 2 past runs · saves ~1 min", "draft only, not sent"). Keys only while the pill is visible, all with ⌥ so typing is safe: ⌥→ accept, ⌥←/Esc wave off, ⌥↓ other option, ⌥Space add a note/guardrail. It **asks mid-run** when a case does not match past runs (P-104: "Copper Fern inactive → Vendor review? ⌥→") instead of switching vendors.
+  - **Finish:** the agent works in its **own background browser tab** (computer use from screenshots), so the user keeps working. Click into its tab = pause; type a correction; it resumes. Ends with "Done · result" and hands back control. Desktop mode (real Mac apps) is later/stretch; mode is chosen per step from the recorded app.
+  - **Learn (stretch):** after the user does a new task by hand once (e.g. logging P-101 in an "Orders log" sheet), it asks once: "Save as routine? ⌥→".
+- **7-second demo hook:**
+  You write an email — nothing happens. You open INV-204 and read "we will pay Friday" → the mascot peeks up: "Follow up INV-204? ⌥→". ⌥→, and it does it in a background tab while you keep typing. Then P-104: it stops and asks instead of guessing.
+- **Feasibility note:** real computer use takes ~20–40 s per routine, not 7 s; the mock's times are placeholders. Riskiest part = fast, reliable Notice → spike first.
