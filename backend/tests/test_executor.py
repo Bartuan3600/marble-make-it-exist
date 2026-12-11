@@ -204,6 +204,14 @@ class ExecutorTests(unittest.TestCase):
         self.assertEqual(receipt["executor_mode"], "mock")
         self.assertEqual({s["trace_id"] for s in self.app.telemetry.local_spans}, {receipt["trace_id"]})
 
+    def test_browser_health_does_not_wait_for_docker(self):
+        self.runner.mode = "browser"
+        with patch("backend.executor.runner.probe_cua_runtime", side_effect=AssertionError):
+            status, health = self.app.handle("GET", "/api/v1/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["capabilities"]["executor_mode"], "browser")
+        self.assertFalse(health["capabilities"]["cua"]["cua_ready"])
+
     def test_no_forged_stale_or_repeated_approval(self):
         req = self.request()
         for change in (

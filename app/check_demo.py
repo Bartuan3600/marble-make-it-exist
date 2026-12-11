@@ -83,6 +83,7 @@ def exercise(page, mode, shots):
     print("Quiet gates, edited date and undo passed", flush=True)
 
     page.reload()
+    expect(watch).to_be_enabled(timeout=20000)
     watch.click()
     invoice.get_by_text("INV-118 · Alder Studio").click()
     invoice.locator("#read").click()
@@ -118,6 +119,7 @@ def exercise(page, mode, shots):
     print("Purchase pause, queue choice and verified receipt passed", flush=True)
 
     page.locator("#next-case").click()
+    expect(watch).to_be_enabled(timeout=20000)
     expect(purchase.locator("#item")).to_contain_text("P-105")
     expect(watch).to_have_attribute("aria-checked", "false")
     watch.click()

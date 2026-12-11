@@ -100,7 +100,7 @@ class ExecutorRunner:
             "mock_mode": self.mode == "mock",
             "executor_mode": self.mode,
             "standby": self.standby.status if self.standby else "off",
-            "cua": probe_cua_runtime() if self.mode != "mock" else {"cua_ready": False},
+            "cua": probe_cua_runtime() if self.mode == "cua" else {"cua_ready": False},
             "browser": probe_browser_runtime(),
         }
 
