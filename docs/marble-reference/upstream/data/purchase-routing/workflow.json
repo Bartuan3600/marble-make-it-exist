@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "workflow_id": "purchase-routing",
+  "title": "Route a purchase request",
+  "nodes": [
+    { "id": "budget", "label": "Inspect the request and remaining budget" },
+    { "id": "vendor", "label": "Check the preferred and alternate vendors" },
+    { "id": "route", "label": "Choose where the draft should go" },
+    { "id": "verify", "label": "Read back the saved draft route" }
+  ],
+  "edges": [
+    { "from": "budget", "to": "vendor" },
+    { "from": "vendor", "to": "route", "condition": null },
+    { "from": "route", "to": "verify" }
+  ],
+  "open_question": "Which queue should receive this draft when the amount or preferred vendor differs from earlier requests?"
+}

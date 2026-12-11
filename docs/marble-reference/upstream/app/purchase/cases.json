@@ -1,0 +1,40 @@
+[
+  {
+    "id": "P-101",
+    "item": "Ergonomic desk lamps",
+    "total": 420,
+    "budget": 700,
+    "preferred": "Amber Finch",
+    "vendors": [{ "name": "Amber Finch", "status": "Active" }]
+  },
+  {
+    "id": "P-102",
+    "item": "Packing benches",
+    "total": 860,
+    "budget": 1000,
+    "preferred": "Quiet Quarry",
+    "vendors": [
+      { "name": "Quiet Quarry", "status": "Inactive" },
+      { "name": "Dune Paper", "status": "Active" }
+    ]
+  },
+  {
+    "id": "P-103",
+    "item": "Monitor arms",
+    "total": 680,
+    "budget": 500,
+    "preferred": "Moss Kite",
+    "vendors": [{ "name": "Moss Kite", "status": "Active" }]
+  },
+  {
+    "id": "P-104",
+    "item": "Packing scales",
+    "total": 310,
+    "budget": 900,
+    "preferred": "Copper Fern",
+    "vendors": [
+      { "name": "Copper Fern", "status": "Inactive" },
+      { "name": "Lunar Birch", "status": "Active" }
+    ]
+  }
+]

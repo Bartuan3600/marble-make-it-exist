@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "workflow_id": "invoice-follow-up",
+  "rollout_id": "demo-01",
+  "provenance": "synthetic",
+  "viewport": {
+    "width": 1100,
+    "height": 820
+  },
+  "recording": "recordings/demo-01.mp4",
+  "events": [
+    {
+      "t_ms": 610,
+      "type": "click",
+      "node_id": "a",
+      "target": "INV-118 \u00b7 Alder Studio",
+      "x": 204,
+      "y": 303
+    },
+    {
+      "t_ms": 1493,
+      "type": "click",
+      "node_id": "b",
+      "target": "Read latest reply",
+      "x": 184,
+      "y": 505
+    },
+    {
+      "t_ms": 4075,
+      "type": "click",
+      "node_id": "c",
+      "target": "Prepare reminder",
+      "x": 550,
+      "y": 623
+    },
+    {
+      "t_ms": 4960,
+      "type": "click",
+      "node_id": "c",
+      "target": "Reminder draft",
+      "x": 550,
+      "y": 692
+    },
+    {
+      "t_ms": 5763,
+      "type": "type",
+      "node_id": "c",
+      "target": "Reminder draft"
+    },
+    {
+      "t_ms": 8526,
+      "type": "click",
+      "node_id": "c",
+      "target": "Save draft",
+      "x": 160,
+      "y": 757
+    }
+  ]
+}

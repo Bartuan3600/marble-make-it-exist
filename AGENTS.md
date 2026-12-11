@@ -4,6 +4,7 @@
 
 ## Context
 CSEE × OpenAI Hackathon 2026 · Marble Cognition track ("Task Autocomplete").
+Marble challenge details, trace schemas, public datasets and starter options (Playwright vs. Cua, still TBD): see `docs/marble-reference/` (imported from https://github.com/marble-company/make-it-hackathon).
 **Submission deadline: Sat Dec 12, 2026, 23:59 CET. Feature freeze: Sat ~20:30 CET** (afterwards only hotfixes, stability, polish).
 
 ## Team

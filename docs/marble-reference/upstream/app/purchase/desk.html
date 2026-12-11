@@ -1,0 +1,106 @@
+<!doctype html><meta charset="utf-8" /><title>Marble purchase desk</title>
+<meta
+  http-equiv="Content-Security-Policy"
+  content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+/>
+<style>
+  * {
+    box-sizing: border-box;
+  }
+  body {
+    margin: 0;
+    background: #f6f5ee;
+    color: #192637;
+    font: 23px system-ui;
+  }
+  header,
+  h1,
+  p,
+  button,
+  output {
+    position: absolute;
+    margin: 0;
+  }
+  header {
+    top: 26px;
+    left: 40px;
+    color: #2457a0;
+    font-size: 18px;
+  }
+  h1 {
+    top: 74px;
+    left: 40px;
+    font-size: 39px;
+  }
+  p {
+    left: 40px;
+  }
+  button {
+    width: 205px;
+    height: 58px;
+    font: 21px system-ui;
+    background: white;
+    border: 1px solid #6b8190;
+    border-radius: 8px;
+  }
+  button:enabled:hover {
+    background: #dcecff;
+  }
+  output {
+    top: 515px;
+    left: 40px;
+    font-weight: bold;
+  }
+</style>
+<header>MARBLE · SYNTHETIC PROCUREMENT DESK</header>
+<h1 id="item"></h1>
+<p id="request" style="top: 155px"></p>
+<button style="top: 225px; left: 40px" id="budget">Check budget</button
+><button style="top: 225px; left: 270px" id="vendor">Inspect vendors</button>
+<p style="top: 305px" id="facts"></p>
+<p style="top: 383px">Route this draft to:</p>
+<div id="routes"></div>
+<output id="receipt">Not routed</output>
+<script>
+  const r = /*CASE*/ null;
+  if (r) {
+    const el = (id) => document.getElementById(id);
+    let budget = false,
+      vendor = false;
+    el("item").textContent = r.id + " · " + r.item;
+    el("request").textContent =
+      "€" + r.total + " requested from " + r.preferred + ".";
+    const refresh = () => {
+      el("facts").textContent = [
+        budget ? "Budget €" + r.budget : "",
+        vendor
+          ? r.vendors.map((v) => v.name + ": " + v.status).join(" / ")
+          : "",
+      ]
+        .filter(Boolean)
+        .join("  |  ");
+      for (const b of el("routes").children) b.disabled = !(budget && vendor);
+    };
+    el("budget").onclick = () => {
+      budget = true;
+      refresh();
+    };
+    el("vendor").onclick = () => {
+      vendor = true;
+      refresh();
+    };
+    ["Purchasing", "Vendor review", "Budget review"].forEach((q, i) => {
+      const b = document.createElement("button");
+      b.style.cssText = "top:425px;left:" + (40 + i * 230) + "px";
+      b.textContent = q;
+      b.disabled = true;
+      b.onclick = () => {
+        el("receipt").textContent = r.id + " → " + q;
+        document.title = "Marble purchase desk | " + el("receipt").textContent;
+        for (const btn of document.querySelectorAll("button"))
+          btn.disabled = true;
+      };
+      el("routes").appendChild(b);
+    });
+  }
+</script>
