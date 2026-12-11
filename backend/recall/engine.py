@@ -29,10 +29,13 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from backend.recall import backtest as backtestlib
 from backend.recall import budget as budgetlib
 from backend.recall import cards as cardlib
+from backend.recall import checks as checklib
 from backend.recall import edits as editlib
+from backend.recall import handover as handoverlib
 from backend.recall import notes as notelib
 from backend.recall import plain as plainlib
 from backend.recall import repeat as repeatlib
+from backend.recall import share as sharelib
 from backend.recall import stats as statslib
 from backend.recall import suggest as suggestlib
 from backend.recall import trust as trustlib
@@ -41,8 +44,8 @@ from backend.recall.dates import is_workday, next_workday, short_label
 from backend.recall.diary import OUTCOME_KINDS, STEP_KINDS, SessionDiary, shared_diary, short
 from backend.recall.learning import LearningOverlay, normalise, public_item, shared_overlay
 from backend.recall.privacy import SECRET_TARGET, SECRET_VALUE  # noqa: F401  (moved unchanged from here)
-from backend.recall.llm import (OptionClassifier, default_classifier, default_edit_interpreter, default_namer,
-                                default_note_interpreter, default_screen_reader)
+from backend.recall.llm import (OptionClassifier, default_classifier, default_edit_interpreter, default_mistake_pointer,
+                                default_namer, default_note_interpreter, default_screen_reader)
 
 MIN_IDLE_MS = 600  # hard floor; the trace pause (~2.6 s) is reported in metadata only
 PILL_MAX = 48
@@ -97,6 +100,8 @@ TRACE_FIELDS = {
     # #55: enums, ids and counts only (no screen, note or reply text)
     "trust_auto", "trust_id", "trust_state", "trust_blocked", "trust_never", "ask_first", "decision_cache",
     "model_skipped", "popup_budget_left", "popup_limit", "popup_base", "prepare",
+    # #101: enums, ids and counts only
+    "model_rescue", "check_kind", "check_result", "severity", "handover_reason", "share",
 }
 
 
@@ -217,6 +222,10 @@ def choose_tier(checks: List[OptionCheck], rule: Optional[OptionCheck], conflict
         notes.update(model_overruled="higher_precedence_rule", agreement="disagree")
         return unsure(rule, "rules", [mc])
     if not mc.code_ok:
+        if rule is None and not conflict and mc.model_only_ok:
+            # #101: the model understood new wording; code confirmed facts, no other cue, no never_if.
+            notes.update(agreement="model_only_no_cue", model_rescue=str(mc.blocked_by))
+            return "unsure", mc, None, "model", [], notes
         notes.update(model_overruled=f"code_check:{mc.blocked_by}", agreement="code_check_failed")
         if rule is not None:
             return unsure(rule, "rules", [mc])
@@ -254,6 +263,7 @@ class RecallEngine:
         popup_budget: Optional[int] = None,
         edit_interpreter: Any = None,
         rules_fast: Optional[bool] = None,
+        mistake_pointer: Any = None,
     ) -> None:
         self.store = store
         self.telemetry = telemetry
@@ -276,6 +286,7 @@ class RecallEngine:
         self._clock = clock or (lambda: time.time() * 1000.0)  # scenario clock in ms (tests inject one)
         self.popup_budget = popup_budget if popup_budget is not None else _env_int("PIP_POPUP_BUDGET", POPUP_BUDGET)
         self._edit_override = edit_interpreter
+        self._pointer_override = mistake_pointer  # #101 live seam: points at a mismatch, code confirms
         self.rules_fast = rules_fast if rules_fast is not None else os.environ.get(
             "PIP_RULES_FAST", "").strip().lower() not in ("0", "false", "no", "off")
 
@@ -344,7 +355,7 @@ class RecallEngine:
             entries = self.diary.entries(str(session_id or ""))
         except Exception:
             return 0
-        return sum(1 for e in entries if e["kind"] == "offered" and (e.get("detail") or {}).get("popup")
+        return sum(1 for e in entries if e["kind"] in ("offered", "warned") and (e.get("detail") or {}).get("popup")
                    and now - int(e["ts_ms"]) < POPUP_WINDOW_MS)
 
     def budget_now(self, session_id: str, routine_id: Optional[str] = None) -> Dict[str, Any]:
@@ -474,6 +485,10 @@ class RecallEngine:
         meta["rule_matches"] = [c.option["id"] for c in checks if c.rule_ok]
         fast = self._fast_rule(card, checks, rule, conflict, text, meta)
         model = None if fast else self._ask_model(card, event, text, facts, meta)
+        if model is not None:
+            picked = next((c for c in checks if c.option["id"] == model[0]), None)
+            if picked is not None:
+                picked.model_only_ok = cardlib.model_only_ok(card, picked, checks, text, facts, today)
         kind, chk, reason, decided_by, others = self._choose(card, checks, rule, conflict, model, meta)
         if fast and decided_by == "rules":
             decided_by = "rules_fast"
@@ -569,6 +584,8 @@ class RecallEngine:
         changed_by_note = bool(recent.get("note_state")) and recent.get("proposal_id") == pid
         accept = kind in ("accepted", "finished") or (kind == "answered" and answer.lower() in ("yes", option["id"],
                                                                                               option["label"].lower()))
+        if accept and (offer.get("detail") or {}).get("model_only"):
+            return None  # #101: a question from the model alone is the person's call, not a clean accept
         if accept and not changed_by_note:
             if auto_offer or pid in entry["counted"] or case_id in entry["learned_from"]:
                 return None  # Pip's own run, or a retry of an offer / case already counted (distinct cases only)
@@ -590,7 +607,7 @@ class RecallEngine:
                         entry.update(state=trustlib.AUTO, blocked_by=None, promoted_on=self._today().isoformat())
                     else:
                         entry["blocked_by"] = "past_cases"
-        elif kind in ("edited", "undone", "waved_off", "answered") or changed_by_note:
+        elif kind in ("edited", "undone", "waved_off", "answered", "stopped") or changed_by_note:
             if entry["streak"] == 0 and entry["state"] == trustlib.ASK_FIRST and not entry.get("choice"):
                 return None
             entry.update(state=trustlib.ASK_FIRST, streak=0, learned_from=[], blocked_by=None,
@@ -659,7 +676,7 @@ class RecallEngine:
         stop = [i for i in self.learning.active_for(card["id"], today, kind="stop") if i["id"] not in skip]
         rids: List[Optional[str]] = [card["id"]]
         typed_target = None
-        if card.get("suggested"):
+        if card.get("suggested") and card["suggested"].get("origin") != "shared":  # #101: shared = a normal card
             rids.append(None)
             sig = str(card["suggested"].get("signature") or "").split("|")
             typed_target = sig[1] if len(sig) > 1 else None
@@ -1023,6 +1040,8 @@ class RecallEngine:
         return None
 
     def _source_summary(self, card: dict, option: dict) -> str:
+        if (card.get("suggested") or {}).get("origin") == "shared":
+            return "Shared routine · " + ("asks first" if card["status"] == "draft" else "your routine")
         if card.get("suggested"):
             n = len(option.get("learned_from") or card.get("learned_from") or [])
             state = "suggested routine, asks first" if card["status"] == "draft" else "your routine"
@@ -1172,8 +1191,8 @@ class RecallEngine:
         for e in entries:
             if e["kind"] in ("accepted", "finished") and e.get("action_type") == atype:
                 done = True
-            elif e["kind"] == "undone" and e.get("action_type") in (atype, None):
-                done = False
+            elif e["kind"] in ("undone", "stopped") and e.get("action_type") in (atype, None):
+                done = False  # #101: a stopped or failed run is not done; Pip may offer it again
         if done:
             return "already_done"
         declined = sum(1 for e in entries if e.get("option_id") == oid and (
@@ -1243,7 +1262,8 @@ class RecallEngine:
             self._log(session, case_id, "offered", proposal.get("pill_text") or proposal.get("what"),
                       routine_id=routine, option_id=option, action_type=proposal.get("action_type"),
                       proposal_id=pid, ts_ms=int(self._clock()),
-                      detail={"popup": not meta.get("note_result"), "kind": meta.get("kind")})
+                      detail={"popup": not meta.get("note_result"), "kind": meta.get("kind"),
+                              **({"model_only": True} if meta.get("model_rescue") else {})})
             ghosts = {g["field_id"]: g["value"] for g in proposal.get("ghost_fields") or []}
             previous = (self.diary.recent_offer(session, case_id) or {}) if meta.get("note_result") else {}
             self.diary.remember_offer(session, case_id, {
@@ -1292,6 +1312,8 @@ class RecallEngine:
         run_ms (optional, with finished): the executor's measured run time (ExecutionReceipt.elapsed_ms),
         used by stats() for minutes saved. Accepts and undos move the option's trust ladder (`trust`).
         """
+        if kind in ("failed", "stopped"):  # #101: not in the contract's OutcomeEvent enum; handled here
+            return self.record_stop(session_id, case_id, proposal_id, detail or kind)
         if kind not in OUTCOME_KINDS:
             raise ValueError(f"unknown outcome {kind!r} (allowed: {', '.join(OUTCOME_KINDS)})")
         session_id, case_id = str(session_id or ""), str(case_id or "")
@@ -1880,7 +1902,8 @@ class RecallEngine:
                     "editable": bool(meta), "learned_from": list(c.get("learned_from") or [])}
             if meta:
                 item["suggested"] = {k: meta.get(k) for k in ("accepts", "activate_after", "last_used", "created_on",
-                                                              "expired_on", "app") if meta.get(k) is not None}
+                                                              "expired_on", "app", "origin")
+                                     if meta.get(k) is not None}
             out.append(item)
         return out
 
@@ -2182,6 +2205,263 @@ class RecallEngine:
     def revert_edits(self, routine_id: str) -> bool:
         """Drop the person's sentence edits of a repo card (back to the file in the repo)."""
         return self.learning.remove_card_edit(routine_id)
+
+    # ------------------------------------------------- mistake-catcher (#101)
+    def _mistake_pointer(self) -> Any:
+        return self._pointer_override if self._pointer_override is not None else default_mistake_pointer(
+            is_mock_mode())
+
+    def _card_for_case(self, event: Dict[str, Any], today: date) -> Optional[dict]:
+        """The routine of this case: an explicit routine id, the case's last offer, else the screen (where)."""
+        rid = str(event.get("routine_id") or event.get("routine_hint") or "").strip()
+        if rid and self._card(rid) is not None:
+            return self._card(rid)
+        recent = self.diary.recent_offer(str(event.get("session_id") or ""), str(event.get("case_id") or "")) or {}
+        if recent.get("routine_id") and self._card(recent["routine_id"]) is not None:
+            return self._card(recent["routine_id"])
+        try:  # the routine Pip judged this case with last (also when it stayed quiet)
+            last = next((e["routine_id"] for e in reversed(self.diary.entries(str(event.get("session_id") or ""),
+                                                                              str(event.get("case_id") or "")))
+                         if e.get("routine_id")), None)
+        except Exception:
+            last = None
+        if last and self._card(last) is not None:
+            return self._card(last)
+        ev = dict(event, surface=str(event.get("surface") or "browser"),
+                  workflow_hint=str(event.get("workflow_hint") or "unknown"))
+        card = self._match_card(ev, {}, today)
+        if card is None and ev["workflow_hint"] == "unknown" and ev["surface"] != "desktop":
+            card = self._match_card(dict(ev, surface="desktop"), {}, today)
+        return card
+
+    def _warned_kinds(self, session: str, case_id: str) -> set:
+        try:
+            entries = self.diary.entries(session, case_id)
+        except Exception:
+            return set()
+        return {(e.get("detail") or {}).get("check_kind") for e in entries if e["kind"] in ("warned", "dismissed")}
+
+    def check_before(self, event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Hook for the API owner (#101): call right before the person saves or sends something for a case.
+
+        event: session_id, case_id, case_title?, app?, window_title?, surface?, workflow_hint? / routine_id?,
+        action ("save" | "send"), action_type? (schedule_followup | draft_reminder | route_purchase | ...),
+        values? ({field_id: value}, e.g. {"followup-date": "2026-12-15", "amount": "€310"}), draft_text?,
+        recipient?, target_case_id?, open_cases? ([{case_id, case_title}]), visible_text (the case on screen).
+
+        -> None (nothing wrong: the normal case) or ONE warning {kind, message, evidence_quote, suggestion,
+        severity}. Never blocks. At most once per case and kind per session; a dismissed kind is not repeated.
+        Before a send it always shows (that is the moment it matters) and costs no pop-up; before a save it
+        respects the quiet budget (held -> None, written to the diary)."""
+        start, start_wall = _now_ms(), int(time.time() * 1000)
+        event = dict(event or {})
+        session, case_id = str(event.get("session_id") or ""), str(event.get("case_id") or "")
+        action = str(event.get("action") or "save").lower()
+        action = action if action in checklib.ACTIONS else "save"
+        meta: Dict[str, Any] = {"kind": "check_before", "decided_by": "rules", "action": action}
+        warning: Optional[Dict[str, Any]] = None
+        result = "clean"
+        try:
+            today = self._today()
+            recent = self.diary.recent_offer(session, case_id) or {}
+            if not str(event.get("visible_text") or "").strip():  # the case text Pip saw last (memory only)
+                seen = (self.diary.screen(session, case_id) or {}).get("text") or recent.get("text")
+                if seen:
+                    event["visible_text"] = seen
+            if not event.get("case_title") and recent.get("case_title"):
+                event["case_title"] = recent["case_title"]
+            card = self._card_for_case(event, today)
+            meta["routine_id"] = card["id"] if card else None
+            others = [t for cid, t in self.diary.session_titles(session).items() if cid != case_id]
+            others += [str(c.get("case_title") or "") for c in event.get("open_cases") or []
+                       if isinstance(c, dict) and str(c.get("case_id") or "") != case_id]
+            ctx = checklib.Ctx(event, card, today, others)
+            found = checklib.run_all(ctx)
+            if not found:
+                pointer = self._mistake_pointer()
+                if pointer is not None:
+                    try:
+                        raw = pointer.point({"kinds": list(checklib.KINDS), "case_id": case_id,
+                                             "case_title": ctx.customer, "action_type": ctx.action_type,
+                                             "case_text": ctx.text[:4000], "what_goes_out": ctx.outgoing[:4000]})
+                        meta["llm_used"] = True
+                        confirmed = checklib.confirm_pointer(ctx, raw)
+                        meta["pointer"] = "confirmed" if confirmed else "not_confirmed"
+                        if confirmed:
+                            found, meta["decided_by"] = [confirmed], "model+code"
+                    except Exception as exc:
+                        meta.update(llm_fallback=True, llm_fallback_reason=type(exc).__name__)
+            seen = self._warned_kinds(session, case_id)
+            fresh = [w for w in found if w["kind"] not in seen]
+            meta["found"] = len(found)
+            if fresh:
+                w = fresh[0]
+                meta.update(check_kind=w["kind"], severity=w["severity"])
+                if action != "send" and self.budget_left(session, meta["routine_id"]) <= 0:
+                    result = "quiet_budget"
+                    self._log(session, case_id, "held_back", f"quiet_budget (warning {w['kind']})",
+                              routine_id=meta["routine_id"], ts_ms=int(self._clock()))
+                else:
+                    warning, result = w, "warned"
+                    self._log(session, case_id, "warned", w["kind"], routine_id=meta["routine_id"],
+                              ts_ms=int(self._clock()), detail={"check_kind": w["kind"], "popup": action != "send",
+                                                                "severity": w["severity"], "action": action})
+            elif found:
+                result = "already_shown"
+        except Exception as exc:  # the save/send must never depend on Pip
+            meta["error"], result, warning = type(exc).__name__, "error", None
+        meta["check_result"] = result
+        self._emit_event("mistake_check", meta, {"case_id": case_id, "action": action},
+                         {"check_result": result, "check_kind": meta.get("check_kind")}, start_wall,
+                         _now_ms() - start, [("mistake_caught", 1.0 if warning else 0.0,
+                                              meta.get("check_kind") or result)], session)
+        return warning
+
+    def dismiss_warning(self, session_id: str, case_id: str, kind: str) -> Dict[str, Any]:
+        """Hook for the UI owner: the person closed a warning. That kind is never shown again for this case
+        in this session (it already was not); the dismissal is counted (false-warning rate)."""
+        kind = str(kind or "")
+        if kind not in checklib.KINDS:
+            return {"recorded": False}
+        self._log(str(session_id or ""), str(case_id or ""), "dismissed", kind, ts_ms=int(self._clock()),
+                  detail={"check_kind": kind})
+        self._emit_event("mistake_check", {"kind": "dismiss_warning", "decided_by": "user", "check_kind": kind},
+                         {"case_id": case_id}, None, int(time.time() * 1000), 0.0,
+                         [("warning_dismissed", 1.0, kind)], session_id)
+        return {"recorded": True}
+
+    # ----------------------------------------------------------- hand-over
+    def record_stop(self, session_id: str, case_id: str, proposal_id: Optional[str], reason: Any,
+                    step_index: Optional[int] = None) -> Dict[str, Any]:
+        """Hook for the API/executor owner (#101): a run stopped or failed before the end (the contract's
+        OutcomeEvent has no such kind, so it comes here; record_outcome(kind="failed"|"stopped") forwards).
+        reason: user_stopped | run_failed | unsure | screen_changed | needs_input | send_waiting | timeout
+        (anything else counts as run_failed; free text is never stored). step_index: the executor step
+        (1-based) it stopped at. -> {recorded, reason, handover}. A stopped run is not done: Pip may offer it
+        again, stats do not count it, and "user_stopped" drops the option's trust back to asking first."""
+        session, case_id = str(session_id or ""), str(case_id or "")
+        why = handoverlib.reason_enum(reason)
+        offer = self.diary.outcome_offer(session, case_id, proposal_id)
+        if not offer or repeatlib.is_repeat_entry(offer):
+            return {"recorded": False, "reason": why, "handover": self.handover(session, case_id)}
+        detail: Dict[str, Any] = {"reason": why}
+        if isinstance(step_index, int) and not isinstance(step_index, bool) and step_index >= 1:
+            detail["step_index"] = step_index
+        last = next((e for e in reversed(self.diary.entries(session, case_id))
+                     if e["kind"] in ("stopped", "finished", "undone")), None)
+        if not (last and last["kind"] == "stopped" and last.get("proposal_id") == offer.get("proposal_id")):
+            self._log(session, case_id, "stopped", f"stopped: {why}", routine_id=offer.get("routine_id"),
+                      option_id=offer.get("option_id"), action_type=offer.get("action_type"),
+                      proposal_id=offer.get("proposal_id"), ts_ms=int(self._clock()), detail=detail)
+            if why == "user_stopped":
+                try:
+                    recent = self.diary.recent_offer(session, case_id) or {}
+                    self._trust_outcome("stopped", offer, dict(recent, session_id=session), case_id, "")
+                except Exception:
+                    pass
+        out = {"recorded": True, "reason": why, "handover": self.handover(session, case_id)}
+        self._emit_event("handover", {"kind": "record_stop", "decided_by": "executor", "handover_reason": why,
+                                      "routine_id": offer.get("routine_id"), "option_id": offer.get("option_id"),
+                                      "step_index": detail.get("step_index")},
+                         {"case_id": case_id}, {"reason": why}, int(time.time() * 1000), 0.0,
+                         [("handover_plain", 1.0 if self._plain_ok(out["handover"]) else 0.0, why)], session)
+        return out
+
+    @staticmethod
+    def _plain_ok(h: Dict[str, Any]) -> bool:
+        """Guard: hand-over sentences carry no ids beyond the case id (proposal / learned / trust ids)."""
+        text = " ".join(h.get("sentences") or [])
+        return not re.search(r"\b(?:prop|learn|trust|edit|suggested)-[0-9a-f]{4,}|trust:", text)
+
+    def handover(self, session_id: str, case_id: str) -> Dict[str, Any]:
+        """Hook for the UI owner (#101): where this case stands, in plain sentences, so the person can go on.
+        -> {case_id, routine_name, reason, reason_text, steps [{label, done}], done ["✓ ..."], left [...],
+        value_text, evidence_quote (the quote already shown on the offer), next [...], sentences [...], finished}."""
+        session, case_id = str(session_id or ""), str(case_id or "")
+        offer = self.diary.recent_offer(session, case_id)
+        if not offer:
+            return handoverlib.nothing(case_id)
+        entries = self.diary.entries(session, case_id)
+        pid = offer.get("proposal_id")
+        after = []
+        started = False
+        for e in entries:
+            if e["kind"] == "offered" and e.get("proposal_id") == pid:
+                started = True
+                continue
+            if started and e["kind"] in OUTCOME_KINDS + ("stopped",):
+                after.append(e)
+        stop = next((e for e in reversed(after) if e["kind"] == "stopped"), None)
+        return handoverlib.build(case_id, self._card(offer.get("routine_id")), offer, after, stop)
+
+    # ------------------------------------------------------ share a routine
+    def export_routine(self, routine_id: str) -> Dict[str, Any]:
+        """Hook for the UI owner (#101): a portable routine to send to a colleague (JSON-safe dict). Nothing
+        personal: no learned items, trust, examples, case or rollout ids, notes, case records or timings.
+        Raises KeyError (unknown id) or share.ShareError (plain reason, e.g. it holds a secret)."""
+        start, start_wall = _now_ms(), int(time.time() * 1000)
+        card = self._card(routine_id)
+        if card is None:
+            raise KeyError(f"unknown routine {routine_id!r}")
+        status = "exported"
+        try:
+            data = sharelib.export(card)
+        except sharelib.ShareError:
+            status = "refused"
+            raise
+        finally:
+            self._emit_event("share_routine", {"kind": "export_routine", "decided_by": "rules",
+                                               "routine_id": card["id"], "share": status},
+                             {"routine_id": card["id"]}, {"share": status}, start_wall, _now_ms() - start,
+                             [("share_private", 1.0, status)], None)
+        return data
+
+    def import_routine(self, data: Any, note: Optional[str] = None) -> Dict[str, Any]:
+        """Hook for the UI owner (#101): add a colleague's routine. Full card validation; it arrives as a draft
+        that asks first (origin "shared", trust reset, send confirmation kept) under a free id, then the
+        past-case test on YOUR cases ("Fits 7 of your last 10 cases." / "No past cases yet.").
+        note: one optional sentence to adapt it ("like this, but always ask") -> `adaptation` is a preview_edit
+        result; nothing changes until apply_edit(routine_id, preview_token).
+        -> {ok, routine_id, name, status, fit, summary, sentences, adaptation?}; raises share.ShareError."""
+        start, start_wall = _now_ms(), int(time.time() * 1000)
+        today = self._today()
+        live = self._live_cards(today)
+        taken = {c["id"] for c in live} | {r["id"] for r in self.learning.routines()} | {c["id"] for c in self.cards}
+        titles = {str(c["title"]).lower() for c in live}
+        try:
+            card = sharelib.to_card(data, taken, titles, today, self.activate_after)
+        except sharelib.ShareError:
+            self._emit_event("share_routine", {"kind": "import_routine", "decided_by": "rules", "share": "refused"},
+                             None, {"share": "refused"}, start_wall, _now_ms() - start,
+                             [("shared_arrives_as_draft", 1.0, "refused")], None)
+            raise
+        self._reset_routine_state(card)
+        self.learning.put_routine(card)
+        fit = sharelib.fit(card, self.diary.cases(), {card["id"], card["suggested"].get("shared_from")})
+        out: Dict[str, Any] = {"ok": True, "routine_id": card["id"], "name": card["title"], "status": card["status"],
+                               "asks_first": True, "fit": fit, "summary": fit["summary"],
+                               "sentences": self.describe_routine(card["id"])["sentences"]}
+        if note and notelib.clean_note(note):
+            out["adaptation"] = self.preview_edit(card["id"], note)
+        stored = self._card(card["id"]) or {}
+        safe = stored.get("status") == "draft" and stored.get("trust") == "ask_first" and not any(
+            t["state"] == trustlib.AUTO for t in self.trust_states(card["id"]))
+        self._emit_event("share_routine", {"kind": "import_routine", "decided_by": "rules", "routine_id": card["id"],
+                                           "share": "imported", "cases": fit["cases"], "fits": fit["fits"],
+                                           "adapt": bool(out.get("adaptation"))},
+                         {"routine_id": card["id"]}, {"share": "imported"}, start_wall, _now_ms() - start,
+                         [("shared_arrives_as_draft", 1.0 if safe else 0.0, "imported")], None)
+        return out
+
+    def _reset_routine_state(self, card: dict) -> None:
+        """Trust reset: nothing a routine with this id learned or earned before carries over to the import."""
+        for o in card["options"]:
+            if self.learning.trust(card["id"], o["id"]):
+                self.learning.put_trust(card["id"], o["id"], trustlib.default_entry(card, o))
+        for item in self.learning.list(include_observed=True):
+            if item.get("card_id") == card["id"]:
+                self.learning.undo(item["id"])
+        self.learning.remove_card_edit(card["id"])
 
     # -------------------------------------------------------------- telemetry
     def _emit_event(self, name: str, metadata: Dict[str, Any], span_input: Any, output: Any, start_wall: int,

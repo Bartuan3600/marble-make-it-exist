@@ -51,6 +51,12 @@ BARE_WEEKDAY_RE = re.compile(
     r"\b(?:(?P<qual>this|next|on|by|coming)\s+)?(?P<wd>" + _WEEKDAY_FULL + r")\b", re.I
 )
 RELATIVE_RE = re.compile(r"\b(?P<rel>today|tomorrow)\b", re.I)
+# "the 22nd" with no month (#101): the month is implied only when exactly one such day falls in the
+# next IMPLIED_WINDOW_DAYS days (today included); otherwise the reply names no day code can pin down.
+ORDINAL_RE = re.compile(
+    r"\bthe\s+(?P<day>\d{1,2})(?:st|nd|rd|th)\b(?!\s+(?:of\s+)?(?:" + "|".join(sorted(MONTHS, key=len, reverse=True))
+    + r")(?![a-z]))", re.I)
+IMPLIED_WINDOW_DAYS = 31
 
 # Roll a month/day without a year into next year if it would be this far in the past.
 ROLLOVER_DAYS = 183
@@ -79,41 +85,75 @@ def _resolve_year(month: int, day: int, year: Optional[int], today: date) -> Opt
     return candidate
 
 
-def find_payment_date(text: str, today: date) -> Optional[DateMatch]:
-    """Return the first concrete date named in `text`, or None for vague replies."""
-    if not text:
-        return None
-    candidates: list[DateMatch] = []
+def implied_month(day: int, today: date) -> Optional[date]:
+    """The only date with this day of the month in the next IMPLIED_WINDOW_DAYS days, else None (unclear)."""
+    hits = [today + timedelta(days=i) for i in range(IMPLIED_WINDOW_DAYS) if (today + timedelta(days=i)).day == day]
+    return hits[0] if len(hits) == 1 else None
 
+
+def _concrete(text: str, today: date) -> list:
+    """Dates with a day number: '11 December', 'Dec 22nd', ISO, and 'the 22nd' (implied month)."""
+    out: list = []
     for rx in (DAY_MONTH_RE, MONTH_DAY_RE):
         for m in rx.finditer(text):
             month = MONTHS[m.group("month").lower().rstrip(".")]
             year = int(m.group("year")) if m.group("year") else None
             value = _resolve_year(month, int(m.group("day")), year, today)
             if value:
-                candidates.append(DateMatch(value, m.start(), m.end(), "explicit"))
+                out.append(DateMatch(value, m.start(), m.end(), "explicit"))
     for m in ISO_RE.finditer(text):
         try:
             value = date(int(m.group("year")), int(m.group("month")), int(m.group("day")))
         except ValueError:
             continue
-        candidates.append(DateMatch(value, m.start(), m.end(), "iso"))
-    if candidates:
-        return min(candidates, key=lambda c: c.start)
+        out.append(DateMatch(value, m.start(), m.end(), "iso"))
+    for m in ORDINAL_RE.finditer(text):
+        if any(c.start <= m.start("day") < c.end for c in out):
+            continue  # already part of an explicit date
+        value = implied_month(int(m.group("day")), today)
+        if value:
+            out.append(DateMatch(value, m.start(), m.end(), "implied_month"))
+    return out
 
+
+def _loose(text: str, today: date) -> list:
+    """Days without a day number: today / tomorrow / (next) Friday."""
+    out: list = []
     for m in RELATIVE_RE.finditer(text):
         offset = 0 if m.group("rel").lower() == "today" else 1
-        candidates.append(DateMatch(today + timedelta(days=offset), m.start(), m.end(), "relative"))
+        out.append(DateMatch(today + timedelta(days=offset), m.start(), m.end(), "relative"))
     for m in BARE_WEEKDAY_RE.finditer(text):
         target = WEEKDAYS[m.group("wd").lower()]
         qual = (m.group("qual") or "").lower()
         ahead = (target - today.weekday()) % 7
         if ahead == 0 and qual != "this":
             ahead = 7
-        candidates.append(DateMatch(today + timedelta(days=ahead), m.start(), m.end(), "weekday"))
+        out.append(DateMatch(today + timedelta(days=ahead), m.start(), m.end(), "weekday"))
+    return out
+
+
+def find_payment_date(text: str, today: date) -> Optional[DateMatch]:
+    """Return the first concrete date named in `text`, or None for vague replies."""
+    if not text:
+        return None
+    candidates = _concrete(text, today)
+    if candidates:
+        return min(candidates, key=lambda c: c.start)
+    candidates = _loose(text, today)
     if candidates:
         return min(candidates, key=lambda c: c.start)
     return None
+
+
+def find_all_dates(text: str, today: date) -> list:
+    """Every day named in `text` (concrete and loose), oldest position first. A loose day inside a
+    concrete one ('Friday, 11 December') is the same mention and is dropped."""
+    if not text:
+        return []
+    concrete = _concrete(text, today)
+    loose = [m for m in _loose(text, today) if not any(c.start <= m.start < c.end or m.start <= c.start < m.end
+                                                       for c in concrete)]
+    return sorted(concrete + loose, key=lambda c: c.start)
 
 
 # Days most offices are closed around the year end (month, day): Christmas Eve to

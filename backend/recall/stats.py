@@ -38,7 +38,7 @@ def compute(entries: List[Dict[str, Any]], all_entries: List[Dict[str, Any]], to
             routine_name: Callable[[Optional[str]], str]) -> Dict[str, Any]:
     offers = {_pid(e): e for e in entries if e["kind"] == "offered" and not is_repeat_entry(e)}
     done: Dict[str, Dict[str, Any]] = {}
-    undone, run_ms = set(), {}
+    undone, run_ms, stopped = set(), {}, set()
     for e in entries:
         if is_repeat_entry(e) or not e.get("routine_id"):
             continue
@@ -50,6 +50,11 @@ def compute(entries: List[Dict[str, Any]], all_entries: List[Dict[str, Any]], to
                 run_ms[pid] = float(ms)
         elif e["kind"] == "undone" and pid in done:
             undone.add(pid)
+        elif e["kind"] == "stopped":
+            stopped.add(pid)
+    finished = {_pid(e) for e in entries if e["kind"] == "finished"}
+    for pid in stopped - finished:
+        done.pop(pid, None)  # #101: a run that stopped before the end is not a task done
     auto = {p for p in done if (offers.get(p, {}).get("detail") or {}).get("auto")}
     asked = sum(1 for e in offers.values() if (e.get("detail") or {}).get("popup"))
     held: Counter = Counter(str(e.get("text") or "").split(" ")[0] for e in entries if e["kind"] == "held_back")
@@ -78,6 +83,7 @@ def compute(entries: List[Dict[str, Any]], all_entries: List[Dict[str, Any]], to
         "held_back": dict(held),
         "held_back_total": sum(held.values()),
         "undone": len(undone),
+        "stopped": len(stopped),
         "undo_rate": round(len(undone) / n_done, 3) if n_done else 0.0,
         "minutes_saved": round(seconds / 60.0, 1),
         "minutes_saved_method": METHOD,
