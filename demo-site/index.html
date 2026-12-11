@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en" data-pip-surface="demo-site">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{{digest}}'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Pip · Invoice desk simulation</title>
+  <link rel="icon" href="data:image/svg+xml,{{favicon}}">
+  <style>{{css}}</style>
+</head>
+<body>
+  <svg aria-hidden="true" class="icons" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></symbol>
+    <symbol id="back" viewBox="0 0 24 24"><path d="M4 10a8.3 8.3 0 1 1 1.4 7M4 4v6h6"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="inbox" viewBox="0 0 24 24"><path d="m3 13 3-9h12l3 9v6H3zm0 0h5l2 3h4l2-3h5"/></symbol>
+    <symbol id="mail" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="m3 7 9 6 9-6"/></symbol>
+    <symbol id="calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="16" rx="2.5"/><path d="M8 3v4m8-4v4M4 10h16m-12 5h2"/></symbol>
+    <symbol id="pencil" viewBox="0 0 24 24"><path d="m4 20 1-5L17 3q1-1 2 0l2 2q1 1 0 2L9 19zm11-15 4 4"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5zm-4 9 3 3 5-5"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+    <symbol id="fern" viewBox="0 0 32 32"><path fill="currentColor" d="M14 28v-4C8 24 4 21 3 15q8 0 11 6v-5q-9-1-9-10 8 0 10 8C16 6 20 3 26 2q0 11-10 14v4q4-8 13-8-1 10-13 12v4Z"/></symbol>
+    <symbol id="alder" viewBox="0 0 32 32"><path fill="currentColor" fill-rule="evenodd" d="M2 28 13 4h6l11 24h-7L16 11l-7 17Zm10-2 4-9 4 9Z"/></symbol>
+  </svg>
+  <header>
+    <div class="wrap bar">
+      <div class="brand"><span class="sprite" data-face="header"></span>Pip</div>
+      <span class="simulation">Simulation</span>
+      <nav aria-label="Demo controls">
+        <button id="guide" aria-pressed="false" aria-controls="hint"><svg><use href="#book"/></svg>Guide</button>
+        <button id="reset"><svg><use href="#back"/></svg>Reset</button>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="banner" aria-label="Pip controls">
+      <div class="scenery" aria-hidden="true">{{scene}}<span id="pet" class="sprite" data-face="waving"></span></div>
+      <div class="intro">
+        <h1>Invoice desk</h1>
+        <p id="subtitle">Pip turns a customer reply into a follow-up date or a draft you can edit.</p>
+        <div class="activation">
+          <button type="button" class="primary" id="watch" role="switch" aria-checked="false" aria-label="Turn on Watch">
+            <span id="switchText">Turn on Watch</span><svg><use href="#arrow"/></svg>
+          </button>
+          <span id="watchStatus">Watch is off</span>
+        </div>
+      </div>
+    </section>
+    <noscript>Enable JavaScript to try the local simulation.</noscript>
+    <div id="hint" hidden role="status"><b id="step"></b><span id="tip"></span>
+      <button id="endGuide" aria-label="Close guide"><svg><use href="#close"/></svg></button>
+    </div>
+    <div class="desk">
+      <aside>
+        <div class="queueTitle"><svg><use href="#inbox"/></svg>Needs review <span id="count"></span></div>
+        <div id="queue" role="group" aria-label="Invoices"></div>
+        <div class="today"><svg><use href="#calendar"/></svg>Mon, 7 Dec 2026</div>
+      </aside>
+      <section id="case" aria-labelledby="heading">
+        <div class="caseTitle">
+          <div><div class="ref"><span id="number"></span><span id="status">Overdue</span></div>
+            <h2 id="heading"></h2></div>
+          <div class="amount"><strong id="amount"></strong><small id="due"></small></div>
+        </div>
+        <div class="reply">
+          <div class="replyTop">
+            <span class="mailIcon"><svg><use href="#mail"/></svg></span>
+            <div><strong>Latest reply</strong><small id="from"></small></div>
+            <button id="read" aria-controls="msg" aria-expanded="false">Read latest reply<svg><use href="#arrow"/></svg></button>
+          </div>
+          <blockquote id="msg" hidden></blockquote>
+        </div>
+        <div id="editor">
+          <div id="tabs" role="group" aria-label="Invoice action">
+            <button data-field="date"><svg><use href="#calendar"/></svg>Follow-up</button>
+            <button data-field="body"><svg><use href="#pencil"/></svg>Reminder draft</button>
+          </div>
+          <div id="explanation" hidden>
+            <span class="sprite" data-face="curious"></span>
+            <div><strong id="why"></strong><small id="source"></small></div>
+            <button type="button" id="dismiss" aria-label="Dismiss suggestion" title="Dismiss for this invoice"><svg><use href="#close"/></svg></button>
+          </div>
+          <form id="action" autocomplete="off">
+            <div class="entry">
+              <label id="fieldLabel" for="date">Follow-up date</label>
+              <span id="ghostLabel" hidden>Suggested by Pip · Editable</span>
+            </div>
+            <div class="fields">
+              <input id="date" data-pip-field="followup-date" type="date" min="2026-12-07" max="2099-12-31" required>
+              <textarea id="body" data-pip-field="reminder-draft" placeholder="Write a reminder…" maxlength="1500" rows="6" spellcheck="false" hidden disabled required></textarea>
+              <button id="save" type="submit" class="primary" disabled>Save follow-up</button>
+            </div>
+          </form>
+        </div>
+        <section id="result" hidden aria-label="Invoice receipt">
+          <div class="resultHead">
+            <svg><use href="#check"/></svg><strong id="outcome"></strong><span id="receiptId"></span>
+          </div>
+          <output id="savedValue"></output>
+          <div id="proof"></div>
+          <div class="buttons">
+            <button id="undo"><svg><use href="#back"/></svg>Undo</button>
+            <button class="primary" id="keep">Confirm draft only</button>
+            <button id="next">Next invoice<svg><use href="#arrow"/></svg></button>
+          </div>
+        </section>
+        <div id="notice" role="status"></div>
+      </section>
+    </div>
+    <footer><svg><use href="#shield"/></svg><span>Fictional invoices. No email leaves this page. Pip only works inside this demo.</span></footer>
+    <div id="announce" class="sr" role="status"></div>
+  </main>
+  <template id="dockTemplate">
+    <div class="pip-dock" data-pip-ui="1" aria-label="Pip suggestion">
+      <div class="pip-row">
+        <div class="pip-pill">
+          <span id="buddy" class="sprite" data-face="curious"></span>
+          <button id="offer"><span><span class="pip-badge"></span><span class="pip-text"></span></span><span class="review">Review <svg><use href="#arrow"/></svg></span></button>
+          <button id="wave" aria-label="Dismiss for this invoice" title="Dismiss for this invoice (Esc)"><svg><use href="#close"/></svg></button>
+          <div id="progress" hidden role="status"><span></span><progress max="3"></progress></div>
+        </div>
+      </div>
+    </div>
+  </template>
+  <script>{{js}}</script>
+</body>
+</html>
