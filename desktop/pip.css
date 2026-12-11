@@ -232,7 +232,7 @@
    visibility transform and never touch the state animations, which live on the inner .pip-body.
    Springs settle continuously to 0, so there is no jump when the standard animation takes over. */
 .pip-mascot { translate: 0 var(--pip-sp-y, 0px); rotate: var(--pip-sp-rot, 0deg); scale: var(--pip-sp-sx, 1) var(--pip-sp-sy, 1); }
-.pip-mascot.pip-salto { opacity: 1 !important; transform: none !important; transition: opacity .18s ease-out; }
+.pip-mascot.pip-salto { opacity: 1 !important; transition: opacity .18s ease-out; }
 .pip-mascot.pip-salto .ear.l { rotate: calc((1 - var(--pip-sp-amp, 1)) * -22deg); }
 .pip-mascot.pip-salto .ear.r { rotate: calc((1 - var(--pip-sp-amp, 1)) * 22deg); }
 
@@ -245,17 +245,22 @@
 .pip-dock.pip-live .pip-mascot, .pip-dock.pip-live .pip-body, .pip-dock.pip-live .pip-face,
 .pip-dock.pip-live .pip-ears .ear { animation: none !important; transition: none !important; }
 .pip-dock.pip-live .pip-mascot .eye { transition: none !important; } /* blink stays: it uses the independent scale property */
+/* accessories are driven by the engine springs (fly off / spring up from below) */
+.pip-dock.pip-live .pip-gear .acc { transition: none !important; }
+.pip-dock.pip-live .pip-gear .acc { opacity: 0; }
 .pip-dock.pip-live .pip-mascot { will-change: transform; rotate: none; scale: none; }
 .pip-dock.pip-live .pip-body, .pip-dock.pip-live .pip-face, .pip-dock.pip-live .pip-ears .ear { will-change: transform; }
 .pip-dock.pip-live .pip-face { translate: none; }
 .pip-dock.pip-live .pip-mascot .eye { translate: none; }
 .pip-dock.pip-live .pip-mascot.pip-salto .ear.l, .pip-dock.pip-live .pip-mascot.pip-salto .ear.r { rotate: none; }
 /* visibility (hidden/sleeping/sinking) moves to the independent translate property so the inline transform stays free */
-.pip-dock.pip-live[data-mascot=hidden] .pip-mascot, .pip-dock.pip-live[data-mascot=sleeping] .pip-mascot { transform: none; translate: 0 44px; }
-.pip-dock.pip-live[data-mascot=sinking] .pip-mascot { transform: none; translate: 0 30px; }
-.pip-dock.pip-live .pip-mascot { transition: translate .45s cubic-bezier(.3,.8,.3,1), opacity .3s; }
-.pip-dock.pip-live[data-mascot=sinking] .pip-mascot { transition-duration: 1.6s; }
-.pip-dock.pip-live .pip-mascot.pip-salto { transform: none !important; translate: none !important; }
+/* live mode: going down is driven by the engine spring (slow, ~0.8 s); CSS only fades opacity */
+.pip-dock.pip-live[data-mascot=hidden] .pip-mascot, .pip-dock.pip-live[data-mascot=sleeping] .pip-mascot { transform: none; translate: none; }
+.pip-dock.pip-live[data-mascot=sinking] .pip-mascot { transform: none; translate: none; }
+.pip-dock.pip-live .pip-mascot { transition: opacity .3s ease-out; }
+.pip-dock.pip-live[data-mascot=hidden] .pip-mascot, .pip-dock.pip-live[data-mascot=sleeping] .pip-mascot, .pip-dock.pip-live[data-mascot=sinking] .pip-mascot { transition: opacity .8s cubic-bezier(.22, 1, .36, 1); }
+/* NOTE: never set transform:none here - it would override the inline spring transform and hide the salto */
+.pip-dock.pip-live .pip-mascot.pip-salto { translate: none !important; }
 
 @media (prefers-reduced-motion: reduce) {
   .pip-dock .pip-body, .pip-dock .pip-body::before { animation: none !important; transition: none !important; }

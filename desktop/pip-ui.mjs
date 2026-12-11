@@ -320,8 +320,8 @@ export function createMotionEngine({ win, doc, dock, row, mascot, controller }) 
   const now = () => (win.performance && win.performance.now ? win.performance.now() : Date.now());
 
   // springs
-  const sy = createSpring(SPRING.bouncy);                       // salto vertical
-  const srot = createSpring({ duration: 0.62, bounce: 0.12 });   // salto spin
+  const sy = createSpring({ duration: 0.66, bounce: 0.32 });    // salto vertical (bouncy landing)
+  const srot = createSpring({ duration: 0.68, bounce: 0.08 });   // salto spin (~0.7 s, easy to follow)
   const tilt = createSpring(SPRING.snappy);                      // head tilt (deg)
   const bob = createSpring(SPRING.smooth);                       // vertical bob (px)
   const sway = createSpring(SPRING.smooth);                      // horizontal sway (px)
@@ -330,8 +330,23 @@ export function createMotionEngine({ win, doc, dock, row, mascot, controller }) 
   const amp = {};                                                // per-state blend weights 0..1
   const ampSpring = (k) => (amp[k] ||= createSpring({ duration: 0.45, bounce: 0 }));
   const earPerk = createSpring(SPRING.bouncy);
+  // accessories: Lupe / Brille fly off or spring up from below (interruptible springs)
+  const lupeEl = mascot.querySelector(".acc.lupe");
+  const brilleEl = mascot.querySelector(".acc.brille");
+  const mkAcc = (elm, dir) => ({ elm, dir, on: false, delay: 0, wasVisible: false,
+    x: createSpring({ duration: 0.36, bounce: 0 }), y: createSpring({ duration: 0.36, bounce: 0 }),
+    r: createSpring({ duration: 0.36, bounce: 0 }), s: createSpring({ duration: 0.36, bounce: 0 }), o: createSpring({ duration: 0.3, bounce: 0 }) });
+  const accs = [mkAcc(lupeEl, 1), mkAcc(brilleEl, -1)];
+  const setAcc = (a, preset) => { for (const k of ["x", "y", "r", "s"]) setSpring(a[k], preset.duration, preset.bounce); };
+  for (const a of accs) { a.y.x = 26; a.s.x = 0.65; a.o.x = 0; }
 
   let rafId = 0, last = 0, t0 = now(), dead = false, saltoActive = false;
+  let descend = false; // going down (Watch OFF / hidden): slow critically damped sink driven by sy
+  const SINK_Y = 76;
+  const op = createSpring({ duration: 0.8, bounce: 0 });
+  const setSpring = (sp, duration, bounce) => { const { stiffness, damping } = springParams(duration, bounce); sp.k = stiffness; sp.c = damping; };
+  const SALTO_Y = { duration: 0.66, bounce: 0.32 };
+  const isDown = () => { const m = dock.dataset.mascot; return !controller.getState().watching || m === "sleeping" || m === "hidden" || m === "sinking"; };
   let ptr = null, ptrAt = -1e9, hover = false;
   let anchor = null, anchorDirty = true;
 
@@ -350,10 +365,8 @@ export function createMotionEngine({ win, doc, dock, row, mascot, controller }) 
     return anchor;
   }
 
-  const visible = () => {
-    const m = dock.dataset.mascot;
-    return Boolean(controller.getState().watching) && m !== "sleeping" && m !== "hidden" || saltoActive || mascot.classList.contains("pip-salto");
-  };
+  const visible = () => !isDown() || saltoActive || descend || Math.abs(sy.x) > 0.4 || Math.abs(sy.target - sy.x) > 0.4
+    || Math.abs(op.x - op.target) > 0.01 || accs.some((a) => Math.abs(a.o.x - a.o.target) > 0.01 || a.delay > 0);
 
   function frame(t) {
     rafId = 0;
@@ -403,6 +416,14 @@ export function createMotionEngine({ win, doc, dock, row, mascot, controller }) 
     tilt.target = tiltT; bob.target = bobT; sway.target = swayT;
     stepSpring(tilt, dt); stepSpring(bob, dt); stepSpring(sway, dt);
 
+    // --- going down: slow smooth sink below the edge (unless a salto is running) ---
+    if (!saltoActive) {
+      if (isDown() && !descend && sy.target !== SINK_Y) { descend = true; setSpring(sy, 0.8, 0); sy.target = SINK_Y; }
+      if (descend && Math.abs(sy.x - SINK_Y) < 0.3 && Math.abs(sy.v) < 3) descend = false;
+      // visible again without a Watch toggle (e.g. hidden -> offer): rise back smoothly, keeping velocity
+      if (!isDown() && sy.target === SINK_Y) { descend = false; setSpring(sy, 0.5, 0.18); sy.target = 0; }
+    }
+
     // --- salto springs ---
     stepSpring(sy, dt); stepSpring(srot, dt);
     if (saltoActive && springSettled(sy, 0.15, 2) && springSettled(srot, 0.1, 2)) {
@@ -424,8 +445,43 @@ export function createMotionEngine({ win, doc, dock, row, mascot, controller }) 
     ex.target = tx; ey.target = ty;
     stepSpring(ex, dt); stepSpring(ey, dt);
 
+    // --- accessories ---
+    const wantLupe = state === "peek" || state === "asking";
+    const wantBrille = state === "working";
+    for (const a of accs) {
+      if (!a.elm) continue;
+      const want = a.dir === 1 ? wantLupe : wantBrille;
+      if (want && !a.on) { // enter: start below, then spring up (slight delay so the old one is seen flying off)
+        a.on = true;
+        if (a.o.x < 0.05) { a.x.x = 0; a.y.x = 32; a.r.x = -18 * a.dir; a.s.x = 0.65; }
+        a.delay = a.o.x < 0.05 ? 0.06 : 0;
+        setAcc(a, { duration: 0.45, bounce: 0.3 });
+      } else if (!want && a.on) { // leave: fly off upward + sideways with a spin, fade out
+        a.on = false; a.delay = 0;
+        setAcc(a, { duration: 0.36, bounce: 0.05 });
+      }
+      if (a.delay > 0) { a.delay -= dt; }
+      else {
+        if (a.on) { a.x.target = 0; a.y.target = 0; a.r.target = 0; a.s.target = 1; a.o.target = 1; }
+        else { a.x.target = 22 * a.dir; a.y.target = -28; a.r.target = 32 * a.dir; a.s.target = 0.85; a.o.target = 0; }
+        for (const k of ["x", "y", "r", "s", "o"]) stepSpring(a[k], dt);
+      }
+      const vis = a.o.x > 0.01 || a.on;
+      a.elm.style.opacity = Math.max(0, Math.min(1, a.o.x)).toFixed(3);
+      a.elm.style.transform = "translate(" + a.x.x.toFixed(2) + "px," + a.y.x.toFixed(2) + "px) rotate(" + a.r.x.toFixed(2) + "deg) scale(" + Math.max(0.01, a.s.x).toFixed(3) + ")";
+      a.elm.style.transformBox = "view-box";
+      a.elm.style.transformOrigin = a.dir === 1 ? "38px 20px" : "28px 20px";
+    }
+
+    // --- opacity: slow fade while sinking, quick fade-in otherwise ---
+    const down = isDown() && !saltoActive;
+    op.target = down ? 0 : 1;
+    setSpring(op, down ? 0.8 : 0.25, 0);
+    stepSpring(op, dt);
+
     // --- write once per frame ---
     const stretch = Math.max(-0.12, Math.min(0.12, -sy.v / 2600));
+    if (!saltoActive) mascot.style.opacity = Math.max(0, Math.min(1, op.x)).toFixed(3); else mascot.style.opacity = "";
     mascot.style.transform = "translate3d(0," + sy.x.toFixed(2) + "px,0) rotate(" + srot.x.toFixed(2) + "deg) scale(" + (1 - stretch * 0.8).toFixed(4) + "," + (1 + stretch).toFixed(4) + ")";
     body.style.transform = "translate3d(" + sway.x.toFixed(2) + "px," + bob.x.toFixed(2) + "px,0) rotate(" + (tilt.x * spinDamp).toFixed(2) + "deg)";
     const fx = faceT * spinDamp + ex.x * 1.2, fy = ey.x * 0.9;
@@ -443,11 +499,16 @@ export function createMotionEngine({ win, doc, dock, row, mascot, controller }) 
     if (!visible()) return;
     rafId = win.requestAnimationFrame(frame);
   }
-  function wake() { if (!rafId) last = now(); schedule(); }
+  function wake() {
+    // going down must start even though Pip is "not visible" for the loop otherwise
+    if (!saltoActive && isDown() && !descend && sy.target !== SINK_Y) { descend = true; setSpring(sy, 0.8, 0); sy.target = SINK_Y; }
+    if (!rafId) last = now();
+    schedule();
+  }
 
   const onVis = () => { if (!doc.hidden) { last = now(); wake(); } };
   if (canRun) {
-    dock.classList.add("pip-live");
+    if (!reduced()) dock.classList.add("pip-live"); // reduced motion: no rAF loop, CSS shows the resting state instantly
     if (typeof win.addEventListener === "function") {
       win.addEventListener("resize", invalidate);
       win.addEventListener("scroll", invalidate, { passive: true });
@@ -464,13 +525,17 @@ export function createMotionEngine({ win, doc, dock, row, mascot, controller }) 
     pointerReset() { ptr = null; },
     launch() {
       if (!canRun || reduced()) return;
-      const rested = !saltoActive;
+      // start from wherever Pip is (below the edge, or mid-descent): keep current position & velocity
+      if (descend || sy.x > 40) { /* mid-descent or hidden: continue from current y */ }
+      else if (!saltoActive && sy.x < 40) sy.x = Math.max(sy.x, 64);
+      descend = false;
       saltoActive = true;
       mascot.classList.add("pip-salto");
-      if (rested) { sy.x = 66; srot.x = -360; }
+      setSpring(sy, SALTO_Y.duration, SALTO_Y.bounce);
+      srot.x = -360; srot.v = 0;
       sy.target = 0; srot.target = 0;
-      sy.v = Math.min(sy.v, 0) - 420;
-      srot.v = Math.max(srot.v, 0) + 900;
+      sy.v = Math.min(sy.v, 0) - 1500; // upward impulse -> visible leap above the resting height
+      srot.v = 820;
       anchorDirty = true;
       wake();
     },
