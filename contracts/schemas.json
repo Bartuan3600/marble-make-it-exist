@@ -11,6 +11,51 @@
       "type": "string",
       "enum": ["cua", "browser", "mock"]
     },
+    "StepKind": {
+      "type": "string",
+      "enum": ["open", "read", "click", "type", "save", "switch"]
+    },
+    "StepEvent": {
+      "type": "object",
+      "description": "One observed user step. Metadata only: no screenshots are carried or stored.",
+      "required": ["session_id", "surface", "app", "window_title", "kind", "target", "ts_ms"],
+      "properties": {
+        "session_id": { "type": "string" },
+        "surface": { "$ref": "#/$defs/SurfaceMode" },
+        "app": { "type": "string" },
+        "window_title": { "type": "string" },
+        "case_id": { "type": "string" },
+        "kind": { "$ref": "#/$defs/StepKind" },
+        "target": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Short label of the thing acted on (button, field, file), not its content."
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional short value (max 120 chars). Never passwords, secrets, tokens or card numbers; clients must omit it for secure or password fields."
+        },
+        "ts_ms": { "type": "integer", "minimum": 0, "description": "Unix time in milliseconds." }
+      }
+    },
+    "StepBatch": {
+      "type": "object",
+      "required": ["events"],
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/StepEvent" }
+        }
+      }
+    },
+    "ObserveResponse": {
+      "type": "object",
+      "required": ["accepted"],
+      "properties": {
+        "accepted": { "type": "integer", "minimum": 0 }
+      }
+    },
     "NoticeEvent": {
       "type": "object",
       "required": ["session_id", "surface", "workflow_hint", "case_id", "idle_ms", "user_typing"],
@@ -20,6 +65,21 @@
         "workflow_hint": {
           "type": "string",
           "enum": ["invoice-follow-up", "purchase-routing", "unknown"]
+        },
+        "routine_hint": {
+          "type": "string",
+          "description": "Optional id of any learned routine; used with workflow_hint \"unknown\" so the closed workflow_hint enum stays unchanged."
+        },
+        "app": { "type": "string" },
+        "window_title": { "type": "string" },
+        "user_note": {
+          "type": "string",
+          "maxLength": 280,
+          "description": "Instruction typed or spoken by the user in reply to an offer; the only text treated as an instruction; may only change what the routine card allows"
+        },
+        "in_reply_to": {
+          "type": "string",
+          "description": "proposal_id of the offer this notice replies to."
         },
         "case_id": { "type": "string" },
         "case_title": { "type": "string" },
@@ -75,7 +135,30 @@
         "alternatives": {
           "type": "array",
           "items": { "type": "string" }
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["offer", "question", "repeat_offer", "save_routine", "learned_note", "held_back"]
+        },
+        "routine_name": { "type": "string" },
+        "learned_id": { "type": "string" },
+        "repeat_targets": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/RepeatTarget" }
+        },
+        "held_back_reason": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Short user-facing reason Pip stayed quiet or held back."
         }
+      }
+    },
+    "RepeatTarget": {
+      "type": "object",
+      "required": ["case_id", "label"],
+      "properties": {
+        "case_id": { "type": "string" },
+        "label": { "type": "string" }
       }
     },
     "ExecutionRequest": {
@@ -144,6 +227,51 @@
       "required": ["undo_token"],
       "properties": {
         "undo_token": { "type": "string" }
+      }
+    },
+    "OutcomeEvent": {
+      "type": "object",
+      "required": ["session_id", "case_id", "kind"],
+      "properties": {
+        "session_id": { "type": "string" },
+        "case_id": { "type": "string" },
+        "proposal_id": { "type": "string" },
+        "kind": {
+          "type": "string",
+          "enum": ["accepted", "waved_off", "edited", "answered", "undone", "confirm_learning", "undo_learning"]
+        },
+        "detail": { "type": "string" },
+        "learned_id": { "type": "string" }
+      }
+    },
+    "OutcomeResponse": {
+      "type": "object",
+      "required": ["ok"],
+      "properties": {
+        "ok": { "type": "boolean" }
+      }
+    },
+    "RoutineCard": {
+      "type": "object",
+      "required": ["id", "title", "version", "status", "trust", "options_count"],
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "version": { "type": "integer", "minimum": 1 },
+        "status": { "type": "string" },
+        "trust": { "type": "string" },
+        "options_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "LearnedItem": {
+      "type": "object",
+      "required": ["id", "name", "routine_id", "learned_from", "status"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "routine_id": { "type": "string" },
+        "learned_from": { "type": "string" },
+        "status": { "type": "string" }
       }
     }
   }

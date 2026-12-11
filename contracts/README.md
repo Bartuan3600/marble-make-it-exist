@@ -6,7 +6,7 @@ Written in Phase 0; changed afterwards only by a `type:contract` PR reviewed by 
 ## Files
 
 - [`openapi.yaml`](openapi.yaml) — HTTP API endpoints between `desktop/`, `browser/`, and `backend/api/`.
-- [`schemas.json`](schemas.json) — Canonical JSON Schema definitions for `NoticeEvent`, `Proposal`, `ExecutionRequest`, `ExecutionReceipt`, `ConfirmSendRequest`, and `UndoRequest`.
+- [`schemas.json`](schemas.json) — Canonical JSON Schema definitions for `NoticeEvent`, `Proposal`, `ExecutionRequest`, `ExecutionReceipt`, `ConfirmSendRequest`, `UndoRequest`, plus `StepEvent` (`POST /observe`), `OutcomeEvent` (`POST /outcome`), `RoutineCard` (`GET /routines`) and `LearnedItem` (`GET /learned`).
 
 ## Core Invariants
 
