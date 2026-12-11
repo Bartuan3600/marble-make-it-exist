@@ -1,19 +1,25 @@
 /**
- * In-tab controller for browser-only Pip (Marble Invoice Desk).
+ * In-tab Pip for the real Marble Invoice Desk: ONE watch switch, ONE mascot pill (issue #26).
  *
  *   <script type="module">
  *     import { mountPipBrowser } from "/browser/pip-browser.js";
- *     mountPipBrowser();            // watching starts OFF; toggle it in the small pill
+ *     mountPipBrowser({ baseUrl: "http://127.0.0.1:8000", mockMode: true });
  *   <\/script>
  *
- * Flow: Notice (reply read + >=600 ms idle) -> POST /api/v1/notice -> quiet pill (state "offered")
- *       -> user opens it (⌥↑ / click) -> muted ghost values in the real fields (state "open")
- *       -> Accept (Tab / Enter) => POST /api/v1/execute with inline edits, or
- *          Dismiss (Esc) => ghost removed, pill stays, or Wave-off (⌥← / Esc on the pill) => silent for that invoice.
+ * Reuses the browser notice detector (notice.js) and ghost session (ghost-overlay.js) and paints them
+ * with the desktop mascot UI (desktop/pip-ui.mjs + desktop/pip.css, injected automatically).
+ *
+ * Flow: read reply + >=600 ms idle -> ONE POST /api/v1/notice -> offer pill
+ *   -> details (⌥↑ / hover / mascot click): quote + source in the card, muted ghost values in the REAL fields
+ *   -> Run (⌥→ / Tab / Enter / button): ONE POST /api/v1/execute with the inline edits
+ *   -> done (+ Undo when the receipt allows it) | Confirm & Send / Keep draft (Esc keeps the draft).
  */
 import { createNoticeDetector, DEFAULT_COOLDOWN_MS } from "./notice.js";
-import { createGhostSession, GHOST_CSS } from "./ghost-overlay.js";
+import { createGhostSession, findGhostElement, GHOST_CSS } from "./ghost-overlay.js";
 import { createPipClient, buildExecutionRequest } from "./api-client.js";
+import { MODES, initialState } from "../desktop/pill-state.mjs";
+import { keyToAction, HIDDEN_MODES } from "../desktop/keys.mjs";
+import { mountPip } from "../desktop/pip-ui.mjs";
 
 export const DEFAULT_SELECTORS = {
   read: "#read", // "Read latest reply" button
@@ -22,23 +28,27 @@ export const DEFAULT_SELECTORS = {
   queue: "#queue", // case buttons
 };
 const OFFER_TTL_MS = 15000; // an ignored pill fades harmlessly
+const PIP_UI = '[data-pip-ui="1"]';
+const NEW_OFFER_MODES = [MODES.WATCHING, MODES.WAVED_OFF, MODES.UNDONE, MODES.ERROR];
+const DETAIL_MODES = [MODES.OFFER, MODES.ASKING, MODES.CONFIRM_SEND, MODES.DONE, MODES.RUNNING];
+const mounted = new WeakMap(); // doc -> controller (one Pip per page, even if the launcher injects twice)
 
-/** Pure keyboard mapping so it can be unit tested. */
-export function keyAction(state, e) {
+/**
+ * Pure keyboard mapping. While the ghost preview is open (offer + details), Tab / Enter (⌘/Ctrl+Enter in the
+ * draft textarea) run it and Esc closes the preview; everything else follows the desktop ⌥ key map
+ * (⌥→ run / send, Esc / ⌥← wave off or keep draft, ⌥↑ details).
+ */
+export function keyAction(s, e) {
+  if (!s || !e || HIDDEN_MODES.includes(s.mode)) return null;
   const tag = String((e.target && e.target.tagName) || "").toUpperCase();
-  const alt = Boolean(e.altKey);
   const k = e.key;
-  if (state === "offered") {
-    if (alt && k === "ArrowUp") return "open";
-    if (k === "Escape" || (alt && k === "ArrowLeft")) return "waveoff";
-  } else if (state === "open") {
+  if (s.mode === MODES.OFFER && s.detailsOpen && !e.altKey) {
     if ((k === "Enter" || k === " ") && (tag === "BUTTON" || tag === "SUMMARY" || tag === "A")) return null;
-    if (k === "Tab" && !e.shiftKey && !alt) return "accept";
+    if (k === "Tab" && !e.shiftKey && !e.metaKey && !e.ctrlKey) return "accept";
     if (k === "Enter" && (e.metaKey || e.ctrlKey || tag !== "TEXTAREA")) return "accept";
     if (k === "Escape") return "dismiss";
-    if (alt && k === "ArrowLeft") return "waveoff";
   }
-  return null;
+  return keyToAction(e, s);
 }
 
 /** Is this keydown the user typing text (not a Pip shortcut / navigation)? */
@@ -49,120 +59,70 @@ export function isTypingKey(e) {
   return e.key === "Backspace" || e.key === "Delete" || e.key === "Enter" || (typeof e.key === "string" && e.key.length === 1);
 }
 
-/** Minimal DOM view: a watch toggle, a quiet pill, and a preview card. Text only (no innerHTML). */
-export function createView(doc, handlers) {
-  const el = (tag, cls, text) => {
-    const n = doc.createElement(tag);
-    if (cls) n.className = cls;
-    if (text !== undefined) n.textContent = text;
-    return n;
-  };
-  const root = el("div", "pip-root");
-  root.id = "pip-browser-root";
-  root.setAttribute("role", "status");
-  root.setAttribute("aria-live", "polite");
-  const watch = el("button", "pip-watch", "Pip watching: OFF");
-  watch.id = "pip-watch";
-  const pill = el("button", "pip-pill");
-  pill.id = "pip-pill";
-  pill.hidden = true;
-  const card = el("div", "pip-card");
-  card.id = "pip-card";
-  card.hidden = true;
-  const cardWhat = el("div", "pip-what");
-  const cardWhy = el("div", "pip-why");
-  const cardQuote = el("blockquote", "pip-quote");
-  const cardStatus = el("div", "pip-status");
-  const actions = el("div", "pip-actions");
-  const bAccept = el("button", "pip-accept", "Accept (Tab)");
-  const bDismiss = el("button", "pip-dismiss", "Dismiss (Esc)");
-  const bWave = el("button", "pip-waveoff", "Wave off (⌥←)");
-  bAccept.id = "pip-accept";
-  bDismiss.id = "pip-dismiss";
-  bWave.id = "pip-waveoff";
-  actions.append(bAccept, bDismiss, bWave);
-  card.append(cardWhat, cardWhy, cardQuote, cardStatus, actions);
-  root.append(watch, pill, card);
-  const style = el("style");
-  style.id = "pip-browser-style";
-  style.textContent =
-    GHOST_CSS +
-    ".pip-root{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:2147483000;display:flex;flex-direction:column;" +
-    "align-items:center;gap:8px;font:14px/1.4 system-ui;color:#192f31}" +
-    ".pip-root button{font:600 13px system-ui;border-radius:8px;border:1px solid #486057;padding:6px 12px;background:#eef5e5;cursor:pointer}" +
-    ".pip-pill{background:#233e34 !important;color:#fff;border-radius:99px !important}" +
-    ".pip-card{width:min(420px,92vw);background:#fff;border:1px solid #c0c9bd;border-radius:12px;padding:12px 14px;box-shadow:0 8px 24px #1a2e2a33}" +
-    ".pip-quote{margin:8px 0;padding:4px 10px;border-left:3px solid #bfd383;color:#34494a;font-style:italic}" +
-    ".pip-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.pip-status{font-weight:650;color:#3b5f3b}";
-  (doc.head || doc.body).append(style);
-  doc.body.append(root);
-
-  watch.addEventListener("click", () => handlers.onToggleWatching());
-  pill.addEventListener("click", () => handlers.onOpen());
-  bAccept.addEventListener("click", () => handlers.onAccept());
-  bDismiss.addEventListener("click", () => handlers.onDismiss());
-  bWave.addEventListener("click", () => handlers.onWaveOff());
-
-  return {
-    root,
-    setWatching(on) {
-      watch.textContent = "Pip watching: " + (on ? "ON" : "OFF");
-      watch.setAttribute("aria-pressed", String(Boolean(on)));
-    },
-    showOffer(p) {
-      pill.textContent = p.pill_text || "Pip has an idea";
-      pill.hidden = false;
-      card.hidden = true;
-      cardStatus.textContent = "";
-    },
-    showPreview(p) {
-      pill.hidden = true;
-      card.hidden = false;
-      cardWhat.textContent = p.what || p.pill_text || "";
-      cardWhy.textContent = p.why || "";
-      cardQuote.textContent = p.evidence_quote ? "“" + p.evidence_quote + "”" : "";
-      cardQuote.hidden = !p.evidence_quote;
-      actions.hidden = false;
-      cardStatus.textContent = "Ghost values shown in the form. Edit them inline, then accept.";
-    },
-    showReceipt(text) {
-      pill.hidden = true;
-      card.hidden = false;
-      actions.hidden = true;
-      cardStatus.textContent = text;
-    },
-    hideOffer() {
-      pill.hidden = true;
-      card.hidden = true;
-      cardStatus.textContent = "";
-    },
-    destroy() {
-      root.remove();
-      style.remove();
-    },
-  };
+/** Ghost CSS + desktop/pip.css (resolved next to this module, so it works from any page path). */
+export function injectStyles(doc, cssHref) {
+  if (!doc.getElementById || !doc.getElementById("pip-browser-style")) {
+    const style = doc.createElement("style");
+    style.id = "pip-browser-style";
+    style.textContent = GHOST_CSS;
+    (doc.head || doc.body).append(style);
+  }
+  if (cssHref === false) return;
+  if (doc.getElementById && doc.getElementById("pip-desktop-css")) return;
+  const link = doc.createElement("link");
+  link.id = "pip-desktop-css";
+  link.rel = "stylesheet";
+  link.href = cssHref || new URL("../desktop/pip.css", import.meta.url).href;
+  (doc.head || doc.body).append(link);
 }
 
 export function mountPipBrowser(opts = {}) {
   const win = opts.win || (typeof window !== "undefined" ? window : {});
   const doc = opts.doc || win.document;
+  if (mounted.has(doc)) return mounted.get(doc);
   const sel = { ...DEFAULT_SELECTORS, ...(opts.selectors || {}) };
   const now = opts.now || (() => Date.now());
   const setTimer = opts.setTimer || ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = opts.clearTimer || ((id) => clearTimeout(id));
   const mockMode = opts.mockMode !== undefined ? opts.mockMode : win.PIP_MOCK_MODE !== false; // MOCK_MODE=true default
-  const client = opts.client || createPipClient({ baseUrl: opts.baseUrl || win.PIP_API_URL, fetchImpl: opts.fetchImpl, mockMode });
+  const client = opts.client || createPipClient({
+    baseUrl: opts.baseUrl || win.PIP_API_URL || undefined,
+    fetchImpl: opts.fetchImpl,
+    mockMode,
+    timeoutMs: opts.timeoutMs,
+    actionTimeoutMs: opts.actionTimeoutMs,
+  });
   const offerTtlMs = opts.offerTtlMs ?? OFFER_TTL_MS;
   const cooldownMs = opts.cooldownMs ?? DEFAULT_COOLDOWN_MS;
+  const noteMs = opts.noteMs ?? 2200;
+  const doneMs = opts.doneMs ?? 8000;
+  const confirmArmMs = opts.confirmArmMs ?? 400;
 
-  let state = "idle"; // idle | offered | open | executing | done
-  let proposal = null;
-  let session = null;
+  let s = { ...initialState(), simulated: false };
+  const subs = new Set();
+  let proposal = null; // raw proposal on screen
+  let proposalSimulated = false; // came from the local mock -> actions are simulated locally
+  let session = null; // ghost session while the preview is open
+  let prior = {}; // field_id -> { el, value } before Pip touched the form (for Undo)
+  let submitted = {}; // edited_values of the last execute
   let ttlTimer = null;
+  let noteTimer = null;
   let destroyed = false;
-  let noticeVersion = 0;
+  let noticeVersion = 0; // invalidates late notice responses
+  let epoch = 0; // invalidates late action responses
   const log = [];
   const record = (kind, detail = {}) => log.push({ kind, ...detail });
+
+  const set = (patch) => {
+    s = { ...s, ...patch };
+    for (const fn of subs) fn(s);
+  };
+  const idleMode = () => (s.watching ? MODES.WATCHING : MODES.OFF);
+  const display = (p, values) => p && {
+    ...p,
+    alternatives: [], // alternatives would not match the ghost fields on the desk
+    ghost_fields: (p.ghost_fields || []).map((g) => (values && values[g.field_id] !== undefined ? { ...g, value: values[g.field_id] } : g)),
+  };
 
   function snapshot() {
     const heading = String((doc.querySelector(sel.heading) || {}).textContent || "");
@@ -176,40 +136,62 @@ export function mountPipBrowser(opts = {}) {
     };
   }
 
-  const view = opts.view || createView(doc, {
-    onToggleWatching: () => controller.setWatching(!detector.isWatching()),
-    onOpen: () => controller.open(),
-    onAccept: () => controller.accept(),
-    onDismiss: () => controller.dismiss(),
-    onWaveOff: () => controller.waveOff(),
-  });
-
   function clearTtl() {
     if (ttlTimer !== null) clearTimer(ttlTimer);
     ttlTimer = null;
   }
-  function resetOffer() {
-    clearTtl();
-    session = null;
-    proposal = null;
-    state = "idle";
-    detector.setOfferActive(null);
-    view.hideOffer();
+  function clearNote() {
+    if (noteTimer !== null) clearTimer(noteTimer);
+    noteTimer = null;
   }
-  /** Offer withdrawn without the user rejecting it (typing, case switch, fade): quiet cooldown for that invoice. */
-  function cancelOffer(reason) {
-    // Invalidate pending replies even if the same invoice is reopened before they arrive.
+  function armTtl() {
+    clearTtl();
+    ttlTimer = setTimer(() => {
+      ttlTimer = null;
+      if (s.mode === MODES.OFFER && !s.detailsOpen) cancelOffer("offer_faded");
+    }, offerTtlMs);
+  }
+  function closeSession() {
+    if (session && session.isOpen) session.dismiss();
+    session = null;
+  }
+  function backToIdle() {
+    clearTtl();
+    clearNote();
+    closeSession();
+    proposal = null;
+    detector.setOfferActive(null);
+    set({ mode: idleMode(), proposal: null, receipt: null, detailsOpen: false, noteEditing: false, altIndex: -1,
+      operatorNote: null, progress: null, note: null, sent: false, elapsedMs: 0, simulated: false });
+  }
+  function transient(mode, note) {
+    clearTtl();
+    closeSession();
+    proposal = null;
+    detector.setOfferActive(null);
+    set({ mode, note, detailsOpen: false, noteEditing: false, progress: null });
+    clearNote();
+    noteTimer = setTimer(() => { noteTimer = null; if (s.mode === mode) backToIdle(); }, noteMs);
+  }
+
+  /** Withdraw what is on screen. Late notice/action results can never reopen it. */
+  function cancelOffer(reason, { keepRun = false } = {}) {
     noticeVersion++;
-    if (state === "executing" || state === "done") {
-      resetOffer();
+    if (s.mode === MODES.OFFER) {
+      const caseId = proposal.case_id;
+      record("offer_cancelled", { reason, case_id: caseId });
+      detector.startCooldown(caseId, cooldownMs);
+      backToIdle();
       return;
     }
-    if (state !== "offered" && state !== "open") return;
-    const caseId = proposal.case_id;
-    if (session && session.isOpen) session.dismiss();
-    record("offer_cancelled", { reason, case_id: caseId });
-    detector.startCooldown(caseId, cooldownMs);
-    resetOffer();
+    if ([MODES.RUNNING, MODES.CONFIRM_SEND, MODES.ASKING].includes(s.mode)) {
+      if (keepRun) return;
+      epoch++;
+      record("run_hidden", { reason, case_id: proposal && proposal.case_id });
+      backToIdle();
+      return;
+    }
+    if (s.mode === MODES.DONE || s.mode === MODES.WAVED_OFF || s.mode === MODES.UNDONE || s.mode === MODES.ERROR) backToIdle();
   }
 
   async function sendNotice(event) {
@@ -221,24 +203,23 @@ export function mountPipBrowser(opts = {}) {
       if (p.decision !== "offer") record("stay_silent", { case_id: event.case_id, reason: p.reason_silent });
       return p;
     }
-    // Re-check the world after the round trip: never pop up late over typing or another invoice.
+    // Re-check the world after the round trip: never pop up late over typing, another invoice or a wave-off.
     const current = snapshot();
-    if (version !== noticeVersion || !detector.isWatching() || detector.isTyping() ||
+    if (version !== noticeVersion || !detector.isWatching() || detector.isTyping() || !NEW_OFFER_MODES.includes(s.mode) ||
         !current.replyVisible || current.visibleText !== event.visible_text ||
-        current.caseId !== event.case_id || p.case_id !== event.case_id) {
+        current.caseId !== event.case_id || p.case_id !== event.case_id || s.wavedOff.includes(p.case_id)) {
       record("stay_silent", { case_id: event.case_id, reason: "stale_after_response" });
       return p;
     }
+    clearNote();
     proposal = p;
-    state = "offered";
+    proposalSimulated = source !== "backend";
+    prior = {};
     detector.setOfferActive(p.case_id);
-    view.showOffer(p);
-    clearTtl();
-    ttlTimer = setTimer(() => {
-      ttlTimer = null;
-      if (state === "offered") cancelOffer("offer_faded");
-    }, offerTtlMs);
-    record("offer_shown", { case_id: p.case_id });
+    set({ mode: MODES.OFFER, proposal: display(p), receipt: null, detailsOpen: false, noteEditing: false, operatorNote: null,
+      sent: false, simulated: proposalSimulated, apiSource: source });
+    armTtl();
+    record("offer_shown", { case_id: p.case_id, source });
     return p;
   }
 
@@ -252,83 +233,263 @@ export function mountPipBrowser(opts = {}) {
     clearTimer,
     cooldownMs,
     idleMs: opts.idleMs,
-    watching: Boolean(opts.watching),
+    watching: false,
   });
-  view.setWatching(detector.isWatching());
+
+  /** Ghost preview: write muted values into the real fields (remembering what was there for Undo). */
+  function openPreview() {
+    if (s.mode !== MODES.OFFER || !proposal) return false;
+    clearTtl();
+    if (!session) {
+      prior = {};
+      for (const g of proposal.ghost_fields || []) {
+        const el = findGhostElement(doc, g.field_id);
+        if (el) prior[g.field_id] = { el, value: String(el.value ?? "") };
+      }
+      session = createGhostSession(doc, proposal);
+      session.open();
+      record("opened", { case_id: proposal.case_id, fields: session.shownFieldIds() });
+    }
+    if (!s.detailsOpen) set({ detailsOpen: true, proposal: display(proposal, session.values()) });
+    return true;
+  }
+  function closePreview() {
+    if (s.mode !== MODES.OFFER) return false;
+    closeSession();
+    set({ detailsOpen: false, noteEditing: false, proposal: display(proposal) });
+    record("dismissed", { case_id: proposal.case_id });
+    armTtl();
+    return true;
+  }
+  function setDetails(open) {
+    if (s.mode === MODES.OFFER) return open ? openPreview() : closePreview();
+    if (!DETAIL_MODES.includes(s.mode)) return false;
+    if (s.detailsOpen !== Boolean(open)) set({ detailsOpen: Boolean(open), noteEditing: open ? s.noteEditing : false });
+    return s.detailsOpen;
+  }
+  function restorePrior() {
+    for (const { el, value } of Object.values(prior)) el.value = value;
+  }
+
+  function applyReceipt(r, source, started) {
+    const simulated = proposalSimulated || source === "mock-fallback" || r.mock_mode === true;
+    const elapsedMs = Math.max(Number(r.elapsed_ms) || 0, now() - started);
+    clearNote();
+    switch (r.status) {
+      case "done":
+        set({ mode: MODES.DONE, receipt: r, elapsedMs, progress: null, note: null, simulated });
+        noteTimer = setTimer(() => { noteTimer = null; if (s.mode === MODES.DONE) backToIdle(); }, doneMs);
+        break;
+      case "awaiting_send_confirmation":
+        set({ mode: MODES.CONFIRM_SEND, receipt: r, elapsedMs, progress: null, confirmArmedAt: now(), simulated });
+        break;
+      case "needs_user_input":
+        set({ mode: MODES.ASKING, receipt: r, progress: null, simulated });
+        break;
+      case "undone":
+        restorePrior();
+        set({ simulated });
+        transient(MODES.UNDONE, r.receipt_text || "Reverted");
+        break;
+      default:
+        set({ simulated: false });
+        transient(MODES.ERROR, r.receipt_text || "Run failed");
+    }
+    return { receipt: r, source };
+  }
+
+  async function run(operatorAnswer = null) {
+    const p = proposal;
+    if (!p) return null;
+    if (!session) {
+      prior = {};
+      for (const g of p.ghost_fields || []) {
+        const el = findGhostElement(doc, g.field_id);
+        if (el) prior[g.field_id] = { el, value: String(el.value ?? "") };
+      }
+      session = createGhostSession(doc, p);
+      session.open();
+    }
+    const editedFields = session.editedFieldIds();
+    const values = session.accept();
+    session = null;
+    if (s.operatorNote) values.operator_note = s.operatorNote;
+    submitted = values;
+    const req = buildExecutionRequest(p, values);
+    if (operatorAnswer != null) req.operator_answer = String(operatorAnswer);
+    clearTtl();
+    detector.startCooldown(p.case_id, cooldownMs);
+    const my = ++epoch;
+    const started = now();
+    set({ mode: MODES.RUNNING, detailsOpen: false, noteEditing: false, proposal: display(p, values),
+      progress: { step: 0, total: 0, label: "Running " + p.case_id + "…" } });
+    record("accepted", { case_id: p.case_id, edited_fields: editedFields });
+    const { receipt, source } = await client.postExecute(req, { simulated: proposalSimulated });
+    record("executed", { case_id: p.case_id, status: receipt.status, source });
+    if (destroyed || my !== epoch) return { request: req, receipt, source, stale: true };
+    return { request: req, ...applyReceipt(receipt, source, started) };
+  }
+
+  async function confirmSend(confirmed) {
+    if (s.mode !== MODES.CONFIRM_SEND || !s.receipt) return { ignored: s.mode };
+    const caseId = String(s.receipt.case_id || (proposal && proposal.case_id) || "");
+    const bodyEl = findGhostElement(doc, "reminder-draft");
+    const body = bodyEl ? String(bodyEl.value ?? "") : null;
+    const req = {
+      run_id: String(s.receipt.run_id),
+      confirmed: confirmed === true,
+      edited_body: confirmed === true && body !== null && body !== submitted["reminder-draft"] ? body : null,
+    };
+    const my = ++epoch;
+    const started = now();
+    set({ mode: MODES.RUNNING, progress: { step: 0, total: 0, label: req.confirmed ? "Sending…" : "Keeping draft…" } });
+    record(req.confirmed ? "confirm_send" : "keep_draft", { case_id: caseId });
+    const { receipt, source } = await client.postConfirmSend(req, { simulated: proposalSimulated, caseId });
+    if (destroyed || my !== epoch) return { request: req, receipt, source, stale: true };
+    set({ sent: req.confirmed && receipt.status === "done" });
+    return { request: req, ...applyReceipt(receipt, source, started) };
+  }
+
+  function canUndo(st = s) {
+    return st.mode === MODES.DONE && Boolean(st.receipt && st.receipt.undo_token) && !st.sent;
+  }
+  async function undo() {
+    if (!canUndo()) return { ignored: s.mode };
+    const caseId = String(s.receipt.case_id || "");
+    const req = { undo_token: String(s.receipt.undo_token) };
+    const my = ++epoch;
+    const started = now();
+    clearNote();
+    set({ mode: MODES.RUNNING, progress: { step: 0, total: 0, label: "Undoing…" } });
+    record("undo", { case_id: caseId });
+    const { receipt, source } = await client.postUndo(req, { simulated: proposalSimulated, caseId });
+    if (destroyed || my !== epoch) return { request: req, receipt, source, stale: true };
+    return { request: req, ...applyReceipt(receipt, source, started) };
+  }
+
+  async function accept() {
+    switch (s.mode) {
+      case MODES.OFFER: return run();
+      case MODES.ASKING: return run((s.receipt && s.receipt.mid_run_question) ? "Vendor review" : null);
+      case MODES.CONFIRM_SEND:
+        // Keyboard accept must be "armed": a double press right after the draft appears never sends.
+        if (now() - s.confirmArmedAt < confirmArmMs) return { blocked: "confirm_not_armed" };
+        return confirmSend(true);
+      case MODES.DONE: backToIdle(); return { dismissed: true };
+      default: return { ignored: s.mode };
+    }
+  }
+
+  function waveOff() {
+    switch (s.mode) {
+      case MODES.OFFER:
+      case MODES.ASKING: {
+        const caseId = String(proposal && proposal.case_id || "");
+        closeSession();
+        detector.waveOff(caseId);
+        epoch++;
+        noticeVersion++;
+        record("waved_off", { case_id: caseId });
+        set({ wavedOff: caseId && !s.wavedOff.includes(caseId) ? [...s.wavedOff, caseId] : s.wavedOff });
+        transient(MODES.WAVED_OFF, "OK, won't ask for " + caseId + " again today");
+        return true;
+      }
+      case MODES.CONFIRM_SEND: return confirmSend(false); // Esc = keep as draft, never send
+      case MODES.DONE: backToIdle(); return true;
+      default: return false;
+    }
+  }
+
+  function setWatching(on) {
+    detector.setWatching(on);
+    epoch++;
+    noticeVersion++;
+    const wasOffer = s.mode === MODES.OFFER && proposal;
+    if (wasOffer) detector.startCooldown(proposal.case_id, cooldownMs);
+    set({ watching: detector.isWatching() });
+    backToIdle();
+    record("watching", { on: detector.isWatching() });
+    return s.watching;
+  }
+
+  function startNote() {
+    if (![MODES.OFFER, MODES.ASKING].includes(s.mode)) return false;
+    if (s.mode === MODES.OFFER) openPreview();
+    set({ detailsOpen: true, noteEditing: true });
+    return true;
+  }
+  function addNote(text) {
+    if (![MODES.OFFER, MODES.ASKING].includes(s.mode)) return false;
+    const t = String(text || "").trim();
+    set({ operatorNote: t || null, noteEditing: false });
+    return true;
+  }
+
+  function dispatch(action) {
+    switch (action) {
+      case "accept": return accept();
+      case "wave_off": return waveOff();
+      case "dismiss": return closePreview();
+      case "details": return setDetails(!s.detailsOpen);
+      case "note": return startNote();
+      default: return null; // "other": alternatives are not offered on the desk
+    }
+  }
+
+  /** Returns the action a keydown triggered (null if it is not a Pip shortcut). Held keys never approve. */
+  function handleKey(e) {
+    const action = keyAction(s, e);
+    if (!action) return null;
+    e.preventDefault?.();
+    e.stopPropagation?.();
+    if (e.repeat && action === "accept") {
+      record("key_repeat_ignored", { mode: s.mode });
+      return action;
+    }
+    dispatch(action);
+    return action;
+  }
 
   const controller = {
     log,
     detector,
-    getState: () => state,
+    client,
+    getState: () => s,
+    getMode: () => s.mode,
     getProposal: () => proposal,
-    setWatching(on) {
-      detector.setWatching(on);
-      view.setWatching(detector.isWatching());
-      if (!on) cancelOffer("watching_off");
-    },
-    /** Open the pill: ghost values appear in the real fields. */
-    open() {
-      if (state !== "offered") return false;
-      clearTtl();
-      session = createGhostSession(doc, proposal);
-      session.open();
-      state = "open";
-      view.showPreview(proposal);
-      record("opened", { case_id: proposal.case_id, fields: session.shownFieldIds() });
-      return true;
-    },
-    /** Accept: commit ghost + inline edits and POST /api/v1/execute. */
-    async accept() {
-      if (state !== "open") return null;
-      const p = proposal;
-      const edited = session.editedFieldIds();
-      const values = session.accept();
-      state = "executing";
-      const req = buildExecutionRequest(p, values);
-      record("accepted", { case_id: p.case_id, edited_fields: edited });
-      const { receipt, source } = await client.postExecute(req);
-      record("executed", { case_id: p.case_id, status: receipt.status, source });
-      // The request may have completed after the user hid Pip or left this invoice.
-      if (destroyed || proposal !== p || !detector.isWatching() || snapshot().caseId !== p.case_id) {
-        return { request: req, receipt, source };
-      }
-      state = "done";
-      detector.startCooldown(p.case_id, cooldownMs);
-      detector.setOfferActive(null);
-      view.showReceipt(
-        (receipt.receipt_text || receipt.status) + (source === "mock-fallback" ? " [offline mock]" : "") +
-          (receipt.confirm_send_prompt ? " - " + receipt.confirm_send_prompt : ""),
-      );
-      return { request: req, receipt, source };
-    },
-    /** Dismiss: remove the ghost values again; the pill stays so the user can reopen or wave off. */
-    dismiss() {
-      if (state !== "open") return false;
-      session.dismiss();
-      session = null;
-      state = "offered";
-      view.showOffer(proposal);
-      record("dismissed", { case_id: proposal.case_id });
-      return true;
-    },
-    /** Wave-off: remove everything and never notice this invoice again this session. */
-    waveOff() {
-      if (state !== "offered" && state !== "open") return false;
-      const caseId = proposal.case_id;
-      if (session && session.isOpen) session.dismiss();
-      detector.waveOff(caseId);
-      record("waved_off", { case_id: caseId });
-      resetOffer();
-      return true;
-    },
+    subscribe(fn) { subs.add(fn); return () => subs.delete(fn); },
+    setWatching,
+    toggleWatching: () => setWatching(!s.watching),
+    open: openPreview,
+    openDetails: () => setDetails(true),
+    closeDetails: () => setDetails(false),
+    toggleDetails: () => setDetails(!s.detailsOpen),
+    dismiss: closePreview,
+    accept,
+    waveOff,
+    confirmSend,
+    undo,
+    canUndo,
+    other: () => null,
+    startNote,
+    addNote,
+    handleKey,
     destroy() {
       destroyed = true;
       detector.destroy();
       clearTtl();
+      clearNote();
+      closeSession();
       for (const [t, fn, cap] of listeners) doc.removeEventListener(t, fn, cap);
-      view.destroy?.();
+      ui && ui.destroy();
+      mounted.delete(doc);
     },
   };
+
+  injectStyles(doc, opts.cssHref);
+  const ui = opts.ui === false ? null : mountPip(controller, { doc, win, root: doc.body, listenKeys: false });
+  mounted.set(doc, controller);
+  if (opts.watching) setWatching(true);
 
   const listeners = [];
   const on = (type, fn, cap = true) => {
@@ -338,36 +499,36 @@ export function mountPipBrowser(opts = {}) {
   const within = (e, selector) => e.target && e.target.closest && e.target.closest(selector);
 
   on("click", (e) => {
-    if (within(e, "#pip-browser-root")) return;
+    if (within(e, PIP_UI)) return;
     detector.noteActivity({ typing: false });
     if (within(e, sel.read)) {
-      cancelOffer("reply_reread");
+      // Re-reading never interrupts a run or a pending Confirm & Send.
+      cancelOffer("reply_reread", { keepRun: true });
       detector.onReplyRead();
     } else if (within(e, sel.queue + " button")) {
       cancelOffer("case_switched");
       detector.onCaseChange();
     }
   });
-  on("pointerdown", () => detector.noteActivity({ typing: false }));
+  on("pointerdown", (e) => { if (!within(e, PIP_UI)) detector.noteActivity({ typing: false }); });
   on("keydown", (e) => {
-    const action = keyAction(state, e);
-    if (action) {
-      e.preventDefault?.();
-      e.stopPropagation?.();
-      controller[action === "waveoff" ? "waveOff" : action]();
-      return;
-    }
+    if (within(e, PIP_UI) && String((e.target && e.target.tagName) || "").toUpperCase() === "INPUT") return; // note box
+    if (handleKey(e)) return;
     if (isTypingKey(e)) {
       noticeVersion++;
       detector.noteActivity({ typing: true });
-      // Typing in a ghost field is an inline edit (handled by the ghost session); anywhere else it withdraws a quiet offer.
-      if (state === "offered") cancelOffer("user_typing");
+      // Typing in a ghost field is an inline edit; anywhere else it withdraws a quiet offer.
+      if (s.mode === MODES.OFFER && !s.detailsOpen) cancelOffer("user_typing");
     }
   });
   on("input", (e) => {
+    if (within(e, PIP_UI)) return;
     noticeVersion++;
     detector.noteActivity({ typing: true });
-    if (state === "offered" && !(e.target && e.target.dataset && e.target.dataset.pipGhost)) cancelOffer("user_typing");
+    if (s.mode === MODES.OFFER) {
+      if (s.detailsOpen && session) set({ proposal: display(proposal, session.values()) });
+      else cancelOffer("user_typing");
+    }
   });
 
   return controller;

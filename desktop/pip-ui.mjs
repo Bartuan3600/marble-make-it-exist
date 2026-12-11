@@ -11,11 +11,16 @@ function el(doc, tag, cls, text) {
   return n;
 }
 
-export function mountPip(controller, { doc = document, win = window, root = doc.body } = {}) {
+/**
+ * Paints one watch switch + one mascot pill for a controller (desktop pill-state or browser pip-browser).
+ * listenKeys:false lets the host route keydown itself (the browser desk does, to tell typing from shortcuts).
+ */
+export function mountPip(controller, { doc = document, win = window, root = doc.body, listenKeys = true } = {}) {
   const watch = el(doc, "button", "pip-watch");
   watch.type = "button";
   watch.setAttribute("role", "switch");
-  watch.innerHTML = '<span class="label"></span><span class="track"></span>';
+  const watchLabel = el(doc, "span", "label");
+  watch.append(watchLabel, el(doc, "span", "track"));
   watch.addEventListener("click", () => controller.toggleWatching());
 
   const dock = el(doc, "div", "pip-dock");
@@ -23,11 +28,13 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
   const card = el(doc, "div", "pip-card");
   const row = el(doc, "div", "pip-row");
   const mascot = el(doc, "div", "pip-mascot");
-  mascot.innerHTML = '<span class="eye l"></span><span class="eye r"></span>';
+  mascot.append(el(doc, "span", "eye l"), el(doc, "span", "eye r"));
   mascot.title = "Pip";
   const pill = el(doc, "div", "pip-pill");
   row.append(mascot, pill);
   dock.append(card, row);
+  watch.setAttribute("data-pip-ui", "1");
+  dock.setAttribute("data-pip-ui", "1");
   root.append(watch, dock);
 
   let hoverTimer = null;
@@ -51,14 +58,14 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
     if (e.target && e.target.closest && e.target.closest(".pip-card input")) return; // typing a note
     controller.handleKey(e);
   };
-  win.addEventListener("keydown", onKey, true);
+  if (listenKeys) win.addEventListener("keydown", onKey, true);
 
   let lastFadeKey = "";
   function render(s) {
     const v = pillView(s);
     const c = cardView(s);
     watch.setAttribute("aria-checked", String(s.watching));
-    watch.querySelector(".label").textContent = "Pip · Watch " + (s.watching ? "ON" : "OFF");
+    watchLabel.textContent = "Pip · Watch " + (s.watching ? "ON" : "OFF");
     dock.dataset.mascot = v.mascot;
     dock.dataset.mode = s.mode;
 
@@ -82,6 +89,7 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
         pill.append(btn);
       }
       if (v.hint) pill.append(el(doc, "span", "pip-hint", v.hint));
+      if (v.badge) pill.append(el(doc, "span", "pip-badge", v.badge));
     }
     const fadeKey = v.fading ? s.mode + ":" + v.text : "";
     pill.classList.toggle("fading", v.fading);
@@ -123,6 +131,7 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
   const unsub = controller.subscribe(render);
   render(controller.getState());
   return {
-    destroy() { unsub(); win.removeEventListener("keydown", onKey, true); watch.remove(); dock.remove(); },
+    watch, dock, pill, card,
+    destroy() { unsub(); clearTimeout(hoverTimer); if (listenKeys) win.removeEventListener("keydown", onKey, true); watch.remove(); dock.remove(); },
   };
 }
