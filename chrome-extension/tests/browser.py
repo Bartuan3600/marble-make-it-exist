@@ -138,6 +138,12 @@ def run():
 
             exercise_replies(page, notices=notices, waiting=waiting, resume=resume,
                              inspect_offer=inspect_offer, cancelled=cancelled, saves=saves)
+            expect(page.locator(".pip-mascot .pip-ears")).to_have_count(1)
+            expect(page.locator(".pip-card .what .lbl")).to_have_text("WHAT")
+            date.fill("")
+            expect(approve).to_be_disabled()
+            expect(page.locator(".pip-card .what")).not_to_contain_text("2026-12-21")
+            assert not saves()
             date.fill("2026-12-22")
             expect(page.locator(".pip-card")).to_contain_text("2026-12-22")
             expect(pill).to_contain_text("2026-12-22")

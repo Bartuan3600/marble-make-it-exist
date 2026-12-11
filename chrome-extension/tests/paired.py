@@ -224,6 +224,9 @@ def connected():
         assert token not in json.dumps(history)
         assert sum(1 for e in history if e.get("view") and e["view"]["state"]["mode"] == "offer"
                    and not e["view"]["state"]["detailsOpen"]) == 3
+        date.fill("")
+        empty = view(details=True)
+        assert not empty["state"]["canApprove"] and not command("accept", empty) and not saves()
         date.fill("2026-12-17")
         edited = view(details=True, date="2026-12-17")
         assert not command("accept", previous)

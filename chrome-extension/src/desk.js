@@ -50,8 +50,9 @@ export function invoiceDesk(doc) {
     // Restrict even the shared selector resolver to this exact control.
     const ghost = createGhostSession({ querySelector: sel => input.matches(sel) ? input : null }, proposal);
     ghost.open();
+    const valid = () => Boolean(input.value.trim() && input.validity.valid && !ghost.problems().length);
     return {
-      input, button,
+      input, button, valid,
       release: () => ghost.accept(),
       value: () => ghost.values()[id] || "",
       discard() {
@@ -62,7 +63,7 @@ export function invoiceDesk(doc) {
       },
       commit() {
         if (snapshot()?.caseId !== proposal.case_id || !button.isConnected || !input.isConnected ||
-            button.disabled || !input.value.trim() || !input.validity.valid) return null;
+            button.disabled || !valid()) return null;
         const value = ghost.accept()[id];
         const expected = input === ui.date ? "Follow-up on " + value : "Reminder drafted";
         button.click();

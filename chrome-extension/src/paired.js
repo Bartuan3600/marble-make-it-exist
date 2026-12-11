@@ -39,7 +39,7 @@ export function connectDesktop({ ready, lost, action }) {
       if (state.proposal && ["offer", "waved_off", "error", "done"].includes(state.mode)) {
         const { case_id: caseId, ghost_fields: [field] } = state.proposal;
         const value = preview ? preview.input.value : field.value;
-        const valid = Boolean(value.trim() && (!preview || preview.input.validity.valid));
+        const valid = preview ? preview.valid() : Boolean(value.trim());
         const mode = state.mode === "offer" && preview ? "review" : state.mode;
         const date = field.field_id === "followup-date" && /^\d{4}-\d\d-\d\d$/.test(value) ? value : "";
         Object.assign(v, { mode, caseId, field: field.field_id, date, valid: valid &&

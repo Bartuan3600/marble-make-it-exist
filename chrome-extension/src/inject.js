@@ -78,13 +78,13 @@ function mount() {
 
   function updateCard() {
     if (!preview || !state.detailsOpen) return;
-    const what = get(".pip-card .what");
+    const [title, edit] = root.querySelectorAll(".pip-card .what .main");
     const label = state.proposal.ghost_fields[0].label;
-    what.firstElementChild.textContent = label + " · " + state.proposal.case_id;
+    title.textContent = label + " · " + state.proposal.case_id;
     const value = preview.value().trim();
-    what.lastElementChild.textContent = value.length > 95 ? value.slice(0, 94) + "…" : value || "Enter a value in the form";
+    edit.textContent = value.length > 95 ? value.slice(0, 94) + "…" : value || "Enter a value in the form";
     if (preview.input.type === "date") get(".pip-text").textContent = value ? "Save " + value + "?" : "Choose a date";
-    get('[data-action="accept"]').disabled = !value || !preview.input.validity.valid;
+    get('[data-action="accept"]').disabled = !preview.valid();
   }
 
   function reset(mutedId = null) {
@@ -197,7 +197,7 @@ function mount() {
     if (!preview) return review();
     const id = state.proposal.case_id;
     if (!current(id)) return reset();
-    if (!preview.value().trim() || !preview.input.validity.valid) return;
+    if (!preview.valid()) return;
     // Lock before the synchronous host click. There is exactly one writer, no API execute/retry.
     const session = preview;
     preview = null;
@@ -268,7 +268,7 @@ function mount() {
     toggleWatching: toggle, accept: approve, waveOff,
     toggleDetails: review,
     openDetails() { if (state.mode === "offer" && !state.detailsOpen) render({ detailsOpen: true }); }
-  }, { root, listenKeys: false });
+  }, { root, listenKeys: false, win: PIP_TRANSPORT === "off" ? window : {} });
   if (PIP_TRANSPORT !== "off") ui.dock.remove();
   root.addEventListener("click", e => {
     // The Review button is replaced in place. A second click must not become consent.
