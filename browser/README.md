@@ -14,7 +14,7 @@ The launcher only needs one module script. Pass the API location it already know
 <script type="module">
   import { mountPipBrowser } from "/browser/pip-browser.js";
   window.pip = mountPipBrowser({ baseUrl: "http://127.0.0.1:8000", mockMode: true });
-<\/script>
+</script>
 ```
 
 - **CSS:** nothing to add. `mountPipBrowser` injects the ghost style and a `<link id="pip-desktop-css">` to `desktop/pip.css`
@@ -42,7 +42,7 @@ python app/start_local.py   # API :8000 (MOCK_MODE=true) + static :3000
 | Details (`⌥↑` / hover / mascot) | Card shows What · Why + the real reply quote · Source. Muted ghost values appear in the **real** fields (`#date`, `#body`); edit them inline. |
 | Run (`⌥→`, button, or `Tab`/`Enter` while previewing) | One `POST /execute` with the edited values. Held keys / repeats never approve a second step. |
 | INV-204 | `done` -> `Done · Undo` (only if the receipt has an `undo_token`). Undo restores the pre-run field values. |
-| INV-118 | `awaiting_send_confirmation` -> `Confirm & Send · Keep draft`. `Esc` keeps the draft. Keyboard confirm is ignored for 400 ms. A sent message never shows Undo. |
+| INV-118 | `awaiting_send_confirmation` -> `Confirm & Send · Keep draft`. `Esc` keeps the draft. Confirmation clicks and shortcuts are ignored for the first 400 ms. A sent message never shows Undo. |
 | Wave off (`Esc`/`⌥←` on the offer) | That invoice stays quiet for the session. `Esc` while previewing only closes the preview. |
 
 **Simulated vs. real:** a proposal from the offline fallback is executed locally (never sent to the API) and every

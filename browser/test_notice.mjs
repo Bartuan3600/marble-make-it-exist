@@ -487,6 +487,45 @@ test("late results cannot reopen the pill (typing, case switch, Watch off, re-re
   assert.equal(mode(env), "watching");
 });
 
+test("desk reset or replacement cancels an outstanding confirmation and pending notices", async () => {
+  for (const [id, event] of [["reset", "click"], ["load", "change"]]) {
+    const desk = createDesk({ caseId: "INV-118", name: "Alder Studio", reply: VAGUE });
+    const control = desk.doc.createElement(id === "reset" ? "button" : "input");
+    control.id = id;
+    desk.doc.body.append(control);
+    const env = mount({ desk, fetchApi: makeFetch({
+      notice: (b) => draftProposal(b.case_id),
+      execute: (b) => receiptFor(b, "awaiting_send_confirmation"),
+    }) });
+    desk.read.fire("click");
+    control.fire(event);
+    await env.clock.advance(1000);
+    assert.equal(env.fetchApi.calls.length, 0);
+    await readReplyAndWait(env);
+    await env.ctl.accept();
+    assert.equal(mode(env), "confirm_send");
+    control.fire(event);
+    await env.clock.advance(1000);
+    key(desk.body, "ArrowRight", { altKey: true });
+    await flush();
+    assert.equal(mode(env), "watching");
+    assert.equal(env.fetchApi.of("/api/v1/confirm-send").length, 0);
+  }
+});
+
+test("a receipt for another invoice cannot offer a send or undo", async () => {
+  for (const status of ["done", "awaiting_send_confirmation"]) {
+    const env = mount({ fetchApi: makeFetch({
+      execute: (b) => ({ ...receiptFor(b, status), case_id: "INV-118" }),
+    }) });
+    await readReplyAndWait(env);
+    await env.ctl.accept();
+    assert.equal(mode(env), "error");
+    assert.deepEqual(pillButtons(env.desk), []);
+    assert.equal(env.fetchApi.of("/api/v1/execute").length, 1);
+  }
+});
+
 test("INV-204 joined flow: quote + source, 14 Dec preview in the real date field, edit to 15 Dec, ONE execute, Undo", async () => {
   const env = mount({ fetchApi: makeFetch({ notice: (b) => ({ ...followupProposal(b.case_id), what: "Schedule follow-up: Mon 14 Dec" }) }) });
   await readReplyAndWait(env);
@@ -566,11 +605,14 @@ test("INV-118 joined flow: editable draft in the real textarea, Keep draft / Con
   await flush();
   assert.equal(env.fetchApi.of("/api/v1/confirm-send").length, 0, "a held / double key cannot approve the send");
 
+  desk.body.value += "\nUpdated after saving.";
+  desk.body.fire("input");
   key(desk.body, "Escape");
   await flush();
   const cs = env.fetchApi.of("/api/v1/confirm-send");
   assert.equal(cs.length, 1);
   assert.equal(cs[0].body.confirmed, false);
+  assert.equal(cs[0].body.edited_body, desk.body.value);
   assertValid("ConfirmSendRequest", cs[0].body);
   assert.equal(mode(env), "done");
   assert.match(pillText(env.desk), /Kept as draft/);
@@ -583,6 +625,10 @@ test("INV-118: Confirm & Send click sends once and never offers Undo for a sent 
   await readReplyAndWait(env);
   await env.ctl.accept();
   assert.equal(mode(env), "confirm_send");
+  pillButton(env.desk, "confirm_send").fire("click");
+  await flush();
+  assert.equal(env.fetchApi.of("/api/v1/confirm-send").length, 0, "a rapid second click on Run cannot send");
+  await env.clock.advance(400);
   pillButton(env.desk, "confirm_send").fire("click");
   await flush();
   const cs = env.fetchApi.of("/api/v1/confirm-send");
@@ -703,7 +749,8 @@ test("offline: invalid backend JSON is treated like an outage; mockMode:false de
 });
 
 test("offline: no fetch available at all still works in mock mode; simulated receipts are contract-valid", async () => {
-  const client = createPipClient({ fetchImpl: undefined });
+  // undefined selects globalThis.fetch and can reach a live local server.
+  const client = createPipClient({ fetchImpl: null });
   const r = await client.postNotice(buildNoticeEvent({ sessionId: "s", caseId: "INV-118", visibleText: VAGUE, replyVisible: true, idleMs: 700, userTyping: false }));
   assert.equal(r.source, "mock-fallback");
   assert.equal(r.proposal.action_type, "draft_reminder");

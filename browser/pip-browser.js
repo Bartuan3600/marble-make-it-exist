@@ -26,6 +26,8 @@ export const DEFAULT_SELECTORS = {
   heading: "#heading", // "<Name> / <INV-id>"
   reply: "#msg", // reply blockquote (hidden until read)
   queue: "#queue", // case buttons
+  reset: "#reset",
+  load: "#load",
 };
 const OFFER_TTL_MS = 15000; // an ignored pill fades harmlessly
 const PIP_UI = '[data-pip-ui="1"]';
@@ -332,13 +334,15 @@ export function mountPipBrowser(opts = {}) {
 
   async function confirmSend(confirmed) {
     if (s.mode !== MODES.CONFIRM_SEND || !s.receipt) return { ignored: s.mode };
+    // Run and Confirm can occupy the same spot. Ignore the second click of a double-click too.
+    if (confirmed && now() - s.confirmArmedAt < confirmArmMs) return { blocked: "confirm_not_armed" };
     const caseId = String(s.receipt.case_id || (proposal && proposal.case_id) || "");
     const bodyEl = findGhostElement(doc, "reminder-draft");
     const body = bodyEl ? String(bodyEl.value ?? "") : null;
     const req = {
       run_id: String(s.receipt.run_id),
       confirmed: confirmed === true,
-      edited_body: confirmed === true && body !== null && body !== submitted["reminder-draft"] ? body : null,
+      edited_body: body !== null && body !== submitted["reminder-draft"] ? body : null,
     };
     const my = ++epoch;
     const started = now();
@@ -371,10 +375,7 @@ export function mountPipBrowser(opts = {}) {
     switch (s.mode) {
       case MODES.OFFER: return run();
       case MODES.ASKING: return run((s.receipt && s.receipt.mid_run_question) ? "Vendor review" : null);
-      case MODES.CONFIRM_SEND:
-        // Keyboard accept must be "armed": a double press right after the draft appears never sends.
-        if (now() - s.confirmArmedAt < confirmArmMs) return { blocked: "confirm_not_armed" };
-        return confirmSend(true);
+      case MODES.CONFIRM_SEND: return confirmSend(true);
       case MODES.DONE: backToIdle(); return { dismissed: true };
       default: return { ignored: s.mode };
     }
@@ -505,8 +506,14 @@ export function mountPipBrowser(opts = {}) {
       // Re-reading never interrupts a run or a pending Confirm & Send.
       cancelOffer("reply_reread", { keepRun: true });
       detector.onReplyRead();
-    } else if (within(e, sel.queue + " button")) {
+    } else if (within(e, sel.queue + " button") || within(e, sel.reset)) {
       cancelOffer("case_switched");
+      detector.onCaseChange();
+    }
+  });
+  on("change", (e) => {
+    if (within(e, sel.load)) {
+      cancelOffer("case_pack_changed");
       detector.onCaseChange();
     }
   });

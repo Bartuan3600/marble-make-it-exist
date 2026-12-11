@@ -3,8 +3,8 @@
  *   POST /api/v1/notice  -> Proposal
  *   POST /api/v1/execute -> ExecutionReceipt
  *
- * MOCK_MODE (default true): if the backend is unreachable, times out or returns something that
- * is not a valid Proposal / Receipt, we fall back to a deterministic, clearly labelled local mock
+ * MOCK_MODE (default true): if notice fails, times out or returns an invalid Proposal,
+ * we fall back to a deterministic, clearly labelled local mock
  * (source: "mock-fallback") so the demo and the tests always work offline.
  * With mockMode:false a failure degrades to stay_silent / a "failed" receipt instead.
  *
@@ -237,6 +237,8 @@ export function createPipClient({
     try {
       const receipt = await post(path, body, actionTimeoutMs);
       if (!isValidReceipt(receipt)) throw new Error("invalid ExecutionReceipt");
+      if (receipt.status !== "failed" && ((caseId && receipt.case_id !== caseId) ||
+          (body.run_id && receipt.run_id !== body.run_id))) throw new Error("receipt does not match the action");
       return { receipt, source: "backend" };
     } catch (err) {
       return { receipt: failedReceipt(caseId, err, actionTimeoutMs), source: "error", error: String((err && err.message) || err) };
