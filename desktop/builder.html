@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pip — New Routine &amp; Trust Log</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./pip.css" />
+  <link rel="stylesheet" href="./insights.css" />
+  <link rel="stylesheet" href="./builder.css" />
+</head>
+<body class="ins-body">
+  <noscript>Pip's routine builder needs JavaScript.</noscript>
+  <div id="app" class="ins-root bld-root"></div>
+  <script type="module">
+    import { mountBuilder } from "./builder.mjs";
+    // ?api=mock (default, labelled simulation: this screen has no backend route yet). Nothing here runs, sends or writes files.
+    try {
+      await mountBuilder();
+    } catch (err) {
+      const app = document.getElementById("app");
+      const p = document.createElement("p");
+      p.className = "boot-error";
+      p.textContent = "Pip's builder couldn't start: " + err.message;
+      app.replaceChildren(p);
+    }
+  </script>
+</body>
+</html>
