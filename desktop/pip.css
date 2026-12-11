@@ -23,7 +23,7 @@
 /* ---------- Mascot: German Shepherd Pip (56 px ball, lower third cut off by the screen edge) ---------- */
 .pip-mascot { position: relative; z-index: 3; isolation: isolate; width: 56px; height: 56px; margin: 0 -6px -20px 0; border-radius: 50%; cursor: pointer;
   transition: transform .45s var(--pip-spring), rotate .5s var(--pip-spring), opacity .3s; }
-.pip-mascot::before { content: ""; position: absolute; inset: 0; z-index: 1; border-radius: 50%; box-sizing: border-box; border: 2.5px solid var(--pip-ink);
+.pip-body::before { content: ""; position: absolute; inset: 0; z-index: 1; border-radius: 50%; box-sizing: border-box; border: 2.5px solid var(--pip-ink);
   background: radial-gradient(circle at 35% 30%, #f4d36b 0 14%, #c79a3f 15% 30%, var(--pip-bot) 31% 78%, #8f6b22 100%); }
 .pip-mascot svg { position: absolute; left: 0; top: 0; width: 56px; height: 56px; overflow: visible; pointer-events: none; }
 /* face layer: eyes + nose + accessories; moves as a group for head turns (state animation) and cursor look (--pip-look-*) */
@@ -32,6 +32,8 @@
   transition: translate .35s cubic-bezier(.2,.8,.3,1); }
 .pip-mascot .eye { translate: calc(var(--pip-look-x, 0) * 2.6px) calc(var(--pip-look-y, 0) * 1.8px); }
 .pip-mascot { transform-origin: 50% 85%; }
+/* inner body: carries the head disc + state motion */
+.pip-body { position: absolute; inset: 0; z-index: 1; border-radius: 50%; transform-origin: 50% 85%; }
 .pip-ears { z-index: 0; }
 .pip-gear { z-index: 3; }
 .pip-mascot .eye, .pip-mascot .nose { position: absolute; z-index: 2; background: var(--pip-ink); }
@@ -52,35 +54,35 @@
 .pip-dock[data-mascot=sleeping] .ear.r, .pip-dock[data-mascot=sinking] .ear.r { transform: rotate(26deg) scaleY(.82); animation: none; }
 
 /* idle (Normal, visible): curious head-turn cycle + glances + micro-wiggle */
-.pip-dock[data-mascot=idle] .pip-mascot { animation: pip-idle-head 6.4s ease-in-out infinite; }
+.pip-dock[data-mascot=idle] .pip-body { animation: pip-idle-head 6.4s ease-in-out infinite; }
 .pip-dock[data-mascot=idle] .pip-face { animation: pip-idle-face 6.4s ease-in-out infinite; }
 .pip-dock[data-mascot=idle] .ear.l { animation: pip-idle-ear-l 6.4s ease-in-out infinite; }
 .pip-dock[data-mascot=idle] .ear.r { animation: pip-idle-ear-r 6.4s ease-in-out infinite; }
 
 /* offer = alert perk + classic German Shepherd curious head tilt */
-.pip-dock[data-mascot=peek] .pip-mascot { animation: pip-peek .55s var(--pip-spring), pip-tilt-curious 3.6s ease-in-out .55s infinite; }
+.pip-dock[data-mascot=peek] .pip-body { animation: pip-peek .55s var(--pip-spring), pip-tilt-curious 3.6s ease-in-out .55s infinite; }
 .pip-dock[data-mascot=peek] .pip-face { animation: pip-tilt-face 3.6s ease-in-out .55s infinite; }
 .pip-dock[data-mascot=peek] .ear.l { transform: rotate(-9deg) scaleY(1.1); } .pip-dock[data-mascot=peek] .ear.r { transform: rotate(9deg) scaleY(1.1); }
 .pip-dock[data-mascot=peek] .ear.l { animation: pip-alert-ear-l 1.8s ease-in-out infinite; }
 .pip-dock[data-mascot=peek] .ear.r { animation: pip-alert-ear-r 1.8s ease-in-out infinite; }
 /* asking / confirm = tilt the other way, ears forward */
-.pip-dock[data-mascot=asking] .pip-mascot { animation: pip-tilt-ask 3.2s ease-in-out infinite; }
+.pip-dock[data-mascot=asking] .pip-body { animation: pip-tilt-ask 3.2s ease-in-out infinite; }
 .pip-dock[data-mascot=asking] .pip-face { animation: pip-tilt-face-ask 3.2s ease-in-out infinite; }
 .pip-dock[data-mascot=asking] .ear.l { transform: rotate(-4deg) scaleY(1.06); } .pip-dock[data-mascot=asking] .ear.r { transform: rotate(14deg) scaleY(1.12); }
 .pip-dock[data-mascot=asking] .ear.r { animation: pip-alert-ear-r 2.2s ease-in-out infinite; }
 /* working = energetic focus wiggle + scanning head turns; ears counter-bob */
-.pip-dock[data-mascot=working] .pip-mascot { animation: pip-focus-wiggle .9s ease-in-out infinite; }
+.pip-dock[data-mascot=working] .pip-body { animation: pip-focus-wiggle .9s ease-in-out infinite; }
 .pip-dock[data-mascot=working] .pip-face { animation: pip-scan-face 1.8s ease-in-out infinite; }
 .pip-dock[data-mascot=working] .ear.l { animation: pip-counter-l .9s ease-in-out infinite; }
 .pip-dock[data-mascot=working] .ear.r { animation: pip-counter-r .9s ease-in-out infinite; }
 /* done = celebratory hop + happy body wiggle + ear flop */
-.pip-dock[data-mascot=done] .pip-mascot { animation: pip-celebrate 1.5s cubic-bezier(.3,.7,.3,1) 1, pip-happy-idle 3.2s ease-in-out 1.5s infinite; }
+.pip-dock[data-mascot=done] .pip-body { animation: pip-celebrate 1.5s cubic-bezier(.3,.7,.3,1) 1, pip-happy-idle 3.2s ease-in-out 1.5s infinite; }
 .pip-dock[data-mascot=done] .pip-face { animation: pip-happy-face 3.2s ease-in-out 1.5s infinite; }
 .pip-dock[data-mascot=done] .ear.l { animation: pip-wiggle-l 1.5s ease-in-out 1, pip-flop-l 3.2s ease-in-out 1.5s infinite; }
 .pip-dock[data-mascot=done] .ear.r { animation: pip-wiggle-r 1.5s ease-in-out 1, pip-flop-r 3.2s ease-in-out 1.5s infinite; }
 
 /* hover: playful quick wiggle + ear perk (on the inner layers so state motion keeps running) */
-.pip-mascot:hover::before { animation: pip-hover-wiggle .6s ease-in-out 1; }
+.pip-mascot:hover .pip-body::before { animation: pip-hover-wiggle .6s ease-in-out 1; }
 .pip-mascot:hover .pip-face { --pip-face-x: 0px; }
 .pip-mascot:hover .ear.l { transform: rotate(-7deg) scaleY(1.08); animation: pip-alert-ear-l .6s ease-in-out 1; }
 .pip-mascot:hover .ear.r { transform: rotate(7deg) scaleY(1.08); animation: pip-alert-ear-r .6s ease-in-out 1; }
@@ -224,23 +226,18 @@
 @keyframes pip-glint { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
 
 
-/* ---------- Salto on Watch OFF -> ON: swing up from below the edge, full 360 flip, squash landing ---------- */
-.pip-mascot.pip-salto { opacity: 1 !important; transform-origin: 50% 60%; animation: pip-salto .78s cubic-bezier(.25,.7,.3,1) both !important; }
-.pip-mascot.pip-salto .ear.l { animation: pip-salto-ear-l .78s ease-out both !important; }
-.pip-mascot.pip-salto .ear.r { animation: pip-salto-ear-r .78s ease-out both !important; }
-@keyframes pip-salto {
-  0% { opacity: .2; transform: translateY(66px) rotate(-30deg) scale(.82); }
-  14% { opacity: 1; }
-  46% { transform: translateY(-30px) rotate(200deg) scale(1.06); }
-  70% { transform: translateY(-6px) rotate(360deg) scale(1.02); }
-  80% { transform: translateY(2px) rotate(360deg) scale(1.1, .9); }
-  90% { transform: translateY(-3px) rotate(360deg) scale(.96, 1.04); }
-  100% { transform: translateY(0) rotate(360deg) scale(1); } }
-@keyframes pip-salto-ear-l { 0%, 62% { rotate: -18deg; } 80% { rotate: 6deg; } 90% { rotate: -10deg; } 100% { rotate: 0deg; } }
-@keyframes pip-salto-ear-r { 0%, 62% { rotate: 18deg; } 80% { rotate: -6deg; } 90% { rotate: 10deg; } 100% { rotate: 0deg; } }
+/* ---------- Salto on Watch OFF -> ON (spring physics, WWDC23 10158) ----------
+   The outer .pip-mascot is the spring layer: desktop/pip-ui.mjs integrates y / rotation / squash with
+   damped springs (bouncy preset) and writes --pip-sp-*. Individual transform properties compose with the
+   visibility transform and never touch the state animations, which live on the inner .pip-body.
+   Springs settle continuously to 0, so there is no jump when the standard animation takes over. */
+.pip-mascot { translate: 0 var(--pip-sp-y, 0px); rotate: var(--pip-sp-rot, 0deg); scale: var(--pip-sp-sx, 1) var(--pip-sp-sy, 1); }
+.pip-mascot.pip-salto { opacity: 1 !important; transform: none !important; transition: opacity .18s ease-out; }
+.pip-mascot.pip-salto .ear.l { rotate: calc((1 - var(--pip-sp-amp, 1)) * -22deg); }
+.pip-mascot.pip-salto .ear.r { rotate: calc((1 - var(--pip-sp-amp, 1)) * 22deg); }
 
 @media (prefers-reduced-motion: reduce) {
-  .pip-dock .pip-mascot.pip-salto, .pip-dock .pip-mascot.pip-salto .ear { animation: none !important; }
+  .pip-dock .pip-body, .pip-dock .pip-body::before { animation: none !important; transition: none !important; }
   .pip-dock *, .pip-dock *::before, .pip-card, .pip-watch, .pip-watch * { animation: none !important; transition: none !important; }
   .pip-dock .pip-mascot, .pip-dock .pip-pill, .pip-dock .pip-card, .pip-dock .pip-ears .ear { animation: none !important; transition: none !important; }
 }

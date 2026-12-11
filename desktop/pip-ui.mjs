@@ -89,7 +89,11 @@ function buildMascot(doc) {
   // face layer: eyes, nose and accessories move together (parallax head turns)
   const face = el(doc, "div", "pip-face");
   face.append(eyeL, eyeR, nose, gear);
-  mascot.append(ears, face);
+  // body layer: head disc, ears, face. State animations (idle/offer/working/done) run here,
+  // while the outer .pip-mascot only carries visibility + the spring-driven salto. Layers never fight.
+  const body = el(doc, "div", "pip-body");
+  body.append(ears, face);
+  mascot.append(body);
   return mascot;
 }
 
@@ -194,15 +198,7 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
   let lastFadeKey = "";
   // --- Salto: switching Watch OFF -> ON makes Pip swing up out of the bottom edge with a full flip. ---
   let prevWatching = Boolean(controller.getState().watching);
-  let saltoTimer = null;
-  const endSalto = () => { clearTimeout(saltoTimer); saltoTimer = null; mascot.classList.remove("pip-salto"); };
-  const startSalto = () => {
-    endSalto();
-    void mascot.offsetWidth; // restart the animation if it is still running
-    mascot.classList.add("pip-salto");
-    saltoTimer = setTimeout(endSalto, 950); // fallback if animationend never fires (e.g. reduced motion)
-  };
-  mascot.addEventListener("animationend", (e) => { if (e.animationName === "pip-salto") endSalto(); });
+  const springs = createSaltoSprings(mascot, win);
 
   function render(s) {
     const v = pillView(s);
@@ -211,8 +207,8 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
     watchLabel.textContent = "Pip · Watch " + (s.watching ? "ON" : "OFF");
     dock.dataset.mascot = v.mascot;
     dock.dataset.mode = s.mode;
-    if (!prevWatching && s.watching) startSalto();
-    else if (prevWatching && !s.watching) endSalto();
+    if (!prevWatching && s.watching) springs.launch();
+    else if (prevWatching && !s.watching) springs.sink();
     prevWatching = Boolean(s.watching);
 
     pill.hidden = !v.visible;
@@ -290,6 +286,109 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
         win.removeEventListener("blur", resetLook);
         doc.removeEventListener("pointerout", onPointerOut);
       }
-      if (lookRaf) caf(lookRaf); clearTimeout(saltoTimer); if (listenKeys) win.removeEventListener("keydown", onKey, true); watch.remove(); dock.remove(); },
+      if (lookRaf) caf(lookRaf); springs.stop(); if (listenKeys) win.removeEventListener("keydown", onKey, true); watch.remove(); dock.remove(); },
+  };
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Spring physics after WWDC23 "Animate with springs" (session 10158).
+ * Springs are parameterized by perceptual duration + bounce (Apple's conversion, mass = 1):
+ *   stiffness = (2*pi / duration)^2
+ *   damping   = (1 - bounce) * 4*pi / duration            (bounce >= 0)
+ *   damping   = 4*pi / (duration * (1 + bounce))          (bounce < 0)
+ * Presets: smooth (bounce 0), snappy (bounce ~0.15), bouncy (bounce ~0.3).
+ * The solver integrates position + velocity, so retargeting mid-flight keeps the current velocity
+ * (interruptible), and settling is a gradual tail instead of a hard stop.
+ * ------------------------------------------------------------------------------------------- */
+export const SPRING = Object.freeze({
+  smooth: { duration: 0.5, bounce: 0 },
+  snappy: { duration: 0.4, bounce: 0.15 },
+  bouncy: { duration: 0.55, bounce: 0.3 },
+});
+
+export function springParams(duration, bounce) {
+  const stiffness = (2 * Math.PI / duration) ** 2;
+  const damping = bounce >= 0 ? ((1 - bounce) * 4 * Math.PI) / duration : (4 * Math.PI) / (duration * (1 + bounce));
+  return { mass: 1, stiffness, damping };
+}
+
+/** One scalar damped spring: x, v integrated with fixed sub-steps. */
+export function createSpring(preset, x = 0) {
+  const { stiffness: k, damping: c } = springParams(preset.duration, preset.bounce);
+  return { x, v: 0, target: x, k, c };
+}
+export function stepSpring(sp, dt) {
+  const steps = Math.max(1, Math.ceil(dt / 0.004));
+  const h = dt / steps;
+  for (let i = 0; i < steps; i++) {
+    const a = -sp.k * (sp.x - sp.target) - sp.c * sp.v;
+    sp.v += a * h;
+    sp.x += sp.v * h;
+  }
+  return sp;
+}
+const springSettled = (sp, eps, veps) => Math.abs(sp.x - sp.target) < eps && Math.abs(sp.v) < veps;
+
+/**
+ * Salto on Watch OFF -> ON, driven by springs on the outer .pip-mascot (CSS vars --pip-sp-*).
+ * launch(): y starts +66 px (below the edge), rotation at -360 deg, both spring toward 0 with an upward
+ * impulse; squash & stretch follows vertical velocity. Because the springs settle continuously to
+ * exactly the resting pose, handing back to the standard state animation never jumps, and toggling
+ * OFF or a new state mid-salto retargets while keeping velocity.
+ */
+export function createSaltoSprings(mascot, win) {
+  const canRaf = typeof win.requestAnimationFrame === "function" && mascot.style && typeof mascot.style.setProperty === "function";
+  const reduced = () => Boolean(win.matchMedia && win.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const y = createSpring(SPRING.bouncy);
+  const rot = createSpring({ duration: 0.62, bounce: 0.12 });
+  let rafId = 0, last = 0, active = false;
+
+  const write = () => {
+    const stretch = Math.max(-0.12, Math.min(0.12, -y.v / 2600)); // rising fast -> taller, falling -> squashed
+    mascot.style.setProperty("--pip-sp-y", y.x.toFixed(2) + "px");
+    mascot.style.setProperty("--pip-sp-rot", rot.x.toFixed(2) + "deg");
+    mascot.style.setProperty("--pip-sp-sx", (1 - stretch * 0.8).toFixed(4));
+    mascot.style.setProperty("--pip-sp-sy", (1 + stretch).toFixed(4));
+    mascot.style.setProperty("--pip-sp-amp", Math.max(0, Math.min(1, 1 - Math.abs(rot.x) / 240)).toFixed(3));
+  };
+  const clear = () => {
+    active = false;
+    mascot.classList.remove("pip-salto");
+    if (typeof mascot.style.removeProperty === "function") for (const p of ["--pip-sp-y", "--pip-sp-rot", "--pip-sp-sx", "--pip-sp-sy", "--pip-sp-amp"]) mascot.style.removeProperty(p);
+  };
+  const tick = (t) => {
+    rafId = 0;
+    const dt = Math.min(0.05, Math.max(0.001, (t - last) / 1000 || 0.016));
+    last = t;
+    stepSpring(y, dt); stepSpring(rot, dt);
+    write();
+    if (springSettled(y, 0.15, 2) && springSettled(rot, 0.1, 2)) { clear(); return; }
+    rafId = win.requestAnimationFrame(tick);
+  };
+  const run = () => { if (!rafId) { last = (win.performance && win.performance.now) ? win.performance.now() : Date.now(); rafId = win.requestAnimationFrame(tick); } };
+
+  return {
+    launch() {
+      if (!canRaf || reduced()) return; // reduced motion / no rAF: no flip, standard animation only
+      const rested = !active;
+      active = true;
+      mascot.classList.add("pip-salto");
+      if (rested) { y.x = 66; rot.x = -360; }
+      y.target = 0; rot.target = 0;
+      y.v = Math.min(y.v, 0) - 420; // upward impulse (px/s), keeps any existing velocity
+      rot.v = Math.max(rot.v, 0) + 900; // deg/s spin toward 0
+      write();
+      run();
+    },
+    sink() {
+      if (!active) return;
+      // Watch turned OFF mid-salto: glide back to rest with preserved velocity, visibility fades via CSS.
+      y.target = 0; rot.target = 0;
+      run();
+    },
+    stop() {
+      if (rafId && typeof win.cancelAnimationFrame === "function") win.cancelAnimationFrame(rafId);
+      rafId = 0;
+    },
   };
 }
