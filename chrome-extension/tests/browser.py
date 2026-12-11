@@ -40,12 +40,13 @@ def notices():
 
 
 @contextmanager
-def browser():
+def browser(extension=EXT, archive_name="pip.zip"):
     assert sys.platform == "win32", "Toolbar automation requires a Windows test host"
-    with ZipFile(HERE / "dist/pip.zip") as archive:
-        assert set(archive.namelist()) == {p.name for p in EXT.iterdir()}
-        for name in archive.namelist():
-            assert archive.read(name) == (EXT / name).read_bytes()
+    if archive_name:
+        with ZipFile(HERE / "dist" / archive_name) as archive:
+            assert set(archive.namelist()) == {p.name for p in extension.iterdir()}
+            for name in archive.namelist():
+                assert archive.read(name) == (extension / name).read_bytes()
     with tempfile.TemporaryDirectory(dir=OUT) as profile, sync_playwright() as pw:
         exe = Path(os.environ.get("PIP_CHROMIUM", pw.chromium.executable_path))
         if not exe.is_file():
@@ -55,7 +56,7 @@ def browser():
             viewport={"width": 1360, "height": 900}, timeout=45000,
             args=["--headless=new", "--force-renderer-accessibility", "--disable-background-networking",
                   "--disable-sync", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-                  f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"])
+                  f"--disable-extensions-except={extension}", f"--load-extension={extension}"])
         try:
             context.set_default_timeout(20000)
             yield context
@@ -77,7 +78,8 @@ def run():
 
         def fresh(activate=True):
             response = page.goto(URL)
-            assert response.body() == (ROOT / DESK_PATH[1:]).read_bytes()
+            body = response.body()
+            assert body == (ROOT / DESK_PATH[1:]).read_bytes(), (response.status, len(body))
             expect(page.locator("#pip-extension-root")).to_have_count(0)
             page.evaluate("""() => {
                 window.saves = []

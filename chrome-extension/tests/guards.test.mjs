@@ -26,6 +26,7 @@ test("only exact configured loopback page qualifies", () => {
   const url = "http://127.0.0.1:43170" + DESK_PATH;
   assert.ok(supported(url, url));
   for (const other of [null, "", url + "?next=1", url + "#x", url + "/", "file://" + DESK_PATH,
+    "https://pip-desk.pages.dev/", "https://pip-desk.pages.dev" + DESK_PATH,
     url.replace("43170", "3000"), url.replace("127.0.0.1", "localhost"), url.replace("127.0.0.1", "127.0.0.1.example")]) {
     assert.equal(supported(other, url), false);
   }

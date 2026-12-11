@@ -8,6 +8,7 @@ import surfaceCss from "./surface.css";
 import { supported } from "./config.js";
 import { invoiceDesk } from "./desk.js";
 import { recall } from "./notice.js";
+import { connectDesktop } from "./paired.js";
 
 const owner = document.documentElement;
 const otherPip = "#pip-browser-root, #pip-watch, #pip-pill, .pip-watch, .pip-dock, .pip-pill, [data-pip-root], [data-pip-ui], body:has(#watch[role=switch]) #pill";
@@ -36,7 +37,7 @@ function mount() {
     supported(location.href) && !document.querySelector(otherPip);
   let state = { ...initialState(), simulated: true };
   let epoch = 0, pending = null, preview = null, timer = null, listening = null;
-  let paint;
+  let paint, desktop;
   const detector = createNoticeDetector({
     sessionId: "extension-" + crypto.randomUUID(), getSnapshot: desk.snapshot, send: notice,
     setTimer: (fn, delay) => setTimeout(fn, Math.max(delay, MIN_IDLE_MS) + 16)
@@ -46,6 +47,13 @@ function mount() {
 
   function render(patch) {
     state = { ...state, ...patch };
+    if (desktop) {
+      desktop.publish(state, preview);
+      ui.watch.setAttribute("aria-checked", "true");
+      get(".pip-watch .label").textContent = desktop.connected
+        ? "Pip · Watch ON · Desktop · " + (state.apiSource || "Practice") : "Connecting to desktop…";
+      return;
+    }
     paint(state);
     const watch = get(".pip-watch .label");
     if (state.watching) watch.textContent = "Pip · Watch ON · " + (state.apiSource || "Practice");
@@ -71,7 +79,7 @@ function mount() {
     get('[data-action="accept"]').disabled = !value || !preview.input.validity.valid;
   }
 
-  function reset() {
+  function reset(mutedId = null) {
     ++epoch;
     clearTimeout(timer);
     pending = null;
@@ -79,7 +87,19 @@ function mount() {
     detector.setOfferActive(null);
     preview?.discard();
     preview = null;
-    render({ mode: state.watching ? "watching" : "off", detailsOpen: false, proposal: null, receipt: null, note: null });
+    if (typeof mutedId === "string") {
+      render({ mode: "waved_off", detailsOpen: false, note: mutedId + " muted in this tab" });
+    } else {
+      render({ mode: state.watching ? "watching" : "off", detailsOpen: false, proposal: null, receipt: null, note: null });
+    }
+  }
+
+  function desktopAction(action, snapshot) {
+    if (state.mode !== "offer" || !current(snapshot.caseId) || snapshot.caseId !== state.proposal.case_id ||
+        preview !== snapshot.preview || (preview && preview.input.value !== snapshot.value)) return reset();
+    if (action === "waveOff") return waveOff();
+    if (!preview) return review();
+    if (action === "accept") approve();
   }
 
   function toggle() {
@@ -87,15 +107,32 @@ function mount() {
     state.watching = !state.watching;
     detector.setWatching(state.watching);
     listening?.abort();
+    desktop?.close();
+    desktop = null;
+    if (PIP_TRANSPORT !== "off" && state.watching) {
+      desktop = connectDesktop({
+        ready: () => render({}),
+        action: desktopAction,
+        lost() {
+          toggle();
+          get(".pip-watch .label").textContent = "Desktop disconnected · Watch OFF";
+        }
+      });
+    }
     reset();
     if (state.watching) {
       listening = new AbortController();
       desk.listen(listening.signal, { read, reset, manualSave, key, typing, activity: () => detector.noteActivity() });
+      if (desktop) {
+        const stop = () => { if (state.watching && mine()) toggle(); };
+        window.addEventListener("pagehide", stop, { signal: listening.signal });
+        document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); }, { signal: listening.signal });
+      }
     }
   }
 
   function read() {
-    if (state.mode === "offer" || !mine()) return;
+    if (state.mode === "offer" || !mine() || (desktop && !desktop.connected)) return;
     reset();
     detector.onReplyRead();
   }
@@ -143,7 +180,9 @@ function mount() {
       session.discard();
       render({ mode: "error", note: "Couldn’t verify the save. Check the desk." });
     } else {
-      render({ mode: "done", receipt: { receipt_text: receipt } });
+      render({ mode: "done", proposal: { ...state.proposal, ghost_fields: [
+        { ...state.proposal.ghost_fields[0], value: session.input.value }
+      ] }, receipt: { receipt_text: receipt } });
     }
     timer = setTimeout(reset, receipt ? 5000 : 2200);
   }
@@ -161,15 +200,14 @@ function mount() {
     const id = pending || (state.mode === "offer" && state.proposal.case_id);
     if (!id) return;
     detector.waveOff(id);
-    reset();
-    render({ mode: "waved_off", note: id + " muted in this tab" });
+    reset(id);
     timer = setTimeout(reset, 2200);
   }
 
   function typing(target) {
     detector.noteActivity({ typing: true });
     if (preview?.input === target) {
-      queueMicrotask(updateCard);
+      queueMicrotask(() => desktop ? desktop.publish(state, preview) : updateCard());
     } else if (state.mode === "offer" || pending) reset();
   }
 
@@ -178,6 +216,10 @@ function mount() {
     const editable = e.target.matches("input, textarea, [contenteditable]");
     if (editable && e.key !== "Escape") return typing(e.target);
     if (e.key === "Escape" && pending) return waveOff();
+    if (desktop) {
+      if (e.key === "Escape") waveOff();
+      return;
+    }
     const action = keyToAction(e, state);
     if (state.mode !== "offer" || !["details", "wave_off", "accept"].includes(action)) {
       detector.noteActivity();
@@ -198,6 +240,7 @@ function mount() {
     toggleDetails: review,
     openDetails() { if (state.mode === "offer" && !state.detailsOpen) render({ detailsOpen: true }); }
   }, { root, listenKeys: false });
+  if (PIP_TRANSPORT !== "off") ui.dock.remove();
   root.addEventListener("click", e => {
     // The Review button is replaced in place. A second click must not become consent.
     if (!e.isTrusted || !mine() || e.detail > 1) e.stopImmediatePropagation();
@@ -207,6 +250,7 @@ function mount() {
     if (mine()) return;
     observer.disconnect();
     listening?.abort();
+    desktop?.close();
     detector.destroy();
     clearTimeout(timer);
     ++epoch;

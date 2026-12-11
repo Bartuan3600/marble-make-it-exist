@@ -6,7 +6,7 @@ import sys
 import zipfile
 import zlib
 
-root = Path("dist/unpacked")
+root = Path(sys.argv[1])
 
 
 def chunk(name, body):
@@ -39,8 +39,11 @@ def icon(n):
 for size in (16, 32, 48, 128):
     (root / f"pip{size}.png").write_bytes(icon(size))
 
-with zipfile.ZipFile("dist/pip.zip", "w") as archive:
-    for name in sorted(sys.argv[1:]):
+if sys.argv[2] == "-":
+    sys.exit(0)
+
+with zipfile.ZipFile(sys.argv[2], "w") as archive:
+    for name in sorted(sys.argv[3:]):
         info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
         info.create_system = 3
         info.external_attr = 0o100644 << 16

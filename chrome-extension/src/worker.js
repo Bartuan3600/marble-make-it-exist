@@ -1,4 +1,7 @@
 import { supported } from "./config.js";
+import { installRelay } from "./relay.js";
+
+if (PIP_TRANSPORT !== "off") installRelay();
 
 const messages = {
   added: ["✓", "Pip added. Turn on Watch in this tab when ready."],

@@ -2,6 +2,8 @@
 
 Pip adds one bottom-edge mascot and a Watch switch to an **unchanged** Invoice Desk. Only the two built-in synthetic invoices are supported. Nothing is installed automatically. Approval clicks the desk's native Save button and checks the local receipt. No mail, remote execution, real accounts, background site access or sending.
 
+The default build works on its own. The [optional desktop companion](bridge/README.md) keeps Watch and inline edits in Chrome, with one pill for approval in the desktop app. The Electron receiver is tracked separately in #45. Both packages have the same extension ID. Use just one build in a disposable profile.
+
 ## Build and run
 
 Use an isolated checkout of this PR or a main revision containing `chrome-extension/`. Run from the repository root with Node 22.12+ and Python 3.10+ (`python` on PATH).
@@ -43,7 +45,7 @@ To try the team's #20 launcher instead, use a clean checkout containing both cha
 
 ## Integration boundary
 
-- `activeTab` and `scripting` are the only permissions. The worker checks the exact URL before injection. Its CSP prohibits network requests. The isolated tab script checks the URL and top frame again and uses the desk origin allowed by #20. The build fixes the loopback destination. Requests omit credentials and reject redirects.
+- The standalone build uses only `activeTab` and `scripting`. The desktop companion adds `nativeMessaging`. Both workers check the exact URL before injection. Their CSP prohibits network requests. The isolated tab script checks the URL and top frame again and uses the desk origin allowed by #20. The build fixes the loopback destination. Requests omit credentials and reject redirects.
 - The isolated script checks `GET /api/v1/health` for mock mode with telemetry disabled. Only then can it POST the allowlisted synthetic notice to `/api/v1/notice`. A missing service uses the shared **Offline mock**. An incompatible health response uses **Local fallback**. A silent, wrong-case or mismatched proposal is discarded. Every offer carries the shared **Simulated** badge.
 - The extension never calls execute, confirm-send or undo. It saves in the current tab only, without retry. A simulated executor receipt cannot prove a browser save. The desk has no undo endpoint. Its Reset button resets all local records.
 - `src/desk.js` isolates the app's selectors, reply snapshots, preview, commit and receipt checks. A future adapter needs its own explicit URL and data allowlist in `src/config.js` and approval tests. Keep decision logic in the shared API or shared mock.
