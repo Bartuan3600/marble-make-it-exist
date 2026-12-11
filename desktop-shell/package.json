@@ -1,0 +1,20 @@
+{
+  "name": "pip-practice-desktop",
+  "productName": "Pip Practice",
+  "version": "0.1.0",
+  "description": "Local-only companion for the Marble practice desk",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "start": "node launch.cjs",
+    "test": "node --test test/service.test.mjs",
+    "test:desktop": "node --test test/app.test.mjs",
+    "compat": "node compat.mjs",
+    "portable": "node portable.mjs",
+    "judge": "node portable.mjs && node judge.mjs"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "playwright-core": "1.66.0"
+  }
+}
