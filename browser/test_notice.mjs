@@ -1474,3 +1474,121 @@ test("#73 an edit typed while the preview is closed does not leak a card refresh
   assert.deepEqual(cueEls(env.desk), []);
   assert.equal(execCount(env), 0);
 });
+
+// ---- 12. issue #97: the FIRST click on Run after editing must reach the pressed button ---------------
+/**
+ * Real pointer order when the user edits a field and clicks Run without Tab:
+ * mousedown on Run -> the field blurs -> its `change` event -> mouseup -> click on Run.
+ * The fake DOM has no layout, so the click is delivered to the button that was pressed on mousedown
+ * only if that very element is still attached (a detached button never receives the click, like in Chromium).
+ */
+const pointerClickRun = (env, field) => {
+  const pressed = pillButton(env.desk, "accept");
+  assert.ok(pressed, "Run button is on screen");
+  if (field) field.fire("change");
+  if (pressed.isConnected) pressed.fire("click");
+  return pressed;
+};
+const confirmCount = (env) => env.fetchApi.of("/api/v1/confirm-send").length;
+
+async function openDraftPreview() {
+  const d = draftEnv();
+  await readReplyAndWait(d);
+  d.ctl.openDetails();
+  return d;
+}
+
+test("#97 INV-118: direct edit, then the first click on Run (no Tab) posts exactly ONE execute with the edited text", async () => {
+  const d = await openDraftPreview();
+  userSets(d.desk.body, "Hi Alder Studio, short valid nudge.");
+  assert.ok(cardText(d.desk).includes("short valid nudge"), "#73: the preview already follows the input event");
+  const before = pillButton(d.desk, "accept"); // the button the pointer goes down on
+  const pressed = pointerClickRun(d, d.desk.body);
+  await flush();
+  assert.equal(pressed, before, "the blur change after an unchanged preview keeps the pressed Run button");
+  const execs = d.fetchApi.of("/api/v1/execute");
+  assert.equal(execs.length, 1, "first click posts exactly one execute");
+  assert.equal(execs[0].body.edited_values["reminder-draft"], "Hi Alder Studio, short valid nudge.");
+  assertValid("ExecutionRequest", execs[0].body);
+  assert.equal(mode(d), "confirm_send", "sending stays behind the separate confirmation");
+  assert.equal(confirmCount(d), 0);
+});
+
+test("#97 INV-118: clear then edit, then the first click on Run (no Tab) posts exactly ONE execute", async () => {
+  const d = await openDraftPreview();
+  userSets(d.desk.body, "", "deleteContentBackward");
+  assert.deepEqual(cueTexts(d.desk), ["Enter a reminder draft before running."]);
+  userSets(d.desk.body, "Hi Alder Studio, pasted after clearing.", "insertFromPaste");
+  assert.deepEqual(cueTexts(d.desk), []);
+  pointerClickRun(d, d.desk.body);
+  await flush();
+  const execs = d.fetchApi.of("/api/v1/execute");
+  assert.equal(execs.length, 1);
+  assert.equal(execs[0].body.edited_values["reminder-draft"], "Hi Alder Studio, pasted after clearing.");
+  assert.equal(mode(d), "confirm_send");
+  assert.equal(confirmCount(d), 0);
+});
+
+test("#97 INV-118: Tab first, and unchanged draft, still post exactly ONE execute on the first click", async () => {
+  for (const edit of [true, false]) {
+    const d = await openDraftPreview();
+    if (edit) userSets(d.desk.body, "Hi Alder Studio, tabbed out first.");
+    key(d.desk.body, "Tab");
+    d.desk.body.fire("change"); // Tab already blurred the field, so the click itself causes no new change
+    pointerClickRun(d, null);
+    await flush();
+    const execs = d.fetchApi.of("/api/v1/execute");
+    assert.equal(execs.length, 1, edit ? "Tab first" : "unchanged");
+    if (edit) assert.equal(execs[0].body.edited_values["reminder-draft"], "Hi Alder Studio, tabbed out first.");
+    assert.equal(mode(d), "confirm_send");
+    assert.equal(confirmCount(d), 0);
+  }
+});
+
+test("#97 INV-204: a changed date + first click on Run keeps the button and executes the edited date once", async () => {
+  const env = mount();
+  await readReplyAndWait(env);
+  env.ctl.openDetails();
+  userSets(env.desk.date, "2026-12-17");
+  pointerClickRun(env, env.desk.date);
+  await flush();
+  const execs = env.fetchApi.of("/api/v1/execute");
+  assert.equal(execs.length, 1);
+  assert.equal(execs[0].body.edited_values["followup-date"], "2026-12-17");
+});
+
+test("#97 a blur change that DOES change the preview still refreshes card and cue (no stale preview)", async () => {
+  const d = await openDraftPreview();
+  d.desk.body.value = ""; // value changed without an input event: only the change event reports it
+  d.desk.body.fire("change");
+  assert.ok(cardText(d.desk).includes("Reminder draft: (empty)"), cardText(d.desk));
+  assert.deepEqual(cueTexts(d.desk), ["Enter a reminder draft before running."]);
+  pointerClickRun(d, d.desk.body);
+  await d.ctl.accept();
+  await flush();
+  assert.equal(execCount(d), 0, "blank text never executes");
+  assert.equal(mode(d), "offer");
+});
+
+test("#97 blank draft: first click on Run after clearing posts zero executes and keeps the offer open", async () => {
+  const d = await openDraftPreview();
+  userSets(d.desk.body, "", "deleteContentBackward");
+  pointerClickRun(d, d.desk.body);
+  await flush();
+  assert.equal(execCount(d), 0);
+  assert.equal(mode(d), "offer");
+  assert.deepEqual(cueTexts(d.desk), ["Enter a reminder draft before running."]);
+});
+
+test("#97 repeated clicks on Run never duplicate the save or confirm/send", async () => {
+  const d = await openDraftPreview();
+  userSets(d.desk.body, "Hi Alder Studio, one save only.");
+  const pressed = pointerClickRun(d, d.desk.body);
+  pressed.fire("click");
+  const next = pillButton(d.desk, "accept");
+  if (next) { next.fire("click"); next.fire("click"); }
+  await flush();
+  assert.equal(execCount(d), 1);
+  assert.equal(confirmCount(d), 0, "a repeated click never confirms the send");
+  assert.equal(mode(d), "confirm_send");
+});
