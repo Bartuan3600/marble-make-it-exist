@@ -20,6 +20,10 @@ struct RoutineCardView: View {
     var answered = false
     var solid: Bool
     var strong: Bool
+    /// Teach Eti: how sure the match is and how it runs ("88% match · Instant"). Signals open with the why lines.
+    var confidence: BlueprintConfidence? = nil
+    /// Teach Eti: the look at the result after the run, as the card's last line.
+    var review: CompletionReviewState? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -33,6 +37,10 @@ struct RoutineCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
+            if let confidence {
+                ConfidenceStrip(confidence: confidence, open: open, strong: strong)
+                    .padding(.bottom, 6)
+            }
             ForEach(Array(zip(shown.indices, shown)), id: \.1.id) { index, item in
                 line(item, waits: !proposes && item.state == .pending && index != active)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 14)))
@@ -46,6 +54,10 @@ struct RoutineCardView: View {
             if let why, !(why.reason.isEmpty && why.source.isEmpty) {
                 reason(why)
             }
+            if let review, review != .idle {
+                ReviewLine(state: review, strong: strong)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
+            }
         }
         .foregroundStyle(Theme.ink)
         .padding(.horizontal, 16)
@@ -54,6 +66,7 @@ struct RoutineCardView: View {
         .modifier(PillSurface(solid: solid, strong: strong, shape: RoundedRectangle(cornerRadius: 18, style: .continuous)))
         .animation(Theme.fade, value: routine.items.map(\.state))
         .animation(Theme.fade, value: runs)
+        .animation(Theme.fade, value: review)
     }
 
     // MARK: Items on screen

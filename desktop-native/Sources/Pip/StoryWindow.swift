@@ -17,6 +17,7 @@ struct StoryView: View {
                 HStack(alignment: .top, spacing: 20) {
                     VStack(alignment: .leading, spacing: 22) {
                         Banner(asks: model.story?.phase == .asking ? model.story?.line : nil, voice: model.answersByVoice)
+                        TeachEtiCard(teach: model.teach)
                         HistoryList(model: model, todayOnly: true)
                     }
                     .frame(maxWidth: .infinity)
@@ -98,6 +99,7 @@ struct RoutinesView: View {
                         Menu {
                             Button("Show Eti in Numbers") { model.showInNumbers() }
                             Button("Show Eti in a file…") { model.chooseDocumentFiles() }
+                            Button("Record a routine…") { model.tab = .story; model.teach.startRecording() }
                         } label: {
                             Label("Add", systemImage: "plus")
                         }

@@ -25,6 +25,8 @@ final class PillScene {
     var onUndo: () -> Void = {}
     /// The talk chip: held down, let go, or let go beside it.
     var onTalk: (TalkEvent) -> Void = { _ in }
+    /// The Done chip on the recording pill (Teach Eti).
+    var onTeachDone: () -> Void = {}
     /// The mouse holds the talk chip down. The panel keeps the mouse until it lets go, so the
     /// release is never lost when the pointer leaves the pill.
     var pressing = false
@@ -81,7 +83,8 @@ struct PillRootView: View {
                             // The why lines open inside this card (for one item they bring the card).
                             RoutineCardView(routine: routine, why: face.why, proposes: face.proposes, runs: face.runs,
                                             changed: face.valuesChanged, answered: face.answered,
-                                            solid: solid, strong: contrast == .increased)
+                                            solid: solid, strong: contrast == .increased,
+                                            confidence: face.confidence, review: face.review)
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scene.cardFrame = $0 }
                                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
                         } else if let why = face.why {
@@ -229,6 +232,11 @@ struct PillLabel: View {
             }
             line
             // No visible "Demo" tag (Kai, 12 Dec): demo runs are named in the window and the pitch instead.
+            if let teach = face.teach {
+                // Teach Eti records: the apps in use and the Done chip instead of a key.
+                TeachPillAccessory(teach: teach, strong: strong, onDone: scene.onTeachDone)
+                    .transition(.opacity)
+            } else {
             switch face.accessory {
             case .none:
                 Color.clear.frame(width: 2, height: 1)
@@ -294,6 +302,7 @@ struct PillLabel: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Undo")
             }
+            }   // if let teach
         }
         .padding(.leading, face.mic == .none ? 18 : 9)
         .padding(.trailing, 8)

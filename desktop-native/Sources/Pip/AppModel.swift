@@ -116,6 +116,8 @@ final class AppModel {
     let routineDemo: RoutineDemo?
     let paths = AppPaths()
     let today: String?   // PIP_TODAY passed through to the server, if set
+    /// Teach Eti: record a routine once, then confidence offers, review and self-heal (TeachEtiState.swift).
+    let teach = TeachEtiModel()
 
     @ObservationIgnored private var supervisor: BackendSupervisor!
     @ObservationIgnored private var driver: PillDriver!
@@ -207,6 +209,7 @@ final class AppModel {
         // While the routine demo or a table routine is on screen, the pill's buttons and keys belong to it.
         pill.scene.onAccept = { [weak self] in
             guard let self else { return }
+            if self.teach.ownsPill { self.teach.accept(); return }
             switch self.owner {
             case .demo(let demo): demo.accept()
             case .table: self.tableRoutine.accept()
@@ -215,6 +218,7 @@ final class AppModel {
         }
         pill.scene.onWaveOff = { [weak self] in
             guard let self else { return }
+            if self.teach.ownsPill { self.teach.waveOff(); return }
             switch self.owner {
             case .demo(let demo): demo.waveOff()
             case .table: self.tableRoutine.waveOff()
@@ -223,6 +227,7 @@ final class AppModel {
         }
         pill.scene.onUndo = { [weak self] in
             guard let self else { return }
+            if self.teach.ownsPill { self.teach.undo(); return }
             switch self.owner {
             case .demo(let demo): demo.undo()
             case .table: self.tableRoutine.undo()
@@ -231,6 +236,7 @@ final class AppModel {
         }
         pill.onHover = { [weak self] inside in
             guard let self else { return }
+            if self.teach.ownsPill { self.teach.hover(inside); return }
             switch self.owner {
             case .demo(let demo): demo.hover(inside)
             case .table: self.tableRoutine.hover(inside)
@@ -288,6 +294,9 @@ final class AppModel {
             }
         }
         routineDemo?.onChange = { [weak self] look, nod in self?.routineChanged(look, nod: nod) }
+        // Teach Eti draws on the same pill; its Done chip ends the recording.
+        teach.onPill = { [weak self] look, nod in self?.pill.show(look, nod: nod) }
+        pill.scene.onTeachDone = { [weak self] in self?.teach.finishRecording() }
         routineDemo?.listensAfterOffers = { [weak self] in self?.listenAfterOffers ?? true }
         tableRoutine.onChange = { [weak self] look, nod in self?.tableChanged(look, nod: nod) }
         tableRoutine.mayShow = { [weak self] in self?.routineOnScreen == nil }
