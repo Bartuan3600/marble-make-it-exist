@@ -114,6 +114,25 @@ public extension TableRun {
     }
 }
 
+/// A read-only view of the existing review. No copy of the batch state or write token.
+public struct RoutineFace: Equatable, Sendable {
+    public typealias Item = TablePreview.Row
+    public typealias ItemState = Item.State
+    fileprivate let preview: TablePreview
+    public var items: [Item] { preview.rows }
+    public var destination: String { preview.destination }
+    public var destinationDetail: String { items.map(\.range).joined(separator: ", ") }
+    public var remainingCount: Int { preview.remainingCount }
+    public var verifiedCount: Int { preview.verifiedCount }
+    public var verifiedRunCount: Int? { preview.verifiedRunCount }
+    public var elapsedMS: Int? { preview.elapsedMS }
+    public var learnedFrom: [String] { preview.learnedFrom }
+}
+
+public extension TablePreview.Row {
+    var detail: String { (values + [range]).joined(separator: " · ") }
+}
+
 /// What the pill shows right now. The view draws this and nothing else.
 public struct PillFace: Equatable, Sendable {
     public enum Accessory: Equatable, Sendable {
@@ -135,6 +154,7 @@ public struct PillFace: Equatable, Sendable {
     public var demo: Bool
     public var why: WhyCard?
     public var numbers: TablePreview? = nil
+    public var routine: RoutineFace? { numbers.map(RoutineFace.init) }
     /// A click on the pill means yes.
     public var clickAccepts: Bool
 

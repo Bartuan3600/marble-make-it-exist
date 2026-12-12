@@ -33,7 +33,8 @@ public struct Instruction: Sendable, Equatable {
         guard !line.isEmpty else { return nil }
         let query = line.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))
         if query == "why" || query.hasPrefix("why ") { intent = .why; return }
-        if ["stop", "cancel", "stop now", "cancel this"].contains(query), !line.contains("?") {
+        if ["no", "no thanks", "no, thanks", "stop", "cancel", "stop now", "cancel this"].contains(query),
+           !line.contains("?") {
             intent = .stop
             return
         }
@@ -80,12 +81,19 @@ private extension TablePreview {
             .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
         let parts = line.components(separatedBy: " and ")
         guard (1...2).contains(parts.count) else { return nil }
-        var skipped = false, changedDate = false
+        var narrowed = false, changedDate = false
         for part in parts {
             if ["skip the last one", "skip the last row", "skip the last", "skip last"].contains(part) {
-                guard !skipped, result.rows.count > 1 else { return nil }
+                guard !narrowed, result.rows.count > 1 else { return nil }
                 result.rows.removeLast()
-                skipped = true
+                narrowed = true
+            } else if part.hasPrefix("only the first ") {
+                let count = String(part.dropFirst("only the first ".count))
+                let words = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+                guard !narrowed, let n = words.firstIndex(of: count).map({ $0 + 1 }) ?? Int(count),
+                      n > 0, n < result.rows.count else { return nil }
+                result.rows = Array(result.rows.prefix(n))
+                narrowed = true
             } else {
                 guard !changedDate, let prefix = ["use ", "make it ", "change the date to ", "set the date to "]
                     .first(where: { part.hasPrefix($0) }),

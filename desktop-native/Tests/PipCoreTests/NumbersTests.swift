@@ -105,6 +105,33 @@ final class NumbersTests: XCTestCase {
         }
     }
 
+    func testOnlyFirstTwoShowsExactRevisedItemsAndRequiresNewApproval() async throws {
+        let output = table()
+        let batch = session(output)
+        let date = try XCTUnwrap(DayDate(iso: "2026-12-14"))
+        let review = await batch.prepare()
+        let first = try XCTUnwrap(review)
+        let note = try XCTUnwrap(Instruction("Only the first two and make it Tuesday", for: .table(first.id)))
+        let reply = await batch.respond(to: note, today: date)
+        guard case .review(let changed) = reply else { return XCTFail("Missing revision") }
+        let card = try XCTUnwrap(changed.face.routine)
+        XCTAssertFalse(changed.needsClarification)
+        XCTAssertEqual(card.items.map(\.label), ["FP-2058", "OP-3071"])
+        XCTAssertEqual(card.items.map(\.id), changed.preview.rows.map(\.id))
+        XCTAssertTrue(card.items[0].detail.contains("A3:D3"))
+        XCTAssertTrue(card.items[0].detail.contains("2026-12-15"))
+        XCTAssertEqual(card.remainingCount, 2)
+        XCTAssertEqual(card.verifiedCount, 0)
+        XCTAssertTrue(card.items.allSatisfy { $0.state == .pending })
+        let old = await batch.approve(first.id)
+        XCTAssertNil(old)
+        XCTAssertTrue(output.writes.isEmpty)
+        let saved = await batch.approve(changed.id)
+        XCTAssertEqual(saved?.face.routine?.verifiedCount, 2)
+        XCTAssertEqual(saved?.face.routine?.remainingCount, 0)
+        XCTAssertEqual(output.writes, [3, 4])
+    }
+
     func testSkipLastAndUseWednesdayRequiresNewAcceptance() async throws {
         let t = table()
         let batch = session(t)
@@ -151,7 +178,8 @@ final class NumbersTests: XCTestCase {
                 XCTAssertEqual(answer, .confirmManually)
             }
         }
-        for text in ["Do not skip the last one", "Use Monday", "Wednesday or Thursday", "Set total to 3"] {
+        for text in ["Do not skip the last one", "Use Monday", "Wednesday or Thursday", "Set total to 3",
+                     "Only the first zero", "Only the first 4", "Only the first 2 and skip last", "Only 2?"] {
             let note = try XCTUnwrap(Instruction(text, for: .table(review.id)))
             let result = await batch.respond(to: note, today: day)
             guard case .review(let blocked) = result else { return XCTFail(text) }

@@ -183,6 +183,8 @@ final class OfferInputTests: XCTestCase {
         }
         XCTAssertEqual(Instruction("Why Monday?", for: key)?.intent, .why)
         XCTAssertEqual(Instruction("Stop!", for: key)?.intent, .stop)
+        XCTAssertEqual(Instruction("No thanks.", for: key)?.intent, .stop)
+        XCTAssertNotEqual(Instruction("No?", for: key)?.intent, .stop)
         XCTAssertNotEqual(Instruction("Do not stop", for: key)?.intent, .stop)
     }
 }
