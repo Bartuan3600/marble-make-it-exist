@@ -133,7 +133,14 @@ final class TableRoutine {
     /// What Eti made of the last words, shown until the mic opens again.
     private var understood: (VoiceFace.Intent, String?)?
 
-    static let resultSeconds = PillMachine.doneSeconds
+    /// A finished result leaves by itself after this long. Undo stays in the window after that.
+    static let resultSeconds = 8.0
+    /// What a result still gets, at least, when the pointer leaves it.
+    static let resumeSeconds = 2.0
+    /// When the result on the pill leaves by itself. nil: no countdown runs (paused, or a question is up).
+    private var resultEnds: Date?
+    /// What was left of the countdown when the pointer came over the result.
+    private var resultLeft: Double?
     static let noteSeconds = PillMachine.shortSeconds
     static let nudgeSeconds = 6.0
 
@@ -361,9 +368,15 @@ final class TableRoutine {
         case .review:
             publish()
         case .result:
-            // Naming has no timeout. The full Undo window starts when the person
-            // saves, declines, or moves away from a completed receipt.
-            if inside || candidate != nil { step() } else { leaveLater(Self.resultSeconds) }
+            // Naming has no timeout. The pointer only pauses a result's countdown: moving away
+            // goes on with what was left (at least `resumeSeconds`), never with the full time again.
+            if inside || candidate != nil {
+                if let resultEnds { resultLeft = max(0, resultEnds.timeIntervalSinceNow) }
+                resultEnds = nil
+                step()
+            } else {
+                leaveResultLater(max(Self.resumeSeconds, resultLeft ?? Self.resultSeconds))
+            }
         case .note, .nudge:
             if inside { step() } else { leaveLater(Self.noteSeconds) }
         case .off, .working, .undoing:
@@ -692,7 +705,7 @@ final class TableRoutine {
         input?.show(nil)
         voice = nil
         publish()
-        leaveLater(Self.resultSeconds)
+        leaveResultLater()
     }
 
     /// Stays on the verified result so saving (or declining) never takes Undo away.
@@ -712,7 +725,7 @@ final class TableRoutine {
         routineNotice = saved
         onRoutinesChanged()
         publish(nod: true)
-        leaveLater(Self.resultSeconds)
+        leaveResultLater()
         // One line on the small card, then the card leaves. The result and Undo stay on the pill.
         Task {
             try? await Task.sleep(for: .seconds(Self.noteSeconds))
@@ -840,7 +853,7 @@ final class TableRoutine {
             listen(for: result, cue: .saveRoutine)
         }
         nodNext = false
-        if candidate == nil { leaveLater(Self.resultSeconds) }
+        if candidate == nil { leaveResultLater() }
     }
 
     private func show(note look: PillLook) {
@@ -850,6 +863,20 @@ final class TableRoutine {
         stage = .note
         publish()
         leaveLater(Self.noteSeconds)
+    }
+
+    /// Starts a result's countdown. Under the pointer it waits: the time starts when the pointer leaves.
+    private func leaveResultLater(_ wait: Double? = nil) {
+        let seconds = wait ?? Self.resultSeconds
+        if hovering {
+            resultLeft = seconds
+            resultEnds = nil
+            step()
+        } else {
+            resultLeft = nil
+            resultEnds = Date().addingTimeInterval(seconds)
+            leaveLater(seconds)
+        }
     }
 
     private func leaveLater(_ seconds: Double) {
@@ -866,6 +893,8 @@ final class TableRoutine {
         let renew = finished && !wavedOff
         step()
         stage = .off
+        resultEnds = nil
+        resultLeft = nil
         dismissing = false
         proposed = nil
         candidate = nil

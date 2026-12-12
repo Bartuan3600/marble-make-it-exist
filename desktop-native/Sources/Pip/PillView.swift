@@ -23,6 +23,14 @@ final class PillScene {
     /// The dog's box (before it is pushed down to the edge), for a click on its head.
     var dogFrame: CGRect = .zero
     var onSaveRoutine: () -> Void = {}
+    /// The pointer is over the pill or its card (with a short grace, so the way from the pill up
+    /// to the card does not count as leaving).
+    var hovering = false
+    /// The result on the pill has been read: its item card steps back.
+    var resultRested = false
+    /// A finished result keeps only the pill on screen. The item card comes back under the pointer.
+    /// The save card is not an item card: it needs an answer and stays.
+    var hidesItemCard: Bool { face?.dismissable == true && resultRested && !hovering }
     /// Counts up for every treat (Treat.swift).
     var treats = 0
     /// A click on Eti's head while a finished routine is on the pill.
@@ -100,6 +108,8 @@ struct PillRootView: View {
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scene.routineFrame = $0 }
                                 .onDisappear { scene.routineFrame = .zero }
                                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
+                        } else if scene.hidesItemCard {
+                            // A finished result: only the pill stays. Hovering it brings the card back.
                         } else if let plan = face.plan {
                             PlanCardView(plan: plan, routine: face.routine, proposes: face.proposes, runs: face.runs,
                                          open: face.why != nil, solid: solid, strong: contrast == .increased,
@@ -138,6 +148,7 @@ struct PillRootView: View {
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.valuesChanged)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.prompt?.kind)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.pillOpen)
+        .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.hidesItemCard)
     }
 
     // MARK: Dog
@@ -393,7 +404,7 @@ struct PillLabel: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Send Eti away")
-        .accessibilityHint(face.confidence == nil ? PillKey.waveOff.spoken : "Escape")
+        .accessibilityHint(face.confidence == nil && !face.dismissable ? PillKey.waveOff.spoken : "Escape")
     }
 
     /// The pill's one line: Eti's words in bold ink. It does not change while the person speaks;

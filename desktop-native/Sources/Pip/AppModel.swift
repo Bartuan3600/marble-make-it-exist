@@ -346,7 +346,9 @@ final class AppModel {
                 switch key {
                 case .yes: if self.tableRoutine.takesTreat { self.reward() } else { self.tableRoutine.accept() }
                 case .waveOff:
-                    if self.tableRoutine.isTalking { self.tableRoutine.talk(.cancel) } else { self.tableRoutine.waveOff() }
+                    if self.tableRoutine.isTalking { self.tableRoutine.talk(.cancel) }
+                    else if self.tableRoutine.candidate != nil { self.tableRoutine.declineSave() }   // the save card: Not now
+                    else { self.tableRoutine.waveOff() }
                 case .why: self.tableRoutine.toggleWhy()
                 case .speak: break
                 }
@@ -637,7 +639,7 @@ final class AppModel {
         var nod = false
         if case .offer = before, case .working = machine.phase { nod = true }
         pill.show(look, nod: nod)
-        setKeys(machineKeys(speak: mailVoice.micAvailable))
+        setKeys(machineKeys(speak: mailVoice.micAvailable), plainEscape: machineShowsResult)
 
         // VoiceOver hears a new offer and every result once.
         if machine.phase != before, let look {
@@ -749,11 +751,11 @@ final class AppModel {
             // Over: back to whatever the real machine shows (usually nothing).
             voiceSaid = nil
             pill.show(machineLook, nod: false)
-            setKeys(machineKeys())
+            setKeys(machineKeys(), plainEscape: machineShowsResult)
             return
         }
         pill.show(look, nod: nod)
-        setKeys(routineDemo.keys)
+        setKeys(routineDemo.keys, plainEscape: look.dismissable)
         // VoiceOver hears once what Eti understood, and once when the mic goes on or off.
         let said = Self.voiceWords(look)
         if said != voiceSaid {
@@ -929,12 +931,14 @@ final class AppModel {
             // Over: back to whatever the real machine shows (usually nothing).
             guard !tell.isOnScreen else { return }
             pill.show(machineLook, nod: false)
-            setKeys(machineKeys())
+            setKeys(machineKeys(), plainEscape: machineShowsResult)
             return
         }
         tell.leave(quietly: true)                 // the offer is the answer
         pill.show(look, nod: nod)
-        setKeys(tableRoutine.keys)
+        // A result takes plain Escape too (on the save card it means Not now). Only while it is on
+        // the pill: the keys go the moment it leaves, so Escape in other apps is untouched otherwise.
+        setKeys(tableRoutine.keys, plainEscape: tableRoutine.stage == .result)
         playTableDemo(look)
         guard tableStage != before else { return }
         switch tableStage {

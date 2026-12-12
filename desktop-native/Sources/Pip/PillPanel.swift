@@ -44,6 +44,12 @@ final class PillController {
     /// Until when the last treat plays. The pill does not leave in the middle of it.
     private var treatEnds = Date.distantPast
     private var leavesAfterTreat = false
+    /// Counts the results shown, so an older "step back" timer does nothing.
+    private var restRun = 0
+    private var lastInside = Date.distantPast
+    /// How long a result's item card stays before it steps back, and the grace when the pointer leaves.
+    static let cardRestSeconds = 1.5
+    static let hoverGrace = 0.4
 
     init() {
         let host = FirstClickHostingView(rootView: PillRootView(scene: scene))
@@ -55,6 +61,18 @@ final class PillController {
     func show(_ face: PillLook?, nod: Bool) {
         if let face {
             leavesAfterTreat = false
+            if face.dismissable != (scene.face?.dismissable ?? false) {
+                // A result just came (or went): its item card stays a moment, then only the pill is left.
+                restRun += 1
+                scene.resultRested = false
+                if face.dismissable {
+                    let run = restRun
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Self.cardRestSeconds) { [weak self] in
+                        guard let self, run == self.restRun, self.scene.face?.dismissable == true else { return }
+                        self.scene.resultRested = true
+                    }
+                }
+            }
             scene.face = face
             scene.dog = face.dog
             if nod { scene.nods += 1 }
@@ -135,6 +153,9 @@ final class PillController {
         stopMouseTracking()
         panel.orderOut(nil)                      // watching: nothing of Eti is on screen
         scene.face = nil
+        scene.hovering = false
+        scene.resultRested = false
+        restRun += 1
         scene.slowSink = false
     }
 
@@ -209,8 +230,16 @@ final class PillController {
                                   width: frame.width, height: frame.height)
             return onScreen.insetBy(dx: -3, dy: -3).contains(mouse)
         }
-        // No item card on screen (none at all, or the small prompt card stands in its place).
-        if scene.face?.prompt != nil || (scene.face?.why == nil && scene.face?.card == nil && scene.face?.plan == nil) {
+        if inside {
+            lastInside = Date()
+            if !scene.hovering { scene.hovering = true }
+        } else if scene.hovering, Date().timeIntervalSince(lastInside) > Self.hoverGrace {
+            scene.hovering = false
+        }
+        // No item card on screen (none at all, the small prompt card stands in its place, or a
+        // result's card has stepped back).
+        if scene.face?.prompt != nil || scene.hidesItemCard
+            || (scene.face?.why == nil && scene.face?.card == nil && scene.face?.plan == nil) {
             scene.cardFrame = .zero
         }
         panel.ignoresMouseEvents = !(inside || scene.pressing)   // a held talk chip keeps the mouse until it lets go
