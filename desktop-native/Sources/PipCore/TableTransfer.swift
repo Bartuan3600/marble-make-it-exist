@@ -139,6 +139,9 @@ public protocol TableReader: Sendable {
 public protocol TableWriter: TableReader {
     /// Opt in only for reversible row fills with checked read-back and Undo.
     var allowsVoiceApproval: Bool { get }
+    /// A form: one record whose empty fields may be completed from the source row its ID names,
+    /// matched by field name. Tables never opt in.
+    var completesRows: Bool { get }
     /// Recheck the whole snapshot before replacing one physical row. Row 1 is the header.
     func replace(row: Int, expected: TableState, with values: [String]) throws
     /// Return a fresh snapshot after writing. A native adapter can do all three
@@ -149,6 +152,7 @@ public protocol TableWriter: TableReader {
 
 public extension TableWriter {
     var allowsVoiceApproval: Bool { false }
+    var completesRows: Bool { false }
 
     func replaceAndRead(row: Int, expected: TableState, with values: [String],
                         checking source: (reader: any TableReader, state: TableState)?) throws -> TableState {
@@ -169,6 +173,8 @@ private struct CopyPattern {
     let leftOut: [TablePreview.LeftOut]
     let columns: [TablePreview.Column]
     let first: Int
+    /// Completes the person's own row `first` instead of filling the empty rows after it.
+    var completing = false
 
     fileprivate static func safe(_ value: String) -> Bool {
         guard let c = value.first, !"=+-@".contains(c), value.count <= 256,
@@ -252,6 +258,66 @@ private struct CopyPattern {
         self.first = first
         self.example = last[anchor]
         self.rows = rows
+    }
+}
+
+/// Empty, or a blank to write on ("____"): a form field the engine may complete.
+func blankField(_ value: String) -> Bool { value.allSatisfy { $0 == " " || $0 == "\t" || $0 == "_" } }
+
+extension CopyPattern {
+    static func blank(_ value: String) -> Bool { blankField(value) }
+
+    static func trimmed(_ value: String) -> String {
+        var s = Substring(value)
+        while let c = s.first, c == " " || c == "\t" { s.removeFirst() }
+        while let c = s.last, c == " " || c == "\t" { s.removeLast() }
+        return String(s)
+    }
+
+    /// A form: the person typed one source ID into the last record; its empty fields take the source
+    /// row's values for fields of the same name. A filled field that disagrees with that row stops it.
+    init?(completing source: TableState, target: TableState, key: String, limit: AmountLimit? = nil) {
+        for t in [source, target] {
+            guard Self.safe(t.documentID), Self.safe(t.sheet), Self.safe(t.table),
+                  (2...26).contains(t.headers.count), t.headers.allSatisfy(Self.safe),
+                  Set(t.headers.map { $0.lowercased() }).count == t.headers.count,
+                  t.rows.allSatisfy({ $0.count == t.headers.count }) else { return nil }
+        }
+        guard source.documentID != target.documentID || source.sheet != target.sheet || source.table != target.table,
+              let keyIndex = source.headers.firstIndex(of: key),
+              let r = target.rows.lastIndex(where: { $0.contains { !Self.blank($0) } }) else { return nil }
+        let keys = source.rows.map { $0[keyIndex] }
+        guard keys.allSatisfy(Self.safe), Set(keys.map { $0.lowercased() }).count == source.rows.count else { return nil }
+        let byKey = Dictionary(uniqueKeysWithValues: zip(keys, source.rows.indices))
+        let row = target.rows[r]
+        let anchors = row.indices.filter { byKey[Self.trimmed(row[$0])] != nil }
+        guard anchors.count == 1, let anchor = anchors.first, let input = byKey[Self.trimmed(row[anchor])] else { return nil }
+        func named(_ c: Int) -> Int? { source.headers.firstIndex { $0.lowercased() == target.headers[c].lowercased() } }
+        if let n = named(anchor), n != keyIndex { return nil }
+        if limit?.verdict(headers: source.headers, row: source.rows[input], numbers: source.numbers?[input]) ?? .allowed != .allowed {
+            return nil
+        }
+        var values = row
+        var columns: [TablePreview.Column] = []
+        for c in row.indices where c != anchor {
+            guard let h = named(c) else { continue }
+            let value = source.rows[input][h]
+            if Self.blank(row[c]) {
+                guard !value.isEmpty, Self.safe(value) else { return nil }
+                values[c] = value
+                columns.append(.init(source: source.headers[h], destination: target.headers[c]))
+            } else if Self.trimmed(row[c]) != value {
+                return nil
+            }
+        }
+        guard !columns.isEmpty else { return nil }
+        let id = keys[input]
+        example = id
+        rows = [.init(caseID: id, label: id, range: TablePreview.range(r, width: target.headers.count), values: values)]
+        leftOut = []
+        self.columns = columns
+        first = r
+        completing = true
     }
 }
 
@@ -427,6 +493,8 @@ public actor TableBatch {
     private var original: TableState?
     private var inputs: TableState?
     private var first = 0
+    /// The rows as they were before the approved run, which Undo puts back.
+    private var before: [[String]] = []
     private var current: TableRun?
     private var stopRequested = false
     private var dismissedOn: String?
@@ -477,12 +545,13 @@ public actor TableBatch {
         current = nil
         original = base
         inputs = data
-        guard dismissedOn != today(),
-              let pattern = CopyPattern(source: data, target: base, key: key, limit: limit()) else { return nil }
+        guard dismissedOn != today(), let pattern = pattern(data, base, limit: limit()) else { return nil }
         if requireNewRow {
+            // The row the person just finished (a table) or just started (a form) is the only change.
+            let typed = pattern.completing ? pattern.first : pattern.first - 1
             guard sameInput, let previous, previous.sameTable(as: base),
-                  previous.rows[pattern.first - 1].contains(""),
-                  base.rows.indices.allSatisfy({ $0 == pattern.first - 1 || previous.sameRow($0, as: base) })
+                  pattern.completing ? !previous.sameRow(typed, as: base) : previous.rows[typed].contains(""),
+                  base.rows.indices.allSatisfy({ $0 == typed || previous.sameRow($0, as: base) })
             else { return nil }
         }
         first = pattern.first
@@ -496,6 +565,11 @@ public actor TableBatch {
         let run = TableRun(id: TableRun.ID(), phase: .review, preview: preview, example: pattern.example)
         current = run
         return run
+    }
+
+    private func pattern(_ data: TableState, _ base: TableState, limit: AmountLimit?) -> CopyPattern? {
+        if table.completesRows { return CopyPattern(completing: data, target: base, key: key, limit: limit) }
+        return CopyPattern(source: data, target: base, key: key, limit: limit)
     }
 
     func reviewForInput(_ id: TableRun.ID) -> TableRun? {
@@ -527,8 +601,8 @@ public actor TableBatch {
     public func applyLimit(_ id: TableRun.ID) -> TableRun? {
         guard let run = current, run.id == id, run.phase == .review, let original, let inputs else { return nil }
         let limit = limit()
-        guard let before = CopyPattern(source: inputs, target: original, key: key),
-              let now = CopyPattern(source: inputs, target: original, key: key, limit: limit) else {
+        guard let before = pattern(inputs, original, limit: nil),
+              let now = pattern(inputs, original, limit: limit) else {
             stop()
             return nil
         }
@@ -576,6 +650,7 @@ public actor TableBatch {
         guard var run = current, run.id == id, run.phase == .review, !run.needsClarification,
               var expected = original, let inputs else { return nil }
         stopRequested = false
+        before = run.preview.rows.indices.map { expected.rows.indices.contains(first + $0) ? expected.rows[first + $0] : [] }
         let clock = ContinuousClock.now
         for index in run.preview.rows.indices {
             if index > 0 && (stopRequested || Task.isCancelled) {
@@ -628,8 +703,9 @@ public actor TableBatch {
                   owned.allSatisfy({ live.sameRow(first + $0, as: base) }) else { return .refused }
             for index in owned.reversed() {
                 let target = first + index
-                let after = try table.replaceAndRead(row: target + 2, expected: live, with: empty, checking: nil)
-                live.rows[target] = empty
+                let restore = before.indices.contains(index) && before[index].count == empty.count ? before[index] : empty
+                let after = try table.replaceAndRead(row: target + 2, expected: live, with: restore, checking: nil)
+                live.rows[target] = restore
                 live.numbers?[target] = nil
                 if live.numbers?.isEmpty == true { live.numbers = nil }
                 guard after == live else { throw TableError.changed }

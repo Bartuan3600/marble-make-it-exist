@@ -44,7 +44,61 @@ struct LineMap {
 struct LineTable {
     var grid: GridTable
     var header: Int
+    /// Line of each row; for a form, of each field.
     var rows: [Int]
+    /// A list or form (nil: a grid of this style).
+    var block: FoundBlock.Kind? = nil
+}
+
+extension LineStyle {
+    /// Grids first, then lists and forms on the lines no grid uses. CSV and TSV files hold one grid only.
+    func all(_ map: LineMap, sheet: String) -> [LineTable] {
+        let grids = tables(map, sheet: sheet)
+        if case .delimited = self { return grids }
+        var used = Set<Int>()
+        for t in grids {
+            used.insert(t.header)
+            used.formUnion(t.rows)
+            if isPipes { used.insert(t.header + 1) }
+        }
+        let lines = (0..<map.count).map { PlainLine(text: map.line($0)) }
+        return grids + BlockFinder.blocks(lines, sheet: sheet, skip: used).map {
+            LineTable(grid: $0.grid, header: $0.lines[0], rows: $0.lines, block: $0.kind)
+        }
+    }
+
+    func edits(setting values: [String], row: Int, in t: LineTable, _ map: LineMap) throws -> [LineMap.Edit] {
+        switch t.block {
+        case nil:
+            guard t.rows.indices.contains(row) else { throw DocumentFailure.changed }
+            return [map.set(t.rows[row], try format(values))]
+        case .list(let layout)?:
+            guard t.rows.indices.contains(row) else { throw DocumentFailure.changed }
+            return [map.set(t.rows[row], try layout.line(values, index: row))]
+        case .form(let layout)?:
+            guard row == 0, values.count == t.rows.count else { throw DocumentFailure.changed }
+            return try values.indices.map { map.set(t.rows[$0], try layout.line(values[$0], field: $0)) }
+        }
+    }
+
+    func edit(appending values: [String], to t: LineTable, _ map: LineMap) throws -> LineMap.Edit {
+        switch t.block {
+        case nil:
+            let last = t.rows.last ?? (t.header + (isPipes ? 1 : 0))
+            return map.insert(after: last, try format(values))
+        case .list(let layout)?:
+            guard let last = t.rows.last else { throw DocumentFailure.changed }
+            return map.insert(after: last, try layout.line(values, index: t.rows.count))
+        case .form?:
+            throw DocumentFailure.unsupported
+        }
+    }
+
+    func edit(removingLastOf t: LineTable, _ map: LineMap) throws -> LineMap.Edit {
+        if case .form? = t.block { throw DocumentFailure.unsupported }
+        guard let last = t.rows.last, last > 0 else { throw DocumentFailure.changed }
+        return map.remove(last)
+    }
 }
 
 enum LineStyle: Sendable {
@@ -114,7 +168,7 @@ enum LineStyle: Sendable {
         while k < map.count {
             let line = map.line(k)
             guard let header = headerCells(line), (2...26).contains(header.count),
-                  header.allSatisfy({ !$0.isEmpty }) else { k += 1; continue }
+                  header.allSatisfy({ !$0.isEmpty && !$0.hasSuffix(":") }) else { k += 1; continue }   // "Label:\tvalue" is a form
             var rowLines: [Int] = []
             var rows: [[String]] = []
             var next = k + 1
@@ -182,35 +236,34 @@ private extension PlainLineCodec {
     func located(_ data: Data, _ index: Int) throws -> (bom: Bool, map: LineMap, table: LineTable) {
         let (bom, text) = try decode(data)
         let map = LineMap(text)
-        let tables = style.tables(map, sheet: fileName)
+        let tables = style.all(map, sheet: fileName)
         guard tables.indices.contains(index) else { throw DocumentFailure.changed }
         return (bom, map, tables[index])
     }
 
-    func apply(_ e: LineMap.Edit, _ map: LineMap, bom: Bool) -> Data {
-        encode(map.text.replacingCharacters(in: e.range, with: e.text), bom: bom)
+    func apply(_ edits: [LineMap.Edit], _ map: LineMap, bom: Bool) -> Data {
+        let text = NSMutableString(string: map.text)
+        for e in edits.sorted(by: { $0.range.location > $1.range.location }) { text.replaceCharacters(in: e.range, with: e.text) }
+        return encode(text as String, bom: bom)
     }
 
     func tables(in data: Data) throws -> [GridTable] {
-        style.tables(LineMap(try decode(data).text), sheet: fileName).map(\.grid)
+        style.all(LineMap(try decode(data).text), sheet: fileName).map(\.grid)
     }
 
     func set(_ values: [String], row: Int, table: Int, in data: Data) throws -> Data {
         let (bom, map, t) = try located(data, table)
-        guard t.rows.indices.contains(row) else { throw DocumentFailure.changed }
-        return apply(map.set(t.rows[row], try style.format(values)), map, bom: bom)
+        return apply(try style.edits(setting: values, row: row, in: t, map), map, bom: bom)
     }
 
     func append(_ values: [String], table: Int, in data: Data) throws -> Data {
         let (bom, map, t) = try located(data, table)
-        let last = t.rows.last ?? (t.header + (style.isPipes ? 1 : 0))
-        return apply(map.insert(after: last, try style.format(values)), map, bom: bom)
+        return apply([try style.edit(appending: values, to: t, map)], map, bom: bom)
     }
 
     func removeLast(table: Int, in data: Data) throws -> Data {
         let (bom, map, t) = try located(data, table)
-        guard let last = t.rows.last else { throw DocumentFailure.changed }
-        return apply(map.remove(last), map, bom: bom)
+        return apply([try style.edit(removingLastOf: t, map)], map, bom: bom)
     }
 }
 
@@ -293,16 +346,18 @@ struct RTFCodec: DocumentCodec {
     private func located(_ data: Data, _ index: Int) throws -> (NSMutableAttributedString, [NSAttributedString.DocumentAttributeKey: Any], LineMap, LineTable) {
         let (s, attributes) = try load(data)
         let map = LineMap(s.string)
-        let tables = style.tables(map, sheet: fileName)
+        let tables = style.all(map, sheet: fileName)
         guard tables.indices.contains(index) else { throw DocumentFailure.changed }
         return (s, attributes, map, tables[index])
     }
 
-    private func apply(_ e: LineMap.Edit, to s: NSMutableAttributedString, _ attributes: [NSAttributedString.DocumentAttributeKey: Any],
-                       styleFrom line: Int, _ map: LineMap) throws -> Data {
-        let at = min(max(map.starts[line], 0), max(s.length - 1, 0))
-        let style = s.length > 0 ? s.attributes(at: at, effectiveRange: nil) : [:]
-        s.replaceCharacters(in: e.range, with: NSAttributedString(string: e.text, attributes: style))
+    /// Each edit takes the character style found at its own position (or the line it follows).
+    private func apply(_ edits: [LineMap.Edit], to s: NSMutableAttributedString, _ attributes: [NSAttributedString.DocumentAttributeKey: Any]) throws -> Data {
+        for e in edits.sorted(by: { $0.range.location > $1.range.location }) {
+            let at = min(max(e.range.location - (e.range.length == 0 ? 1 : 0), 0), max(s.length - 1, 0))
+            let style = s.length > 0 ? s.attributes(at: at, effectiveRange: nil) : [:]
+            s.replaceCharacters(in: e.range, with: NSAttributedString(string: e.text, attributes: style))
+        }
         guard let out = s.rtf(from: NSRange(location: 0, length: s.length), documentAttributes: attributes) else {
             throw DocumentFailure.changed
         }
@@ -310,24 +365,21 @@ struct RTFCodec: DocumentCodec {
     }
 
     func tables(in data: Data) throws -> [GridTable] {
-        style.tables(LineMap(try load(data).0.string), sheet: fileName).map(\.grid)
+        style.all(LineMap(try load(data).0.string), sheet: fileName).map(\.grid)
     }
 
     func set(_ values: [String], row: Int, table: Int, in data: Data) throws -> Data {
         let (s, a, map, t) = try located(data, table)
-        guard t.rows.indices.contains(row) else { throw DocumentFailure.changed }
-        return try apply(map.set(t.rows[row], try style.format(values)), to: s, a, styleFrom: t.rows[row], map)
+        return try apply(try style.edits(setting: values, row: row, in: t, map), to: s, a)
     }
 
     func append(_ values: [String], table: Int, in data: Data) throws -> Data {
         let (s, a, map, t) = try located(data, table)
-        let last = t.rows.last ?? t.header
-        return try apply(map.insert(after: last, try style.format(values)), to: s, a, styleFrom: last, map)
+        return try apply([try style.edit(appending: values, to: t, map)], to: s, a)
     }
 
     func removeLast(table: Int, in data: Data) throws -> Data {
         let (s, a, map, t) = try located(data, table)
-        guard let last = t.rows.last else { throw DocumentFailure.changed }
-        return try apply(map.remove(last), to: s, a, styleFrom: last, map)
+        return try apply([try style.edit(removingLastOf: t, map)], to: s, a)
     }
 }

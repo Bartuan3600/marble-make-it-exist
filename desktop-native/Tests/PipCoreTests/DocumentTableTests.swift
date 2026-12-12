@@ -368,6 +368,142 @@ final class DocumentTableTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "Invoice,Customer,Amount\nINV-201,Fern Press,€410.00\n")
     }
 
+    // MARK: Lists and forms
+
+    func testTextListLearnsFromOneItemAndUndoes() async throws {
+        let source = try DocumentFiles.tables(at: file("invoices.csv", invoicesCSV), writable: false)[0]
+        let url = try file("chase.txt", """
+            Invoices to chase:
+            - INV-101 · Birch & Co · €120.00
+
+            Thanks!
+            """)
+        let before = try Data(contentsOf: url)
+        let table = try XCTUnwrap(DocumentFiles.tables(at: url).first { $0.table == "List 1" })
+        let undo = try await fill(source, table) { _ in
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), """
+                Invoices to chase:
+                - INV-101 · Birch & Co · €120.00
+                - INV-102 · Cobalt Bakery · €85.50
+                - INV-103 · Dune Studio, Ltd · €240.00
+                - INV-104 · Elm Repairs · €60.00
+
+                Thanks!
+                """)
+        }
+        XCTAssertEqual(undo, .removed)
+        XCTAssertEqual(try Data(contentsOf: url), before)
+    }
+
+    func testMarkdownNumberedListCountsOn() async throws {
+        let source = try DocumentFiles.tables(at: file("invoices.csv", invoicesCSV), writable: false)[0]
+        let url = try file("due.md", "# Due\n\n1. INV-101 — 2026-12-20\n")
+        let table = try XCTUnwrap(DocumentFiles.tables(at: url).first)
+        XCTAssertEqual(table.table, "List 1")
+        let undo = try await fill(source, table) { _ in
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8),
+                           "# Due\n\n1. INV-101 — 2026-12-20\n2. INV-102 — 2026-12-21\n3. INV-103 — 2026-12-22\n4. INV-104 — 2026-12-23\n")
+        }
+        XCTAssertEqual(undo, .removed)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# Due\n\n1. INV-101 — 2026-12-20\n")
+    }
+
+    private let letter = """
+        Payment reminder
+
+        Invoice:
+        Customer: ____
+        Amount:
+        Due: \u{20}
+
+        Dear customer, please find the details above.
+        """
+
+    func testFormCompletesTheRecordThePersonStartedAndUndoesExactly() async throws {
+        let source = try DocumentFiles.tables(at: file("invoices.csv", invoicesCSV), writable: false)[0]
+        let url = try file("letter.txt", letter)
+        let form = try XCTUnwrap(DocumentFiles.tables(at: url).first)
+        XCTAssertEqual(form.table, "Form 1")
+        XCTAssertTrue(form.completesRows)
+        XCTAssertEqual(try form.read().rows, [["", " ____", "", "  "]], "a blank field keeps its exact spacing; a form has no empty slots")
+
+        let batch = TableBatch(table: form, source: source, key: "Invoice", today: { "2026-12-12" })
+        let quiet = await batch.observe()
+        XCTAssertNil(quiet, "nothing typed yet")
+        try file("letter.txt", letter.replacingOccurrences(of: "Invoice:\n", with: "Invoice: INV-103\n"))
+        let typed = try Data(contentsOf: url)
+        let offer = await batch.observe()
+        let run = try XCTUnwrap(offer)
+        XCTAssertEqual(run.preview.rows.map(\.values), [["INV-103", "Dune Studio, Ltd", "€240.00", "2026-12-22"]])
+        XCTAssertEqual(run.preview.columns.map(\.destination), ["Customer", "Amount", "Due"])
+        let done = await batch.approve(run.id)
+        XCTAssertEqual(done?.phase, .done)
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).contains(
+            "Invoice: INV-103\nCustomer: Dune Studio, Ltd\nAmount: €240.00\nDue:  2026-12-22\n\nDear"))
+        let undone = await batch.undo(run.id)
+        XCTAssertEqual(undone, .removed)
+        XCTAssertEqual(try Data(contentsOf: url), typed, "the person's ID stays, the blanks come back")
+    }
+
+    func testFormRefusesARecordThatDisagrees() throws {
+        let source = try DocumentFiles.tables(at: file("invoices.csv", invoicesCSV), writable: false)[0]
+        let url = try file("letter.txt", "Invoice: INV-102\nCustomer: Someone Else\nAmount:\n")
+        let form = try XCTUnwrap(DocumentFiles.tables(at: url).first)
+        let batch = TableBatch(table: form, source: source, key: "Invoice", today: { "2026-12-12" })
+        let expectation = expectation(description: "review")
+        Task {
+            let review = await batch.prepare()
+            XCTAssertNil(review, "Customer does not match INV-102")
+            expectation.fulfill()
+        }
+        wait(for: [expectation], timeout: 5)
+    }
+
+    private func wordBody(_ body: String) throws -> URL {
+        try zip("letter.docx", [
+            "[Content_Types].xml": #"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#,
+            "_rels/.rels": #"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+            "word/document.xml": #"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>"# + body + "<w:sectPr/></w:body></w:document>",
+        ])
+    }
+
+    func testWordNumberedListAddsParagraphsAndUndoes() async throws {
+        let source = try DocumentFiles.tables(at: file("invoices.csv", invoicesCSV), writable: false)[0]
+        let item = #"<w:p w14:paraId="5E6F7A8B"><w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t>INV-101</w:t></w:r><w:r><w:t xml:space="preserve"> · Birch &amp; Co</w:t></w:r></w:p>"#
+        let url = try wordBody(#"<w:p><w:r><w:t>To chase</w:t></w:r></w:p>"# + item + #"<w:p><w:r><w:t>Signed, the desk</w:t></w:r></w:p>"#)
+        let before = try entries(url)
+        let table = try XCTUnwrap(DocumentFiles.tables(at: url).first)
+        XCTAssertEqual(try table.read().rows.first, ["INV-101", "Birch & Co"])
+        let undo = try await fill(source, table) { _ in
+            let xml = String(decoding: try self.entries(url)["word/document.xml"]!, as: UTF8.self)
+            XCTAssertTrue(xml.contains(#"<w:p><w:pPr><w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve">INV-104 · Elm Repairs</w:t></w:r></w:p><w:p><w:r><w:t>Signed"#), xml)
+        }
+        XCTAssertEqual(undo, .removed)
+        XCTAssertEqual(try entries(url), before)
+    }
+
+    func testWordFormKeepsLabelsAndUndoes() async throws {
+        let source = try DocumentFiles.tables(at: file("invoices.csv", invoicesCSV), writable: false)[0]
+        let field = { (label: String, value: String) in
+            #"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">\#(label): </w:t></w:r>"# + (value.isEmpty ? "" : #"<w:r><w:t>\#(value)</w:t></w:r>"#) + "</w:p>"
+        }
+        let url = try wordBody(field("Invoice", "INV-104") + field("Customer", "") + field("Amount", "") + #"<w:p><w:r><w:t>Thank you.</w:t></w:r></w:p>"#)
+        let before = try entries(url)
+        let form = try XCTUnwrap(DocumentFiles.tables(at: url).first)
+        XCTAssertEqual(try form.read().rows, [["INV-104", " ", " "]])
+        let batch = TableBatch(table: form, source: source, key: "Invoice", today: { "2026-12-12" })
+        let review = await batch.prepare()
+        let run = try XCTUnwrap(review)
+        let done = await batch.approve(run.id)
+        XCTAssertEqual(done?.phase, .done)
+        let xml = String(decoding: try entries(url)["word/document.xml"]!, as: UTF8.self)
+        XCTAssertTrue(xml.contains(#"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Customer: </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Elm Repairs</w:t></w:r></w:p>"#), xml)
+        XCTAssertEqual(try form.read().rows, [["INV-104", "Elm Repairs", "€60.00"]])
+        let undone = await batch.undo(run.id)
+        XCTAssertEqual(undone, .removed)
+        XCTAssertEqual(try entries(url), before)
+    }
+
     // MARK: Guards
 
     func testAnEditAfterReviewStopsTheRunWithoutWriting() async throws {

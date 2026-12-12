@@ -10,6 +10,8 @@ struct GridTable: Equatable {
     var name: String
     var headers: [String]
     var rows: [[String]]
+    /// A form: one record whose empty fields may be completed (see `BlockFinder`).
+    var completes = false
 }
 
 /// A file format that can list its tables and edit one data row, touching nothing else.
@@ -52,6 +54,8 @@ public struct FileTable: TableWriter {
     /// Empty slots offered below the table, so a file without empty rows can still take new rows.
     let slots: Int
     public let isWritable: Bool
+    /// A form: the engine completes its one record instead of adding rows.
+    public let completesRows: Bool
 
     static let maxBytes = 8 << 20
     static let maxRows = 2_000
@@ -62,9 +66,10 @@ public struct FileTable: TableWriter {
         self.sheet = sheet
         self.table = table
         self.isWritable = writable
-        self.slots = writable ? slots : 0
         let (_, found, _) = try Self.load(self.url, codec: codec, sheet: sheet, table: table)
         keep = found.rows.count
+        completesRows = found.completes
+        self.slots = writable && !found.completes ? slots : 0
     }
 
     private static func load(_ url: URL, codec: any DocumentCodec, sheet: String, table: String)
