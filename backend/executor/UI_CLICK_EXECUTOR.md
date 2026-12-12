@@ -8,7 +8,7 @@ checks safety, acts and verifies. Stdlib-only Python 3.9+.
 |---|---|
 | `models.py` | `UIElement`, `UISnapshot` (+ `to_prompt_text()`, `state_hash()`), `UIAction`, `RiskLevel`, `ActionResult` |
 | `safety.py` | `SafetyGate`: risk labels, bounds, focus guard, max steps |
-| `drivers.py` | `UIDriver` protocol, `MockUIDriver`, `WindowsUIDriver` (ctypes `SendInput` + optional UIA), `MacOSUIDriver` stub |
+| `drivers.py` | `UIDriver` protocol, `MockUIDriver`, `WindowsUIDriver` and the opt-in `MacOSUIDriver` |
 | `controller.py` | `LLM_TOOLS_SCHEMA`, `LLMClickController.run()`, `RunTrace`, `scripted_model()` |
 
 ## The loop: Observe → Plan → Gate → Act → Verify
@@ -52,7 +52,21 @@ A real model plugs in as any function `model_fn(messages, tools) -> assistant me
 DPI-aware, Unicode typing). `pip install uiautomation` (or `pywinauto`) adds the live UIA element tree; without it the
 snapshot has no elements and only in-bounds coordinates work. Elevated (admin) windows ignore input from a non-elevated process (UIPI).
 
-**macOS:** `MacOSUIDriver` is a stub – implement with AX (`AXUIElementPerformAction(kAXPressAction)`) and prefer Apple Events.
+**macOS** uses an explicit foreground app, Accessibility and Screen Recording.
+Use a Mac Python environment with PyObjC Cocoa, Quartz and ApplicationServices.
+With fictional documents only, set `MOCK_MODE=false` and pass
+`MacOSUIDriver(app_name="TextEdit")` as the router's driver. Each live input
+needs approval. The driver keeps the last before/after JPEGs in memory.
+An unsupported AXPress can use a verified center click. A timeout never retries a press.
+
+For taught runs pass `ActionRequest(expected=ExpectedState.from_step(step,
+window=selected_title, slots=bindings), ...)` with resolved slot values or supply
+the recorded frame bytes for exact visual comparison. Use `ExpectedState(document_hash=...)`
+for a saved document. The router re-reads saved files and records the final window
+image digest when a capture driver is configured. A mismatched unique editable field
+can be replaced with approval at most twice. A mismatch in a hash, ambiguous control
+or changed window stops the run. Only a document edit carries a router Undo token.
+For UI actions, review the target app before using its native Undo.
 
 ## Tests
 

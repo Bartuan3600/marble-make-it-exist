@@ -1,4 +1,4 @@
-"""UI drivers: one small protocol, a deterministic mock, a real Windows driver and a macOS stub.
+"""UI drivers: one small protocol, a deterministic mock, a real Windows driver and an opt-in macOS driver.
 
 Drivers only *perform* actions. Deciding what to do (LLM) and whether it is allowed (SafetyGate) happen
 in controller.py / safety.py. Element ids resolve to pixels from the latest UISnapshot (resolve_target).
@@ -15,6 +15,7 @@ try:  # Python 3.8+
 except ImportError:  # pragma: no cover
     Protocol = object  # type: ignore
 
+from .mac_driver import MacOSUIDriver as MacOSUIDriver
 from .models import UIAction, UIElement, UISnapshot
 
 
@@ -330,19 +331,3 @@ class WindowsUIDriver:
         sign = 1 if direction in ("up", "right") else -1
         self._send(self._mouse(flag, data=sign * _WHEEL_DELTA * max(1, amount)))
         time.sleep(self.settle_s)
-
-
-# ----------------------------------------------------------------------------------------------------
-# macOS: interface only (the Etc. app already writes via Apple Events / EventKit).
-# ----------------------------------------------------------------------------------------------------
-class MacOSUIDriver:
-    GUIDANCE = ("MacOSUIDriver is a stub. Implement observe() with the Accessibility API "
-                "(AXUIElementCreateApplication + kAXChildrenAttribute, role/title/position/size) and act with "
-                "AXUIElementPerformAction(kAXPressAction) on the resolved element; prefer Apple Events / app "
-                "scripting (Numbers, Reminders) over synthetic CGEvent clicks. Requires the Accessibility "
-                "permission for the host app.")
-
-    def _nope(self, *_a, **_k):
-        raise NotImplementedError(self.GUIDANCE)
-
-    observe = foreground_title = click = type_text = hotkey = scroll = _nope

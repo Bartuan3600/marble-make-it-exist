@@ -28,6 +28,7 @@ from .doc_adapters import DocumentAdapterRegistry
 from .drivers import UIDriver
 from .models import RiskLevel, UIAction, UISnapshot
 from .safety import GateDecision, SafetyGate
+from .review import ExpectedState, review_result
 
 TIER_DOCUMENT_API = "document_api"
 TIER_UI_CLICK = "ui_click"
@@ -47,6 +48,7 @@ class ActionRequest:
     risk_hint: Optional[str] = None
     trace_id: Optional[str] = None
     session_id: Optional[str] = None
+    expected: Optional[ExpectedState] = None
 
     def resolved_operation(self) -> str:
         if self.operation != "auto":
@@ -101,6 +103,8 @@ class HybridRunTrace:
     extracted_data: Optional[Dict[str, Any]] = None
     steps: List[StepTrace] = field(default_factory=list)
     timeline: List[TimelineEntry] = field(default_factory=list)
+    corrections: int = 0
+    final_frame_hash: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -201,8 +205,15 @@ class HybridActionRouter:
         self._record_phase(trace, "recall", "ok", f"Selected {route.tier}: {route.reason}", request)
 
         if route.tier == TIER_DOCUMENT_API:
-            return self._run_tier1(request, route, trace, approve_fn=approve_fn, doc_approve_fn=doc_approve_fn)
-        return self._run_tier2(request, trace, approve_fn=approve_fn)
+            self._run_tier1(request, route, trace, approve_fn=approve_fn, doc_approve_fn=doc_approve_fn)
+        elif route.fallback_from_tier1 and not request.allow_ui_fallback:
+            trace.status, trace.final_message = "blocked", "UI fallback disabled"
+        else:
+            self._run_tier2(request, trace, approve_fn=approve_fn)
+        if trace.status == "done" and not request.dry_run:
+            review_result(self, request, trace, approve_fn)
+        self._score_verified(trace, trace.verified)
+        return trace
 
     # ------------------------------------------------------------------ Tier 1: Document APIs (#150)
     def _run_tier1(
@@ -241,7 +252,6 @@ class HybridActionRouter:
                     risk=decision.risk.value, gate_reason=decision.reason, approved=False,
                     executed=False, message=trace.final_message,
                 ))
-                self._score_verified(trace, False)
                 return trace
             if not approved:
                 self._record_phase(trace, "ask", "declined", f"human declined: {decision.reason}", request)
@@ -253,7 +263,6 @@ class HybridActionRouter:
                     risk=decision.risk.value, gate_reason=decision.reason, approved=False,
                     executed=False, message=trace.final_message,
                 ))
-                self._score_verified(trace, False)
                 return trace
             self._record_phase(trace, "ask", "approved", f"approved: {decision.reason}", request)
         else:
@@ -276,7 +285,6 @@ class HybridActionRouter:
                     message=trace.final_message,
                 ))
                 self._record_phase(trace, "verify", "ok", trace.final_message, request)
-                self._score_verified(trace, True)
                 return trace
 
             write_res = self.documents.write(
@@ -305,19 +313,16 @@ class HybridActionRouter:
             if write_res.undo_token:
                 self._traces_by_undo[write_res.undo_token] = trace
             self._record_phase(trace, "verify", "ok" if write_res.verified else "failed", write_res.message, request)
-            self._score_verified(trace, write_res.verified)
             return trace
         except PermissionError as exc:
             trace.status = "blocked"
             trace.final_message = str(exc)
             self._record_phase(trace, "verify", "blocked", trace.final_message, request)
-            self._score_verified(trace, False)
             return trace
         except Exception as exc:
             trace.status = "failed"
             trace.final_message = f"Tier-1 document adapter error: {exc}"
             self._record_phase(trace, "verify", "failed", trace.final_message, request)
-            self._score_verified(trace, False)
             return trace
 
     # ------------------------------------------------------------------ Tier 2: UI-Click Executor (#160)
@@ -332,24 +337,20 @@ class HybridActionRouter:
             trace.status = "blocked"
             trace.final_message = "Tier-2 UI-click fallback requires a configured UIDriver and model_fn."
             self._record_phase(trace, "ask", "blocked", trace.final_message, request)
-            self._score_verified(trace, False)
             return trace
 
         controller = LLMClickController(self.driver, self.model_fn, gate=self.gate)
         try:
             ui_trace = controller.run(request.goal, dry_run=request.dry_run, approve_fn=approve_fn)
-        except NotImplementedError as exc:
-            # Clean cross-platform handling (e.g. MacOSUIDriver stub on macOS before AX is attached)
+        except (NotImplementedError, PermissionError) as exc:
             trace.status = "blocked"
             trace.final_message = f"UI driver unavailable on this platform: {exc}"
             self._record_phase(trace, "verify", "blocked", trace.final_message, request)
-            self._score_verified(trace, False)
             return trace
         except Exception as exc:
             trace.status = "error"
             trace.final_message = f"UI-click executor error: {exc}"
             self._record_phase(trace, "verify", "failed", trace.final_message, request)
-            self._score_verified(trace, False)
             return trace
 
         trace.steps = list(ui_trace.steps)
@@ -375,7 +376,6 @@ class HybridActionRouter:
 
         verify_status = "ok" if trace.verified else ("blocked" if ui_trace.status == "blocked" else "failed")
         self._record_phase(trace, "verify", verify_status, ui_trace.final_message or ui_trace.status, request)
-        self._score_verified(trace, trace.verified)
         return trace
 
     # ------------------------------------------------------------------ Undo (Tier 1)
