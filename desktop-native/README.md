@@ -21,8 +21,10 @@ macOS 26. The Command Line Tools alone may lack XCTest.
 ## Try the real Numbers connection
 
 On a Mac with Numbers and Swift 6, open [NumbersCheck.command](NumbersCheck.command)
-in Finder. Terminal may ask to control Numbers. The check creates a new fictional
-workbook in a private temporary folder. It leaves the workbook open for inspection.
+in Finder. Quit Etc. first so the two checks don't compete. Allow Terminal to
+control Numbers for the test. Wait for the Terminal prompt while Numbers finishes
+saving. If Numbers also opens an untitled original, use only the saved local copy
+in the temporary folder printed by Terminal. The check leaves the files open.
 
 1. In the lower table, enter `K19`, `Birch` and `Ira` across row 2 in any order.
    Commit the last cell, then return to Terminal and press Return.
@@ -114,22 +116,46 @@ The watcher, app controls and Mac permissions must all be connected for a live r
 
 ## Run on a recording Mac
 
-1. Use a test account with an empty default Reminders list and only the fictional
-   mail visible. Run `sh desktop-native/build.sh`, then
-   `open -n --env PIP_TODAY=2026-12-12 desktop-native/dist/Etc.app`.
-   The display name is `Etc.`. Existing executable and support folder names remain `Pip`.
-   Keep the checkout with the app. It launches `/usr/bin/python3` from that checkout.
-2. Allow Accessibility for the signed app if needed. The default watcher reads text
-   from Mail using Accessibility. Screenshots are off. Pause Watching to stop it.
-   `--demo-offer` adds a synthetic offer. It does **not** disable Watching or simulate
-   a Reminder save.
-3. Open `fixtures/01-clear-promise.eml` in its own Mail window. While typing there
+Use a test account with only fictional documents and messages open. Quit any
+previous Etc. instance. From the repository root, build and launch once.
+
+```sh
+sh desktop-native/build.sh
+open -n --env PIP_TODAY=2026-12-12 desktop-native/dist/Etc.app
+```
+
+Keep the checkout beside the app. It runs `/usr/bin/python3` from there.
+Watching must be on. Rehearse permissions before recording. Use the regular app
+without `--demo-*` flags. The date above fixes the clock for the fictional Mail examples.
+
+### Numbers · one example and three proposed rows
+
+1. In Finder, duplicate [Payables (sample).numbers](fixtures/Payables%20%28sample%29.numbers)
+   into a local folder. Open the copy in Numbers. Allow Etc. to control Numbers
+   under Privacy & Security → Automation when prompted. Keep the saved sheet in
+   front with both tables visible. Wait two seconds with the log empty.
+2. In **Invoice Log** row 2, type `INV-204`, `Alder Studio` and `€1,840.00`
+   into separate cells. Press Return. If the offer doesn't appear, check Watching,
+   the Automation permission and the exact text. Retry from a fresh copy.
+3. Check that A3:C5 is empty. Press the key shown for Why (Control–/ on a US
+   keyboard) to inspect INV-205 through INV-207. Approve once. Compare all three
+   rows with **Invoices**. Use **Undo** in Etc. Only the manual row should remain.
+   Check the source is unchanged.
+
+For another take, duplicate the original again. Keep the Terminal diagnostic
+separate. It exercises the adapter through a different workbook and permission.
+
+### Mail · a separate Reminder
+
+1. Start with an empty default Reminders list. Allow Accessibility for Etc. to
+   read the Mail window. Screenshots are off. Pause Watching to stop observation.
+2. Open [the fictional promise](fixtures/01-clear-promise.eml) in its own Mail window. While typing there
    should be no offer. Pause. Payment on Tuesday, December 15 gives a Wednesday,
    December 16 follow-up. Check the list is unchanged before approving.
-4. Approve once. If requested, grant Reminders access to the test account. Check
+3. Approve once. If requested, grant Reminders access to the test account. Check
    exactly one all-day `Follow up INV-204` in the default list. Open the already-paid
    message, then Undo. Check only the first item disappears.
-5. Repeat with a fresh offer. Edit the Reminder title in Reminders. Restart Etc.
+4. Repeat with a fresh offer. Edit the Reminder title in Reminders. Restart Etc.
    and try Undo from History. The changed item must stay. Denied access or a
    read-back mismatch must never report success.
 

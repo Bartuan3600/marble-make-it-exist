@@ -8,13 +8,27 @@ struct NumbersCheck {
         init(_ text: String) { description = text }
     }
 
+    // Numbers picks the filename. The single-use folder belongs to the launcher.
+    static func workshop(directory: URL, file: URL) throws -> URL {
+        let folder = directory.standardizedFileURL
+        let book = file.standardizedFileURL
+        let temporary = URL(fileURLWithPath: "/tmp").resolvingSymlinksInPath()
+        guard folder.deletingLastPathComponent().path == temporary.path,
+              folder.lastPathComponent.hasPrefix("Etc-Numbers."),
+              book.pathExtension == "numbers",
+              book.deletingLastPathComponent().path == folder.path,
+              book.resolvingSymlinksInPath().path == book.path,
+              FileManager.default.fileExists(atPath: book.path)
+        else { throw Failure("Expected this run’s saved Numbers workshop.") }
+        return book
+    }
+
     static func main() async {
         do {
             guard CommandLine.arguments.count == 2 else { throw Failure("Run NumbersCheck.command.") }
-            let file = URL(fileURLWithPath: CommandLine.arguments[1])
-            guard file.lastPathComponent == "Workshop.numbers",
-                  file.deletingLastPathComponent().lastPathComponent.hasPrefix("Etc-Numbers-")
-            else { throw Failure("Expected the temporary workshop.") }
+            let binary = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+            let file = try workshop(directory: binary.deletingLastPathComponent(),
+                                    file: URL(fileURLWithPath: CommandLine.arguments[1]))
             let source = try NumbersDocument(file: file, sheet: "Workshop", table: "Jobs")
             let desk = try NumbersDocument(file: file, sheet: "Workshop", table: "Desk")
             try await check(source: source, desk: desk, ask: answer)
@@ -41,8 +55,9 @@ struct NumbersCheck {
                       ask: @Sendable (String) -> String?) async throws {
         let data = try source.read()
         let blank = try desk.read()
-        guard data.headers == ["Ticket", "Studio", "Lead"], data.rows.count == 4,
-              data.rows.first == ["K19", "Birch", "Ira"],
+        guard data.headers == ["Ticket", "Studio", "Lead"],
+              data.rows == [["K19", "Birch", "Ira"], ["J24", "Reed", "Asha"],
+                            ["N36", "Cedar", "Kim"], ["V58", "Aster", "Mika"]],
               blank.headers == ["Reference", "First", "Second"],
               blank.rows == Array(repeating: ["", "", ""], count: 4)
         else { throw Failure("The expected blank Desk table wasn’t found.") }
