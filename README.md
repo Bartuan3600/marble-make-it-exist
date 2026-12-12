@@ -17,8 +17,7 @@
   <a href="#what-is-real-and-what-is-not">What is real</a>
 </p>
 
-<!-- TEAM: replace the next line with the link to the film. -->
-**Film:** link follows. · Built at the CSEE × OpenAI Hackathon 2026 for Marble's track *Task Autocomplete*. Every example uses fictional data.
+**Film:** [Etc. – You start. Eti does the rest.](https://www.youtube.com/watch?v=rVPjPjgNtXg) (4 min) · **Langfuse:** [How evals improved our Mac agent](https://www.youtube.com/watch?v=ZYc3Q1g5V_A) (1 min) · Built at the CSEE × OpenAI Hackathon 2026 for Marble's track *Task Autocomplete*. Every example uses fictional data.
 
 ## The 20-second version
 
