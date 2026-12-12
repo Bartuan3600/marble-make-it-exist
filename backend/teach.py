@@ -1,0 +1,127 @@
+"""Teach Eti. Only explicit sessions produce reusable, data-free action parameters."""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from backend.telemetry.langfuse_client import TelemetryClient
+
+DOCUMENTS = {".docx": "paragraph", ".pdf": "field", ".md": "listItem",
+             ".txt": "line", ".rtf": "paragraph"}
+TABLES = {".xlsx", ".csv", ".tsv", ".numbers"}
+
+
+@dataclass(frozen=True)
+class WorkflowBlueprint:
+    apps: list[str]
+    steps: list[dict]
+    executionMode: str
+    version: int = 1
+
+    def to_json(self):
+        return json.dumps(asdict(self), ensure_ascii=False, sort_keys=True)
+
+    @classmethod
+    def from_json(cls, data):
+        result = cls(**json.loads(data))
+        if result.version != 1 or not result.steps or not result.apps:
+            raise ValueError("Unsupported or empty workflow")
+        return result
+
+
+@dataclass(frozen=True)
+class Observation:
+    app: str
+    title: str
+    kind: str
+    role: str = ""
+    label: str = ""
+    path: str = ""
+    column: str = ""
+    id_column: str = ""
+    clipboard_revision: int | None = None
+    before: str = ""
+    after: str = ""
+    crop: str = ""
+    secure: bool = False
+
+
+def compile_workflow(events: list[Observation]) -> WorkflowBlueprint:
+    steps, modes, clipboard = [], set(), {}
+    slot_count = 0
+    for event in events:
+        if event.secure or not event.app or event.kind not in {"copy", "paste", "click", "type", "focus"}:
+            raise ValueError("Unsafe or unsupported event")
+        ext = Path(event.path or event.title).suffix.lower()
+        window = {"title": re.sub(r"\d+", "{number}", event.title)}
+        if ext in TABLES or ext in DOCUMENTS:
+            window["extension"] = ext
+        anchor = {"role": event.role, "label": event.label, "window": window}
+        if event.crop:
+            anchor["crop"] = event.crop
+        if event.column:
+            # Do not keep a physical address as a semantic control label.
+            anchor.update(label=event.column, column=event.column, row="nextEmpty")
+            if event.id_column:
+                anchor.update(row="matchingID", idColumn=event.id_column)
+        elif ext in DOCUMENTS:
+            anchor["document"] = DOCUMENTS[ext]
+
+        step = {"app": event.app, "kind": event.kind, "anchor": anchor,
+                "frames": {"before": event.before, "after": event.after}}
+        if event.kind in {"copy", "paste", "type"}:
+            revision = event.clipboard_revision
+            slot = clipboard.get(revision) if event.kind == "paste" else None
+            if slot is None:
+                slot_count += 1
+                slot = "{{slot_%d}}" % slot_count
+            if event.kind == "copy" and revision is not None:
+                clipboard = {revision: slot}
+            step["slot"] = slot
+        if event.kind in {"type", "paste"}:
+            step["expected"] = {"value": step["slot"]}
+        elif event.after:
+            step["expected"] = {"frame": event.after}
+        else:
+            step["expected"] = {"reviewRequired": True}
+        api = (event.column and ext in TABLES - {".numbers"}) or ext in DOCUMENTS.keys() - {".pdf"}
+        modes.add("instantAPI" if api and event.kind in {"copy", "paste", "type"} else "mouseAndKeys")
+        steps.append(step)
+    if not steps:
+        raise ValueError("No recorded actions")
+    return WorkflowBlueprint(list(dict.fromkeys(e.app for e in events)), steps,
+                             "hybrid" if len(modes) > 1 else modes.pop())
+
+
+class Recorder:
+    """The host owns Start/Stop. Window images stay in its private session directory."""
+
+    def __init__(self, telemetry=None):
+        self.telemetry = telemetry or TelemetryClient()
+        self.active = False
+        self.events = []
+
+    def start(self, apps):
+        if self.active or not apps or not all(apps):
+            raise ValueError("Start once with explicit app names")
+        self.allowed = frozenset(apps)
+        self.events = []
+        self.trace = self.telemetry.record_span("teach.start", {"apps": len(self.allowed)})
+        self.active = True
+
+    def capture(self, event):
+        if not self.active or event.app not in self.allowed or event.secure:
+            return False
+        self.events.append(event)
+        self.telemetry.record_span("teach.observe", {"kind": event.kind, "crop": bool(event.crop)},
+                                   trace_id=self.trace)
+        return True
+
+    def stop(self):
+        if not self.active:
+            raise ValueError("Recording is off")
+        self.active = False
+        self.telemetry.record_span("teach.stop", {"steps": len(self.events)}, trace_id=self.trace)
+        return compile_workflow(self.events)
