@@ -1,10 +1,10 @@
 import Foundation
 import PipCore
 
-/// What the window tells about one run: the four steps (Notice, Recall, Ask, Finish), one line of
-/// headline, and the items with their marks. Built from data that exists and nothing else:
-/// the engine's `TableRun` (the real table routine and `--demo-table`), or the made-up items of
-/// `--demo-routine` / `--demo-numbers`. The views only draw it.
+/// What the window's list tells about one run: a headline, what was checked, and the rows with
+/// their marks. Built from data that exists and nothing else: the engine's `TableRun` (the real
+/// table routine and `--demo-table`), a saved `TableRecord` from an earlier run, or the made-up
+/// items of `--demo-routine` / `--demo-numbers`. The views only draw it.
 struct RunStory: Equatable {
     enum Source: Equatable { case table, demo }
 
@@ -38,6 +38,8 @@ struct RunStory: Equatable {
         var name: String
         /// Cells and the other values, shown when the pointer is on the row: "A6:D6 · €1,240.00".
         var detail: String
+        /// The value shown at the end of the row: the amount, or the last column.
+        var value = ""
         /// Every value with its column, one per line, for the tooltip and VoiceOver.
         var fields: String
         var mark: Mark
@@ -49,6 +51,10 @@ struct RunStory: Equatable {
         var many = "rows"
         var going = "Filling"
         var done = "filled"
+        /// "added to Invoice Log", "filled in Payables".
+        var into = "in"
+
+        static let table = Words(going: "Adding", done: "added", into: "to")
 
         func count(_ number: Int) -> String { number == 1 ? "1 \(one)" : "\(number) \(many)" }
     }
@@ -80,6 +86,10 @@ struct RunStory: Equatable {
     var elapsedMS: Int?
     /// One closing line from an Undo ("A row was changed, so I left them.").
     var note: String?
+    /// What the person's own rule kept out ("INV-206 left for you: over €1,000.").
+    var leftOut: String?
+    /// From a saved record of an earlier run: there is no Undo any more.
+    var saved = false
     /// Made-up items or tables. The window says so.
     var demo = false
 
@@ -88,9 +98,6 @@ struct RunStory: Equatable {
     private func items(_ mark: Mark) -> [Item] { items.filter { $0.mark == mark } }
     var verifiedCount: Int { items(.verified).count }
     var troubleCount: Int { items(.unverified).count + items(.failed).count }
-
-    /// The stop Eti stands on: 0 Notice, 1 Recall, 2 Ask, 3 Finish.
-    var step: Int { phase == .asking ? 2 : 3 }
 
     var isLive: Bool {
         switch phase {
@@ -103,75 +110,79 @@ struct RunStory: Equatable {
         switch phase {
         case .asking: return .question
         case .working, .undoing: return .working
-        case .finished: return troubleCount > 0 ? .question : (stopped ? .leaving : .done)
+        case .finished: return needsLook ? .question : (stopped ? .leaving : .done)
         case .undone: return .hello
         }
     }
 
+    /// The person has to look at the table: a row was written or tried, and not confirmed.
+    var needsLook: Bool { phase == .finished && (troubleCount > 0 || interrupted) }
+    /// Etc. quit in the middle of this run.
+    var interrupted = false
+
+    /// Marks tell rows apart. While nothing is written, or all of it is gone again, there is nothing to tell.
+    var showsMarks: Bool { phase != .asking && phase != .undone }
+
+    private func placed(_ text: String) -> String { place.isEmpty ? text : "\(text) \(words.into) \(place)" }
+
     var headline: String {
         switch phase {
         case .asking:
-            return "Eti is waiting for your answer."
+            return line
         case .working(let item):
-            return items.count == 1 ? "Eti is \(words.going.lowercased()) the \(words.one)."
-                                    : "Eti is \(words.going.lowercased()) \(words.one) \(item) of \(items.count)."
+            return placed("\(words.going) \(words.one) \(item) of \(items.count)")
         case .undoing:
-            return "Eti is taking it back."
+            return "Taking it back"
         case .undone:
-            return "Eti took \(words.count(items(.takenBack).count)) back."
+            return "\(words.count(items(.takenBack).count)) taken back"
         case .finished:
-            let did = verifiedCount > 0 ? "Eti \(words.done) \(words.count(verifiedCount)) for you."
-                                        : "Eti \(words.done) nothing."
-            if troubleCount > 0 { return "\(did)\n\(troubleCount) \(troubleCount == 1 ? "needs" : "need") a look." }
-            if stopped { return "\(did)\nYou stopped the rest." }
-            return did
+            if interrupted { return "Stopped in the middle" }
+            let did = "\(words.count(verifiedCount)) \(words.done)"
+            if troubleCount > 0 {
+                let look = "\(troubleCount) \(troubleCount == 1 ? "needs" : "need") your look"
+                return verifiedCount > 0 ? "\(did), \(look)" : "\(words.count(troubleCount)) \(troubleCount == 1 ? "needs" : "need") your look"
+            }
+            if verifiedCount == 0 { return "Stopped. No \(words.many) were \(words.done)." }
+            return placed(did)
         }
     }
 
-    /// One quiet line under the headline. Only what is true right now.
-    var subtitle: String? {
+    /// Quiet lines under the headline. Only what is true right now.
+    var lines: [String] {
         var parts: [String] = []
         if demo { parts.append(source == .demo ? "Demo. Nothing is written anywhere." : "Demo table, in memory only.") }
-        if let note {
-            parts.append(note)
-        } else if phase == .finished, troubleCount == 0, !stopped, let elapsedMS {
-            parts.append(String(format: "Done and checked in %.1f s.", Double(elapsedMS) / 1000))
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " ")
-    }
-
-    /// The short line under each step.
-    var stops: [String] {
-        let ask = items.count == 1 ? "1 more?" : "Other \(items.count)?"
-        let finish: String
+        let open = items(.pending).count
         switch phase {
-        case .asking: finish = ""
-        case .working, .finished, .undoing: finish = "\(verifiedCount) of \(items.count)"
-        case .undone: finish = "Taken back"
+        case .asking:
+            parts.append("Nothing is written until you say yes.")
+        case .finished where interrupted:
+            parts.append("Etc. closed while it was writing. Look at \(place).")
+        case .finished where troubleCount > 0:
+            let rows = (items(.unverified) + items(.failed)).map { [$0.key, $0.name].filter { !$0.isEmpty }.joined(separator: " ") }
+            parts.append("Eti couldn’t confirm \(rows.joined(separator: ", ")).")
+        case .finished where verifiedCount > 0:
+            parts.append(verifiedCount == 1 ? "Read back and checked." : "Every \(words.one) was read back and checked.")
+        default:
+            break
         }
-        return [noticed, place, ask, finish]
+        if phase == .finished, !interrupted, open > 0 {
+            parts.append(open == items.count ? "\(words.count(open)) still yours to do."
+                                             : "\(words.count(open)) not reached, still yours to do.")
+        }
+        if let leftOut { parts.append(leftOut) }
+        if let note { parts.append(note) }
+        return parts
     }
 
-    struct Group: Equatable, Identifiable {
-        var title: String
-        var items: [Item]
-        /// "Undo all" belongs to this group.
-        var undo = false
-        var id: String { title }
+    /// The IDs on one line, for a run whose rows are folded away.
+    var keysLine: String {
+        items.map { $0.key.isEmpty ? $0.name : $0.key }.joined(separator: ", ")
     }
 
-    /// The rows, grouped. What needs a look comes first.
-    var groups: [Group] {
-        switch phase {
-        case .asking, .working:
-            return [Group(title: items.count == 1 ? "The last one" : "The other \(items.count)", items: items)]
-        case .finished, .undoing, .undone:
-            return [Group(title: "Couldn't verify", items: items(.unverified)),
-                    Group(title: "Failed", items: items(.failed)),
-                    Group(title: "Verified", items: items(.verified), undo: canUndo),
-                    Group(title: "Taken back", items: items(.takenBack)),
-                    Group(title: "Not \(words.done)", items: items(.pending))].filter { !$0.items.isEmpty }
-        }
+    /// The column a person looks at first: the amount, else the last one.
+    static func valueColumn(_ headers: [String]) -> Int? {
+        let names = ["amount", "total", "price", "cost", "sum", "betrag"]
+        return headers.lastIndex { names.contains($0.lowercased()) } ?? headers.indices.last
     }
 }
 
@@ -195,6 +206,8 @@ extension RunStory {
             ended = true
         }
         source = .table
+        words = .table
+        leftOut = run.preview.leftOutLine
         stopped = run.phase == .stopped
         noticed = run.example
         place = spot.name
@@ -202,6 +215,7 @@ extension RunStory {
         document = spot.file
         line = face.text
         let headers = run.preview.headers
+        let column = Self.valueColumn(headers)
         items = run.preview.rows.map { row in
             let first = row.firstValue
             var rest = row.values.filter { !$0.isEmpty && $0 != row.caseID }
@@ -217,6 +231,7 @@ extension RunStory {
             }
             return Item(id: row.id, key: row.caseID, name: first ?? "",
                         detail: ([row.range] + rest).joined(separator: " · "),
+                        value: Self.value(row.values, column, not: [row.caseID, first ?? ""]),
                         fields: (fields + ["Cells: \(row.range)"]).joined(separator: "\n"), mark: mark)
         }
         switch face.accessory {
@@ -233,6 +248,45 @@ extension RunStory {
         elapsedMS = run.preview.elapsedMS
         self.note = note
         self.demo = demo
+    }
+}
+
+// MARK: From a saved run
+
+extension RunStory {
+    private static func value(_ values: [String], _ column: Int?, not shown: [String]) -> String {
+        guard let column, values.indices.contains(column), !shown.contains(values[column]) else { return "" }
+        return values[column]
+    }
+
+    init(record: TableRecord) {
+        source = .table
+        words = .table
+        saved = true
+        phase = record.outcome == .undone ? .undone : .finished
+        interrupted = record.outcome == .working
+        stopped = record.outcome == .stopped
+        noticed = record.example
+        place = record.table
+        app = "Numbers"
+        document = record.document.hasPrefix("/") ? URL(fileURLWithPath: record.document) : nil
+        line = ""
+        leftOut = record.leftOutLine
+        let headers = record.columns.map(\.destination)
+        let column = Self.valueColumn(headers)
+        items = record.rows.map { row in
+            let first = row.values.first { !$0.isEmpty && $0 != row.caseID } ?? ""
+            let mark: Mark
+            switch row.state {
+            case .pending: mark = .pending
+            case .unverified: mark = .unverified
+            case .verified: mark = record.outcome == .undone ? .takenBack : .verified
+            }
+            return Item(id: row.range, key: row.caseID, name: first, detail: row.range,
+                        value: Self.value(row.values, column, not: [row.caseID, first]),
+                        fields: (zip(headers, row.values).map { "\($0): \($1)" } + ["Cells: \(row.range)"]).joined(separator: "\n"),
+                        mark: mark)
+        }
     }
 }
 

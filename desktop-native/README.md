@@ -168,6 +168,12 @@ without `--demo-*` flags. The date above fixes the clock for the fictional Mail 
    rows with **Invoices**. Use **Undo** in Etc. Only the manual row should remain.
    Check the source is unchanged.
 
+To show the rule, start another take and say “leave invoices over €1,000 to me”
+while the offer is up, or type it in the window. INV-206 (€2,315.50) drops out,
+the offer becomes “Same for the other 2?” and needs a fresh yes. The rule also
+applies to later offers until you press **Forget**. Do a dry run without Numbers
+with `open desktop-native/dist/Etc.app --args --demo-table=invoices,rule`.
+
 For another take, duplicate the original again. Keep the Terminal diagnostic
 separate. It exercises the adapter through a different workbook and permission.
 
@@ -182,13 +188,28 @@ separate. It exercises the adapter through a different workbook and permission.
    exactly one all-day `Follow up INV-204` in the default list. Open the already-paid
    message, then Undo. Check only the first item disappears.
 4. Repeat with a fresh offer. Edit the Reminder title in Reminders. Restart Etc.
-   and try Undo from History. The changed item must stay. Denied access or a
+   and try Undo from the window. The changed item must stay. Denied access or a
    read-back mismatch must never report success.
 
 The other examples cover an already-paid invoice, a withdrawn promise, an old
 quote, a mismatched invoice ID and an uncertain date. None should create a dated
 offer. A draft is not sent. Use Control–Escape to dismiss and Control–/ to inspect
 the reason on a US keyboard.
+
+## The window
+
+The left side lists what Etc. did. Table runs are kept in `table-runs.json` and
+reminders in `receipts.json`, both private files in `~/Library/Application Support/Pip`.
+`table-runs.json` contains the proposed cell values. Undo for a table run needs the
+engine that wrote it, so only the last run since Etc. started has the button.
+Reminders can be undone after a restart.
+
+The right side shows how the last example row was read, one rule, and any lesson
+the local API noticed in mail. A pending lesson does nothing until you press
+**Keep this**. The rule is one sentence, “Leave rows over €1,000 to me”, saved in
+`rules.json`. Plain code compares the amount in the source table. A row without a
+readable amount, or in another currency, is left to you as well. The rule only
+takes rows out. It never approves anything and doesn't apply to mail follow-ups.
 
 ## What counts as a save
 

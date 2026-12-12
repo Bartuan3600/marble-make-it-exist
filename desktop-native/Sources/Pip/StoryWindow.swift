@@ -1,210 +1,465 @@
 import PipCore
 import SwiftUI
 
-/// The window's main screen: one sentence, the four steps with Eti on the current one, and plain
-/// rows (a name and a mark). Three states: a finished run, a live run, no run yet.
-/// Everything it shows comes from `AppModel.story` (RunStory) and the reminder receipts.
+/// The window's main screen, one page: on the left what Eti did today and before, each with its
+/// Undo while there is one; on the right what it knows and when it may help.
+/// Everything it shows comes from `AppModel`: the live run (RunStory), the saved table runs, the
+/// reminder receipts, the person's rule and the brain's lessons. Offers are still answered on the pill.
 struct StoryView: View {
     let model: AppModel
-    @State private var showsReceipts = false
 
     static let side: CGFloat = 30
 
     var body: some View {
-        let story = model.story
-        VStack(alignment: .leading, spacing: 0) {
-            head(story)
-            StoryStrip(stops: stops(story), current: story?.step ?? 0, told: story != nil,
-                       dog: story?.dog ?? (model.watching ? .hello : .asleep), live: story?.isLive ?? false)
-                .padding(.horizontal, 14)
-            Group {
-                if showsReceipts {
-                    ReceiptList(model: model)
-                } else if let story {
-                    RunRows(story: story, model: model)
-                } else {
-                    empty
-                }
+        VStack(alignment: .leading, spacing: 24) {
+            head
+            HStack(alignment: .top, spacing: 24) {
+                HistoryList(model: model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                KnowsPanel(model: model)
+                    .frame(width: 244)
             }
-            .padding(.top, 28)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            foot
         }
-        .onAppear { model.refreshReceipts() }
+        .padding(.horizontal, 28)
+        .padding(.bottom, 28)
+        .onAppear {
+            model.refreshReceipts()
+            Task { await model.loadRoutines() }
+        }
     }
 
-    // MARK: Head
-
-    private func head(_ story: RunStory?) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(story?.headline ?? (model.watching ? "Eti is watching." : "Eti is paused."))
-                .font(Theme.title)
-                .tracking(-0.2)
-                .lineSpacing(2)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
-            if let line = story == nil ? idleLine : story?.subtitle {
-                Text(line)
-                    .font(Theme.body())
-                    .foregroundStyle(Theme.quietInk)
+    private var head: some View {
+        HStack(spacing: 14) {
+            WindowDog(state: model.story?.dog ?? (model.watching ? .hello : .asleep),
+                      awake: model.story?.isLive ?? false, size: 50)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(Theme.title)
+                    .tracking(-0.2)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .accessibilityAddTraits(.isHeader)
+                if let hint = setupHint {
+                    Button(hint) { model.tab = .settings }
+                        .buttonStyle(.plain)
+                        .font(Theme.body(.semibold))
+                } else {
+                    Text(subtitle)
+                        .font(Theme.body())
+                        .foregroundStyle(Theme.quietInk)
+                }
             }
+            Spacer(minLength: 12)
+            Button(model.watching ? "Pause" : "Start watching") { model.watching.toggle() }
+                .buttonStyle(EtiButtonStyle(kind: model.watching ? .quiet : .honey))
+            Button { model.tab = .settings } label: { Image(systemName: "gearshape") }
+                .buttonStyle(EtiButtonStyle())
+                .keyboardShortcut(",", modifiers: .command)
+                .help("Settings")
+                .accessibilityLabel("Settings")
         }
-        .padding(.horizontal, Self.side)
-        .padding(.top, 10)
-        .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)
     }
 
     /// What Eti looks at right now, from the real state: the table routine and the mail watcher.
-    private var idleLine: String {
-        guard model.watching else { return "It sees nothing." }
+    private var title: String {
+        guard model.watching else { return "Eti is paused" }
         var apps: [String] = []
         if !model.tableFillPaused { apps.append("Numbers") }
         if case .watching(let watched) = model.backend, !model.remindersPaused { apps.append(watched) }
-        return apps.isEmpty ? "Both routines are paused." : "\(apps.joined(separator: ", ")). Work as usual."
+        return apps.isEmpty ? "Eti is watching nothing" : "Eti is watching \(apps.formatted(.list(type: .and)))"
     }
 
-    private func stops(_ story: RunStory?) -> [StoryStrip.Stop] {
-        let lines = story?.stops ?? ["You type", "Finds the table", "Asks you", "Fills the rest"]
-        return zip(["Notice", "Recall", "Ask", "Finish"], lines).map { StoryStrip.Stop(name: $0, line: $1) }
-    }
-
-    // MARK: No run yet
-
-    private var empty: some View {
-        VStack(spacing: 10) {
-            Text("No run yet.")
-                .font(Theme.body())
-                .foregroundStyle(Theme.quietInk)
-            if let hint = setupHint {
-                Button(hint) { model.tab = .settings }
-                    .buttonStyle(EtiButtonStyle())
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.bottom, 24)
+    private var subtitle: String {
+        guard model.watching else { return "It sees nothing until you start it again." }
+        if model.tableFillPaused, model.remindersPaused { return "Both routines are off." }
+        return model.answersByVoice ? "When Eti asks, press \(PillKey.yes.label) or say yes." : "When Eti asks, press \(PillKey.yes.label)."
     }
 
     /// The mail watcher needs the person. The details and the button are in Settings.
     private var setupHint: String? {
-        guard model.watching else { return nil }
+        guard model.watching, !model.remindersPaused else { return nil }
         switch model.backend {
         case .needsAccessibility: return "Mail needs Accessibility ›"
         case .noRepo, .serverStopped, .watcherStopped, .failed: return "Mail is not watched ›"
         case .off, .paused, .starting, .watching: return nil
         }
     }
+}
 
-    // MARK: Reminders, one line
+// MARK: What Eti did
 
-    private var savedToday: Int {
-        model.receipts.filter { $0.status == .saved && Calendar.current.isDateInToday($0.createdAt) }.count
+struct HistoryList: View {
+    let model: AppModel
+
+    private enum Entry: Identifiable {
+        case run(id: String, at: Date?, RunStory, newest: Bool)
+        case reminder(Receipt)
+
+        var id: String {
+            switch self {
+            case .run(let id, _, _, _): return "run " + id
+            case .reminder(let receipt): return "reminder " + receipt.id
+            }
+        }
+        /// nil: happening now, so it stands on top.
+        var at: Date? {
+            switch self {
+            case .run(_, let at, _, _): return at
+            case .reminder(let receipt): return receipt.createdAt
+            }
+        }
     }
 
-    private var foot: some View {
-        let known = !model.receipts.isEmpty || model.receiptsProblem != nil
-        let count = savedToday
-        let text = !known ? "Reminders · none yet" : "Reminders · \(count == 0 ? "none" : "\(count)") saved today"
-        return Button {
-            withAnimation(Theme.fade) { showsReceipts.toggle() }
-        } label: {
-            HStack {
-                Text(text)
-                Spacer()
-                if known {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .rotationEffect(.degrees(showsReceipts ? 90 : 0))
+    private var entries: [Entry] {
+        var list: [Entry] = []
+        if let story = model.story {
+            list.append(.run(id: model.storyID, at: story.phase == .asking ? nil : model.storyDate, story, newest: true))
+        }
+        let saved = model.tableRuns.filter { model.story == nil || $0.id != model.storyID }
+        list += saved.enumerated().map { index, record in
+            // The last finished run keeps its Undo while a newer offer is only asked.
+            if let kept = model.keptStory, record.id == model.keptID {
+                return .run(id: record.id, at: record.startedAt, kept, newest: index == 0)
+            }
+            return .run(id: record.id, at: record.startedAt, RunStory(record: record), newest: index == 0 && model.story == nil)
+        }
+        list += model.receipts.map(Entry.reminder)
+        return list.sorted { ($0.at ?? .distantFuture) > ($1.at ?? .distantFuture) }
+    }
+
+    var body: some View {
+        let all = entries
+        let today = all.filter { $0.at.map(Calendar.current.isDateInToday) ?? true }
+        let earlier = all.filter { !($0.at.map(Calendar.current.isDateInToday) ?? true) }
+        let notes = [model.receiptsProblem, model.historyNote].compactMap { $0 }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(notes, id: \.self) { note in
+                    Text(note)
+                        .font(Theme.small())
+                        .foregroundStyle(Theme.quietInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if all.isEmpty { FirstTime() }
+                section("Today", today)
+                if !today.isEmpty, !earlier.isEmpty { Color.clear.frame(height: 8) }
+                section("Earlier", earlier)
+            }
+        }
+        .scrollIndicators(.never)
+    }
+
+    @ViewBuilder private func section(_ title: String, _ entries: [Entry]) -> some View {
+        if !entries.isEmpty {
+            PanelTitle(title)
+            VStack(spacing: 0) {
+                ForEach(entries) { entry in
+                    if entry.id != entries.first?.id { Rectangle().fill(Theme.line).frame(height: 1) }
+                    switch entry {
+                    case .run(_, let at, let story, let newest):
+                        RunEntry(story: story, at: at, open: newest, undo: { model.undoRun() })
+                    case .reminder(let receipt):
+                        ReminderEntry(receipt: receipt, undo: { model.undo(receipt) })
+                    }
                 }
             }
-            .font(Theme.body())
-            .foregroundStyle(Theme.quietInk)
-            .frame(height: 54)
-            .contentShape(Rectangle())
+            .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .disabled(!known)
-        .padding(.horizontal, Self.side)
-        .accessibilityLabel(text)
-        .accessibilityHint(known ? (showsReceipts ? "Hides the reminders Eti saved" : "Shows the reminders Eti saved") : "")
     }
 }
 
-// MARK: The strip
-
-/// Notice → Recall → Ask → Finish. Eti stands on the current stop; the line behind is honey as far
-/// as the run got. One short line under each stop.
-struct StoryStrip: View {
-    struct Stop: Equatable {
-        var name: String
-        var line: String
-    }
-
-    var stops: [Stop]
-    var current: Int
-    /// There is a run: the lines are its own words. false: grey words that say what will happen.
-    var told: Bool
-    var dog: DogState
-    var live: Bool
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private static let railY: CGFloat = 22
+/// The time on the left, then whatever happened.
+private struct EntryFrame<Content: View>: View {
+    var at: Date?
+    var marked = false
+    @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(spacing: 4) {
-            GeometryReader { geometry in
-                let width = geometry.size.width
-                let span = width * 0.75
-                let start = width * 0.125
-                let reached = span * CGFloat(current) / CGFloat(max(1, stops.count - 1))
-                ZStack(alignment: .topLeading) {
-                    Capsule().fill(Theme.line)
-                        .frame(width: span, height: 4)
-                        .offset(x: start, y: Self.railY - 2)
-                    Capsule().fill(Theme.honey)
-                        .frame(width: reached, height: 4)
-                        .offset(x: start, y: Self.railY - 2)
-                    ForEach(stops.indices, id: \.self) { index in
-                        Circle().fill(index <= current ? Theme.honey : Theme.line)
-                            .frame(width: 12, height: 12)
-                            .offset(x: start + span * CGFloat(index) / CGFloat(max(1, stops.count - 1)) - 6, y: Self.railY - 6)
-                    }
-                    WindowDog(state: dog, awake: live, size: StoryStrip.dogSize)
-                        .offset(x: start + reached - StoryStrip.dogSize / 2, y: Self.railY - StoryStrip.dogSize * 0.54)
-                }
-                .animation(reduceMotion ? Theme.fade : Theme.grow, value: current)
-            }
-            .frame(height: 44)
-            HStack(alignment: .top, spacing: 0) {
-                ForEach(stops.indices, id: \.self) { index in
-                    let stop = stops[index]
-                    VStack(spacing: 1) {
-                        Text(stop.name)
-                            .font(Theme.small(index == current ? .semibold : .regular))
-                            .foregroundStyle(index == current ? Theme.ink : Theme.quietInk)
-                        Text(stop.line.isEmpty ? " " : stop.line)
-                            .font(Theme.body(told && index <= current ? .semibold : .regular))
-                            .foregroundStyle(told && index <= current ? Theme.ink : Theme.quietInk)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .padding(.horizontal, 3)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-            }
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(time)
+                .font(Theme.small())
+                .monospacedDigit()
+                .foregroundStyle(Theme.quietInk)
+                .frame(width: 40, alignment: .leading)
+            VStack(alignment: .leading, spacing: 3) { content }
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(spoken)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(marked ? Theme.honey.opacity(0.22) : .clear)
     }
 
-    static let dogSize: CGFloat = 46
+    private var time: String {
+        guard let at else { return "Now" }
+        return at.formatted(Calendar.current.isDateInToday(at) ? Date.FormatStyle().hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
+                                                               : Date.FormatStyle().day().month(.abbreviated))
+    }
+}
 
-    private var spoken: String {
-        let now = stops.indices.contains(current) ? stops[current].name : ""
-        let all = stops.map { $0.line.isEmpty ? $0.name : "\($0.name): \($0.line)" }.joined(separator: ". ")
-        return "Step \(current + 1) of \(stops.count), \(now). \(all)."
+/// One table run. The newest shows its rows; an older one opens with a click.
+private struct RunEntry: View {
+    let story: RunStory
+    var at: Date?
+    var open: Bool
+    var undo: () -> Void
+    @State private var toggled = false
+
+    private var showsRows: Bool { open != toggled }
+
+    var body: some View {
+        EntryFrame(at: at, marked: story.phase == .asking || story.needsLook) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Button { withAnimation(Theme.fade) { toggled.toggle() } } label: {
+                    Text(story.headline)
+                        .font(Theme.body(.semibold))
+                        .multilineTextAlignment(.leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(showsRows ? "Hides the rows" : "Shows the rows")
+                Spacer(minLength: 8)
+                if story.phase == .asking {
+                    ForEach(story.keys, id: \.meaning) { key in
+                        KeyChip(label: key.label)
+                        Text(key.meaning).font(Theme.small()).foregroundStyle(Theme.quietInk)
+                    }
+                } else if story.canUndo {
+                    Button("Undo", action: undo)
+                        .buttonStyle(EtiButtonStyle())
+                        .accessibilityHint("Takes back the checked \(story.words.many)")
+                }
+            }
+            ForEach(story.lines, id: \.self) { line in
+                Text(line)
+                    .font(Theme.small())
+                    .foregroundStyle(Theme.quietInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if showsRows {
+                rows.padding(.top, 6)
+            } else {
+                Text(story.keysLine).font(Theme.small()).foregroundStyle(Theme.quietInk).lineLimit(1)
+            }
+            if let url = document {
+                Button("Open in \(story.app)") { NSWorkspace.shared.open(url) }
+                    .buttonStyle(EtiButtonStyle(kind: .honey))
+                    .padding(.top, 6)
+            }
+        }
+    }
+
+    private var rows: some View {
+        VStack(spacing: 0) {
+            ForEach(story.items) { item in
+                Rectangle().fill(Theme.line).frame(height: 1)
+                HStack(spacing: 10) {
+                    if story.showsMarks { MarkView(mark: item.mark) }
+                    if !item.key.isEmpty {
+                        Text(item.key).foregroundStyle(Theme.quietInk).frame(minWidth: 62, alignment: .leading)
+                    }
+                    Text(item.name).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text(item.value).monospacedDigit().lineLimit(1)
+                }
+                .font(Theme.body())
+                .frame(height: 32)
+                .help(item.fields)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(item.key) \(item.name) \(item.value). \(item.mark.spoken)")
+            }
+        }
+    }
+
+    /// Only a run that still needs the person leads back to its document, when that is on disk.
+    private var document: URL? {
+        guard story.phase == .finished, story.needsLook || story.verifiedCount < story.items.count,
+              let url = story.document, FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return url
+    }
+}
+
+private struct ReminderEntry: View {
+    let receipt: Receipt
+    var undo: () -> Void
+
+    var body: some View {
+        EntryFrame(at: receipt.createdAt, marked: receipt.status == .failed || receipt.status == .undoRefused) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title).font(Theme.body(.semibold))
+                Spacer(minLength: 8)
+                if receipt.canUndo {
+                    Button("Undo", action: undo).buttonStyle(EtiButtonStyle())
+                }
+            }
+            Text(detail)
+                .font(Theme.small())
+                .foregroundStyle(Theme.quietInk)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var title: String {
+        switch receipt.status {
+        case .saved, .undoRefused: return "Reminder saved: \(receipt.summary)"
+        case .undone: return "Reminder taken back: \(receipt.summary)"
+        case .failed: return "Reminder not saved: \(receipt.summary)"
+        case .pending: return "Reminder not finished: \(receipt.summary)"
+        }
+    }
+
+    private var detail: String {
+        let place = receipt.placeName.isEmpty ? "Reminders" : "Reminders, list \(receipt.placeName)"
+        var text: String
+        switch receipt.status {
+        case .saved: text = "In \(place)." + (receipt.forwarded ? "" : " The brain did not hear your yes.")
+        case .undone: text = receipt.note.isEmpty ? "It is gone from \(place)." : receipt.note
+        case .undoRefused: text = "Undo refused. \(receipt.note)"
+        case .failed: text = receipt.note
+        case .pending: text = "Eti checks it at your next yes for this one."
+        }
+        if receipt.demo { text += " Demo." }
+        return text
+    }
+}
+
+/// Nothing happened yet: what to do, in one look.
+private struct FirstTime: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Fill in one row.\nEti offers to do the rest.")
+                    .font(Theme.title)
+                    .lineSpacing(2)
+                Text("Nothing changes until you say yes.")
+                    .font(Theme.body())
+                    .opacity(0.8)
+            }
+            HStack(spacing: 12) {
+                WindowDog(state: .question, size: 64)
+                Text("Same for the other 3?")
+                    .font(Theme.body(.semibold))
+                    .foregroundStyle(Theme.ink)
+                    .padding(.horizontal, 14)
+                    .frame(height: 32)
+                    .background(Theme.cream, in: Capsule())
+            }
+        }
+        .foregroundStyle(Theme.cream)
+        .padding(24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.ink, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: What Eti knows, and when it may help
+
+struct KnowsPanel: View {
+    let model: AppModel
+    @State private var draft = ""
+    @State private var problem: String?
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                PanelTitle("What Eti knows").padding(.bottom, 8)
+                example
+                lessons
+                rule.padding(.top, 14)
+                Rectangle().fill(Theme.line).frame(height: 1).padding(.vertical, 18)
+                PanelTitle("When Eti may help").padding(.bottom, 4)
+                ForEach(RoutineKind.allCases) { kind in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(kind.short).font(Theme.body(.medium))
+                            quiet(model.isPaused(kind) ? "Off" : "Always asks first")
+                        }
+                        Spacer(minLength: 8)
+                        HoneySwitch(label: kind.short,
+                                    isOn: Binding(get: { !model.isPaused(kind) }, set: { model.setPaused(!$0, kind) }))
+                    }
+                    .padding(.vertical, 7)
+                }
+            }
+            .padding(18)
+        }
+        .scrollIndicators(.never)
+        .background(Theme.tint.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    /// How the newest table run was read from the person's own row.
+    @ViewBuilder private var example: some View {
+        if let run = model.tableRuns.first, !run.columns.isEmpty {
+            let copied = run.columns.filter { $0.source != run.key }.map(\.destination)
+            Text("From \(run.example), the row you typed").font(Theme.body(.medium))
+                .fixedSize(horizontal: false, vertical: true)
+            quiet("Looks up \(run.key) in \(run.sourceTable), then copies \(copied.formatted(.list(type: .and))) to \(run.table).")
+                .padding(.top, 3)
+        } else {
+            quiet("Nothing yet. It learns from the first row you fill in.")
+        }
+    }
+
+    /// What the brain noticed in mail. A pending lesson changes nothing until the person says yes.
+    private var lessons: some View {
+        ForEach(model.learned.filter { $0.status == "pending" || $0.status == "active" }) { item in
+            VStack(alignment: .leading, spacing: 6) {
+                Text(item.name).font(Theme.body(.medium)).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    if item.status == "pending" {
+                        Button("Keep this") { model.answer(item, keep: true) }.buttonStyle(EtiButtonStyle(kind: .honey))
+                    }
+                    Button("Forget") { model.answer(item, keep: false) }.buttonStyle(EtiButtonStyle())
+                }
+            }
+            .padding(.top, 14)
+        }
+    }
+
+    private var rule: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let rule = model.rule {
+                HStack(alignment: .top, spacing: 8) {
+                    Text(rule.limit.sentence).font(Theme.body(.medium)).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Forget") { model.forgetRule(); problem = nil }.buttonStyle(EtiButtonStyle())
+                }
+            }
+            TextField("Tell Eti a rule", text: $draft, prompt: Text(model.rule == nil ? "Leave rows over €1,000 to me" : "Change the rule…"))
+                .textFieldStyle(.plain)
+                .font(Theme.body())
+                .focused($typing)
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(.white, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(typing ? Theme.bronze : Theme.line))
+                .onSubmit(save)
+                .accessibilityLabel("Tell Eti a rule")
+            quiet(problem ?? "For table rows. You can also say it when Eti asks.")
+        }
+    }
+
+    private func save() {
+        guard !draft.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        problem = model.addRule(draft)
+        if problem == nil { draft = ""; typing = false }
+    }
+
+    private func quiet(_ text: String) -> some View {
+        Text(text).font(Theme.small()).foregroundStyle(Theme.quietInk).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct PanelTitle: View {
+    var text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text).font(Theme.body(.semibold)).accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -224,130 +479,6 @@ struct WindowDog: View {
     }
 }
 
-// MARK: The run's rows
-
-struct RunRows: View {
-    let story: RunStory
-    let model: AppModel
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                if story.phase == .asking || !story.keys.isEmpty {
-                    question
-                    Color.clear.frame(height: 18)
-                }
-                let groups = story.groups
-                ForEach(groups) { group in
-                    HStack {
-                        Text(group.title)
-                            .font(Theme.small())
-                            .foregroundStyle(Theme.quietInk)
-                            .accessibilityAddTraits(.isHeader)
-                        Spacer()
-                        if group.undo {
-                            Button(group.items.count == 1 ? "Undo" : "Undo all") { model.undoRun() }
-                                .buttonStyle(EtiButtonStyle())
-                                .accessibilityHint("Takes back the verified \(group.items.count == 1 ? story.words.one : story.words.many)")
-                        }
-                    }
-                    .frame(height: 28)
-                    ForEach(group.items) { item in
-                        StoryRow(item: item, show: canShow(item) ? { model.showRunDocument() } : nil, app: story.app)
-                    }
-                    if group.id != groups.last?.id { Color.clear.frame(height: 18) }
-                }
-            }
-            .padding(.horizontal, StoryView.side)
-            .padding(.bottom, 8)
-            .animation(Theme.fade, value: story.groups)
-        }
-        .scrollIndicators(.never)
-    }
-
-    /// The pill's own line, and the keys it holds right now. The answer is still given on the pill.
-    private var question: some View {
-        HStack(spacing: 7) {
-            Text(story.line)
-                .font(Theme.body(.semibold))
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            ForEach(story.keys, id: \.meaning) { key in
-                KeyChip(label: key.label)
-                Text(key.meaning)
-                    .font(Theme.small())
-                    .foregroundStyle(Theme.quietInk)
-                    .padding(.trailing, key == story.keys.last ? 0 : 6)
-            }
-        }
-        .frame(height: 36)
-        .accessibilityElement(children: .combine)
-    }
-
-    /// A row that needs a look gets a way to its document, when there is one on disk.
-    private func canShow(_ item: RunStory.Item) -> Bool {
-        guard item.mark == .unverified || item.mark == .failed, let url = story.document else { return false }
-        return FileManager.default.fileExists(atPath: url.path)
-    }
-}
-
-/// One row: its mark and its name. The pointer (or a click) opens the details.
-struct StoryRow: View {
-    let item: RunStory.Item
-    /// Opens the document this row is in. nil: no button.
-    var show: (() -> Void)?
-    var app = ""
-    /// This row's own Undo. nil: no button.
-    var undo: (() -> Void)?
-
-    @State private var hovering = false
-    @State private var pinned = false
-
-    private var open: Bool { (hovering || pinned) && (!item.detail.isEmpty || undo != nil) }
-
-    var body: some View {
-        HStack(spacing: 12) {
-            MarkView(mark: item.mark)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("\(Text(item.key).fontWeight(.bold))\(item.key.isEmpty ? "" : " ")\(item.name)")
-                    .font(Theme.body())
-                    .lineLimit(1)
-                if open, !item.detail.isEmpty {
-                    Text(item.detail)
-                        .font(Theme.small())
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.quietInk)
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: 8)
-            if let show {
-                Button("Show in \(app)", action: show)
-                    .buttonStyle(EtiButtonStyle(kind: .honey))
-                    .accessibilityHint("Opens the document")
-            }
-            if open, let undo {
-                Button("Undo", action: undo)
-                    .buttonStyle(EtiButtonStyle(kind: .paper))
-            }
-        }
-        .frame(height: open ? 46 : 36)
-        .padding(.leading, 9)
-        .padding(.trailing, 6)
-        .background(open ? Theme.tint : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .padding(.leading, -9)
-        .padding(.trailing, -6)
-        .contentShape(Rectangle())
-        .onHover { hovering = $0 }
-        .onTapGesture { pinned.toggle() }
-        .animation(Theme.fade, value: open)
-        .help(item.fields)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(item.key) \(item.name). \(item.mark.spoken)")
-        .accessibilityValue(item.fields)
-    }
-}
-
 struct MarkView: View {
     var mark: RunStory.Mark
 
@@ -355,7 +486,7 @@ struct MarkView: View {
         ZStack {
             switch mark {
             case .pending, .takenBack:
-                Circle().fill(Theme.line)
+                Image(systemName: "minus").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.quietInk)
             case .verified:
                 Circle().fill(Theme.honey)
                 Image(systemName: "checkmark").font(.system(size: 9, weight: .heavy)).foregroundStyle(Theme.ink)
@@ -380,80 +511,6 @@ extension RunStory.Mark {
         case .unverified: return "Could not be verified."
         case .failed: return "Failed."
         case .takenBack: return "Taken back."
-        }
-    }
-}
-
-// MARK: The reminder receipts
-
-/// What Eti saved in Reminders, newest first, with Undo on the row under the pointer.
-struct ReceiptList: View {
-    let model: AppModel
-
-    var body: some View {
-        let today = model.receipts.filter { Calendar.current.isDateInToday($0.createdAt) }
-        let earlier = model.receipts.filter { !Calendar.current.isDateInToday($0.createdAt) }
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach([model.receiptsProblem, model.historyNote].compactMap { $0 }, id: \.self) { note in
-                    Text(note)
-                        .font(Theme.small())
-                        .foregroundStyle(Theme.quietInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.bottom, 8)
-                }
-                section("Today", today)
-                if !today.isEmpty, !earlier.isEmpty { Color.clear.frame(height: 18) }
-                section("Earlier", earlier)
-            }
-            .padding(.horizontal, StoryView.side)
-            .padding(.bottom, 8)
-        }
-        .scrollIndicators(.never)
-        .onAppear { model.refreshReceipts() }
-    }
-
-    @ViewBuilder private func section(_ title: String, _ receipts: [Receipt]) -> some View {
-        if !receipts.isEmpty {
-            Text(title)
-                .font(Theme.small())
-                .foregroundStyle(Theme.quietInk)
-                .frame(height: 28)
-                .accessibilityAddTraits(.isHeader)
-            ForEach(receipts) { receipt in
-                StoryRow(item: item(receipt), undo: receipt.canUndo ? { model.undo(receipt) } : nil)
-            }
-        }
-    }
-
-    private func item(_ receipt: Receipt) -> RunStory.Item {
-        let mark: RunStory.Mark
-        switch receipt.status {
-        case .saved: mark = .verified
-        case .undone: mark = .takenBack
-        case .undoRefused: mark = .unverified
-        case .failed: mark = .failed
-        case .pending: mark = .pending
-        }
-        let detail = "\(time(receipt)) · \(how(receipt))"
-        return RunStory.Item(id: receipt.id, key: "", name: receipt.summary + (receipt.demo ? " · Demo" : ""),
-                             detail: detail, fields: detail, mark: mark)
-    }
-
-    private func time(_ receipt: Receipt) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = Calendar.current.isDateInToday(receipt.createdAt) ? "HH:mm" : "d MMM HH:mm"
-        return formatter.string(from: receipt.createdAt)
-    }
-
-    private func how(_ receipt: Receipt) -> String {
-        let place = receipt.placeName.isEmpty ? "Reminders" : "Reminders, list \(receipt.placeName)"
-        switch receipt.status {
-        case .saved: return "Saved in \(place)" + (receipt.forwarded ? "" : " · the brain did not hear your yes")
-        case .undone: return receipt.note.isEmpty ? "Undone" : "Undone · \(receipt.note)"
-        case .undoRefused: return "Undo refused · \(receipt.note)"
-        case .failed: return "Not saved · \(receipt.note)"
-        case .pending: return "Not finished. Eti checks it at your next yes for this one."
         }
     }
 }

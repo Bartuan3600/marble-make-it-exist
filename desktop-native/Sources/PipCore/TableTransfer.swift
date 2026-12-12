@@ -99,6 +99,39 @@ struct CellAmount: Equatable, Encodable {
     }
 }
 
+/// "Leave rows over €1,000 to me": rows with a higher amount are never offered. A row whose amount
+/// cannot be compared (no readable number, another currency) is left to the person too.
+public struct AmountLimit: Codable, Hashable, Sendable {
+    /// A currency symbol, or nil for a plain number.
+    public let unit: String?
+    public let value: Double
+
+    public init(unit: String?, value: Double) {
+        self.unit = unit
+        self.value = value
+    }
+
+    enum Verdict { case allowed, over, unclear }
+
+    private static let names = ["amount", "total", "price", "cost", "sum", "betrag"]
+
+    func verdict(headers: [String], row: [String], numbers: [Double?]?) -> Verdict {
+        var answer = Verdict.allowed
+        for c in row.indices {
+            let header = headers[c].lowercased()
+            let named = Self.names.contains { name in header.split(whereSeparator: { !$0.isLetter }).contains { $0 == name } }
+            guard let amount = CellAmount(row[c], raw: numbers?[c]) else {
+                if named { answer = .unclear }
+                continue
+            }
+            guard named || amount.unit != nil else { continue }   // an ID or a quantity is not money
+            if let unit, let other = amount.unit, unit != other { answer = .unclear; continue }
+            if amount.value > value { return .over }
+        }
+        return answer
+    }
+}
+
 public protocol TableReader: Sendable {
     func read() throws -> TableState
 }
@@ -133,6 +166,8 @@ public extension TableWriter {
 private struct CopyPattern {
     let example: String
     let rows: [TablePreview.Row]
+    let leftOut: [TablePreview.LeftOut]
+    let columns: [TablePreview.Column]
     let first: Int
 
     fileprivate static func safe(_ value: String) -> Bool {
@@ -143,7 +178,7 @@ private struct CopyPattern {
         }
     }
 
-    init?(source: TableState, target: TableState, key: String, selected: String? = nil) {
+    init?(source: TableState, target: TableState, key: String, selected: String? = nil, limit: AmountLimit? = nil) {
         let width = target.headers.count
         let empty = [String](repeating: "", count: width)
         for t in [source, target] {
@@ -193,20 +228,27 @@ private struct CopyPattern {
                named != mapping[index] { return nil }
         }
 
-        let remaining = source.rows.filter {
-            let id = $0[keyIndex]
-            return !used.contains(id) && (selected == nil || selected == id)
+        var remaining: [[String]] = []
+        var left: [TablePreview.LeftOut] = []
+        for (index, row) in source.rows.enumerated() {
+            let id = row[keyIndex]
+            guard !used.contains(id), selected == nil || selected == id else { continue }
+            switch limit?.verdict(headers: source.headers, row: row, numbers: source.numbers?[index]) ?? .allowed {
+            case .allowed: remaining.append(row)
+            case .over: left.append(.init(caseID: id, unclear: false))
+            case .unclear: left.append(.init(caseID: id, unclear: true))
+            }
         }
         guard !remaining.isEmpty, remaining.count <= target.rows.count - first else { return nil }
-        let end = String("ABCDEFGHIJKLMNOPQRSTUVWXYZ".prefix(width).suffix(1))
         var rows: [TablePreview.Row] = []
         for (i, input) in remaining.enumerated() {
             let values = mapping.map { input[$0] }
             guard values.allSatisfy(Self.safe) else { return nil }
-            let row = first + i + 2
             let id = input[keyIndex]
-            rows.append(.init(caseID: id, label: id, range: "A\(row):\(end)\(row)", values: values))
+            rows.append(.init(caseID: id, label: id, range: TablePreview.range(first + i, width: width), values: values))
         }
+        leftOut = left
+        columns = mapping.indices.map { .init(source: source.headers[mapping[$0]], destination: target.headers[$0]) }
         self.first = first
         self.example = last[anchor]
         self.rows = rows
@@ -311,9 +353,33 @@ public struct TablePreview: Equatable, Sendable {
         }
     }
 
+    /// Which source column fills which column of the destination, as the example row showed it.
+    public struct Column: Codable, Equatable, Sendable {
+        public let source: String
+        public let destination: String
+    }
+
+    /// A row the person's own limit keeps out of the offer. `unclear`: its amount could not be compared.
+    public struct LeftOut: Codable, Equatable, Sendable {
+        public let caseID: String
+        public let unclear: Bool
+    }
+
+    static func range(_ index: Int, width: Int) -> String {
+        let end = String("ABCDEFGHIJKLMNOPQRSTUVWXYZ".prefix(width).suffix(1))
+        return "A\(index + 2):\(end)\(index + 2)"
+    }
+
     public let destination: String
     public let headers: [String]
     public internal(set) var rows: [Row]
+    public internal(set) var leftOut: [LeftOut] = []
+    public internal(set) var columns: [Column] = []
+    /// The table the rows come from, and its ID column.
+    public internal(set) var sourceTable = ""
+    public internal(set) var key = ""
+    /// The limit this offer was made under.
+    public internal(set) var limit: AmountLimit?
     public let learnedFrom: [String]
     public let verifiedRunCount: Int?
     public var verifiedCount: Int { rows.filter { $0.state == .verified }.count }
@@ -365,10 +431,14 @@ public actor TableBatch {
     private var stopRequested = false
     private var dismissedOn: String?
     private let today: @Sendable () -> String
+    /// The person's saved limit, asked for at every new offer.
+    private let limit: @Sendable () -> AmountLimit?
 
     public init(table: any TableWriter, source: any TableReader, key: String,
+                limit: @escaping @Sendable () -> AmountLimit? = { nil },
                 today: @escaping @Sendable () -> String) {
         self.today = today
+        self.limit = limit
         self.table = table
         self.source = source
         self.key = key
@@ -408,7 +478,7 @@ public actor TableBatch {
         original = base
         inputs = data
         guard dismissedOn != today(),
-              let pattern = CopyPattern(source: data, target: base, key: key) else { return nil }
+              let pattern = CopyPattern(source: data, target: base, key: key, limit: limit()) else { return nil }
         if requireNewRow {
             guard sameInput, let previous, previous.sameTable(as: base),
                   previous.rows[pattern.first - 1].contains(""),
@@ -417,7 +487,12 @@ public actor TableBatch {
         }
         first = pattern.first
         let destination = [base.documentID, base.sheet, base.table].joined(separator: " › ")
-        let preview = TablePreview(destination: destination, headers: base.headers, rows: pattern.rows, learnedFrom: [], verifiedRunCount: nil)
+        var preview = TablePreview(destination: destination, headers: base.headers, rows: pattern.rows, learnedFrom: [], verifiedRunCount: nil)
+        preview.leftOut = pattern.leftOut
+        preview.columns = pattern.columns
+        preview.sourceTable = data.table
+        preview.key = key
+        preview.limit = limit()
         let run = TableRun(id: TableRun.ID(), phase: .review, preview: preview, example: pattern.example)
         current = run
         return run
@@ -442,6 +517,35 @@ public actor TableBatch {
         let next = edit(run.preview)
         let updated = TableRun(id: .init(), phase: .review, preview: next ?? run.preview,
                                example: run.example, needsClarification: next == nil)
+        current = updated
+        return updated
+    }
+
+    /// Apply the saved limit (or its removal) to the offer on screen, and consume the old approval ID.
+    /// Rows the person already took out by voice stay out. nil: no row is left to offer, and the
+    /// review has ended. Nothing is read or written here: approve() checks both tables before every row.
+    public func applyLimit(_ id: TableRun.ID) -> TableRun? {
+        guard let run = current, run.id == id, run.phase == .review, let original, let inputs else { return nil }
+        let limit = limit()
+        guard let before = CopyPattern(source: inputs, target: original, key: key),
+              let now = CopyPattern(source: inputs, target: original, key: key, limit: limit) else {
+            stop()
+            return nil
+        }
+        let shown = Dictionary(uniqueKeysWithValues: run.preview.rows.map { ($0.caseID, $0) })
+        let known = Set(shown.keys).union(run.preview.leftOut.map(\.caseID))
+        let dropped = Set(before.rows.map(\.caseID)).subtracting(known)
+        var preview = run.preview
+        preview.limit = limit
+        preview.leftOut = now.leftOut.filter { !dropped.contains($0.caseID) }
+        preview.rows = []
+        for row in now.rows where !dropped.contains(row.caseID) {
+            preview.rows.append(.init(caseID: row.caseID, label: row.label,
+                                      range: TablePreview.range(first + preview.rows.count, width: preview.headers.count),
+                                      values: shown[row.caseID]?.values ?? row.values))
+        }
+        guard !preview.rows.isEmpty else { stop(); return nil }
+        let updated = TableRun(id: .init(), phase: .review, preview: preview, example: run.example)
         current = updated
         return updated
     }

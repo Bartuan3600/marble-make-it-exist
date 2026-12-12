@@ -12,7 +12,7 @@ enum Understood {
         case .edit(let text):
             let line = text.trimmingCharacters(in: CharacterSet(charactersIn: ".!, "))
             let lower = line.lowercased()
-            let narrows = lower.hasPrefix("only ") || lower.hasPrefix("skip ")
+            let narrows = lower.hasPrefix("only ") || lower.hasPrefix("skip ") || AmountLimit(phrase: line) != nil
             return (narrows ? .narrow : .addInfo, line.prefix(1).uppercased() + line.dropFirst())
         }
     }

@@ -71,7 +71,10 @@ public enum SteeringReply: Equatable, Sendable {
 }
 
 public extension TableBatch {
-    func respond(to instruction: Instruction, today: DayDate) -> SteeringReply {
+    /// `keep` saves a limit the person just said ("Leave rows over €1,000 to me"); the same limit then
+    /// narrows this offer. false: it could not be saved, and the offer stays as it is.
+    func respond(to instruction: Instruction, today: DayDate,
+                 keep: @Sendable (AmountLimit) -> Bool = { _ in false }) -> SteeringReply {
         guard case .table(let id) = instruction.target, let run = reviewForInput(id) else { return .stale }
         if instruction.intent == .stop {
             stop()
@@ -83,6 +86,10 @@ public extension TableBatch {
         case .approve: return canApproveByVoice(id) ? .approve : .unavailable
         case .stop: return .stale
         case .edit(let text):
+            if let limit = AmountLimit(phrase: text) {
+                guard keep(limit) else { return .unavailable }
+                return applyLimit(id).map(SteeringReply.review) ?? .stopped
+            }
             guard let review = revise(id, { $0.edit(text, today: today) }) else { return .stale }
             return .review(review)
         }
