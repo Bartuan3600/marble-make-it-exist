@@ -1,0 +1,180 @@
+import XCTest
+@testable import PipCore
+
+/// The person's limit ("Leave rows over €1,000 to me") and the saved list of table fills.
+final class TableMemoryTests: XCTestCase {
+    private let headers = ["Invoice", "Vendor", "Amount"]
+    private let docs = [["INV-204", "Alder Studio", "€1,840.00"], ["INV-205", "Fern Press", "€620.00"],
+                        ["INV-206", "Ochre Paper", "€2,315.50"], ["INV-207", "Studio Eight", "€948.00"]]
+    private let day = DayDate(iso: "2026-12-14")!
+
+    private final class Memory: TableWriter, @unchecked Sendable {
+        var state: TableState
+        init(_ state: TableState) { self.state = state }
+        func read() throws -> TableState { state }
+        func replace(row: Int, expected: TableState, with values: [String]) throws {
+            guard state == expected else { throw CocoaError(.fileWriteUnknown) }
+            state.rows[row - 2] = values
+        }
+    }
+
+    private func source(_ rows: [[String]]? = nil) -> Memory {
+        Memory(TableState(documentID: "/tmp/P.numbers", sheet: "S", table: "Invoices", headers: headers, rows: rows ?? docs))
+    }
+    private func log() -> Memory {
+        Memory(TableState(documentID: "/tmp/P.numbers", sheet: "S", table: "Invoice Log", headers: headers,
+                          rows: [docs[0]] + Array(repeating: ["", "", ""], count: 4)))
+    }
+
+    func testOnlyOneKindOfSentenceBecomesALimit() {
+        for (text, unit, value) in [
+            ("Leave invoices over €1,000 to me", "€", 1000.0), ("leave rows over 1000 euros to me.", "€", 1000),
+            ("Leave everything above 1.000 € to me", "€", 1000), ("Skip invoices over €1,250.50", "€", 1250.5),
+            ("leave all invoices more than $2 500 to me", "$", 2500), ("Leave rows over 300 to me", nil, 300),
+            ("Leave any invoices that are over £1,000,000 alone", "£", 1_000_000),
+        ] as [(String, String?, Double)] {
+            XCTAssertEqual(AmountLimit(phrase: text), AmountLimit(unit: unit, value: value), text)
+        }
+        for text in ["Leave invoices under €1,000 to me", "Fill invoices over €1,000", "leave invoices to me",
+                     "Leave invoices over €0 to me", "Leave invoices over €10 or $20 to me", "skip the last one",
+                     "Leave invoices over 1,00,0 to me", "Leave invoices over €1,000 to me and pay the rest", "yes"] {
+            XCTAssertNil(AmountLimit(phrase: text), text)
+        }
+        XCTAssertEqual(AmountLimit(unit: "€", value: 1000).sentence, "Leave rows over €1,000 to me")
+        XCTAssertEqual(AmountLimit(unit: "€", value: 1250.5).label, "€1,250.50")
+    }
+
+    func testSayingTheLimitChangesThisOfferAndTheNextOne() async throws {
+        let book = RuleBook(url: nil)
+        let target = log()
+        let batch = TableBatch(table: target, source: source(), key: "Invoice", limit: { book.limit })
+        let prepared = await batch.prepare()
+        let offer = try XCTUnwrap(prepared)
+        XCTAssertEqual(offer.preview.rows.map(\.caseID), ["INV-205", "INV-206", "INV-207"])
+        XCTAssertEqual(offer.preview.columns.map(\.source), headers)
+        XCTAssertEqual(offer.preview.sourceTable, "Invoices")
+
+        let note = try XCTUnwrap(Instruction("Yes, but leave invoices over €1,000 to me", for: .table(offer.id)))
+        let reply = await batch.respond(to: note, today: day, keep: { book.keep($0) })
+        guard case .review(let narrowed) = reply else { return XCTFail("\(reply)") }
+        XCTAssertEqual(narrowed.preview.rows.map(\.caseID), ["INV-205", "INV-207"])
+        XCTAssertEqual(narrowed.preview.rows.map(\.range), ["A3:C3", "A4:C4"])
+        XCTAssertEqual(narrowed.preview.leftOutLine, "INV-206 left for you: over €1,000.")
+        XCTAssertEqual(narrowed.face.text, "Same for the other 2?")
+        XCTAssertEqual(target.state.rows[1], ["", "", ""], "A rule never writes")
+
+        let stale = await batch.approve(offer.id)
+        XCTAssertNil(stale, "The old approval is gone")
+        let result = await batch.approve(narrowed.id)
+        XCTAssertEqual(result?.phase, .done)
+        XCTAssertEqual(target.state.rows.map { $0[0] }, ["INV-204", "INV-205", "INV-207", "", ""])
+        let undone = await batch.undo(narrowed.id)
+        XCTAssertEqual(undone, .removed)
+
+        // A fresh session asks the same saved rule.
+        let fresh = TableBatch(table: log(), source: source(), key: "Invoice", limit: { book.limit })
+        let next = await fresh.prepare()
+        XCTAssertEqual(next?.preview.rows.map(\.caseID), ["INV-205", "INV-207"])
+        XCTAssertTrue(book.forget())
+        let again = await TableBatch(table: log(), source: source(), key: "Invoice", limit: { book.limit }).prepare()
+        XCTAssertEqual(again?.preview.rows.count, 3)
+    }
+
+    func testTheLimitFollowsTheOfferOnScreen() async throws {
+        let book = RuleBook(url: nil)
+        let batch = TableBatch(table: log(), source: source(), key: "Invoice", limit: { book.limit })
+        let prepared = await batch.prepare()
+        var run = try XCTUnwrap(prepared)
+        let skip = await batch.respond(to: try XCTUnwrap(Instruction("skip the last one", for: .table(run.id))), today: day)
+        guard case .review(let shorter) = skip else { return XCTFail() }
+        book.keep(AmountLimit(unit: "€", value: 1000))
+        var changed = await batch.applyLimit(shorter.id)
+        run = try XCTUnwrap(changed)
+        XCTAssertEqual(run.preview.rows.map(\.caseID), ["INV-205"])
+        // A higher limit brings a row back, but never the one the person skipped.
+        book.keep(AmountLimit(unit: "€", value: 5000))
+        changed = await batch.applyLimit(run.id)
+        run = try XCTUnwrap(changed)
+        XCTAssertEqual(run.preview.rows.map(\.caseID), ["INV-205", "INV-206"])
+        XCTAssertNil(run.preview.leftOutLine)
+        // Nothing left to offer: the review ends.
+        book.keep(AmountLimit(unit: "€", value: 1))
+        changed = await batch.applyLimit(run.id)
+        XCTAssertNil(changed)
+        let pending = await batch.pendingReviewID
+        XCTAssertNil(pending)
+    }
+
+    func testAnAmountThatCannotBeComparedIsLeftToThePerson() async throws {
+        let rows = [docs[0], ["INV-205", "Fern Press", "$620.00"], ["INV-206", "Ochre Paper", "open"],
+                    ["INV-207", "Studio Eight", "€948.00"]]
+        let batch = TableBatch(table: log(), source: source(rows), key: "Invoice",
+                               limit: { AmountLimit(unit: "€", value: 1000) })
+        let run = await batch.prepare()
+        XCTAssertEqual(run?.preview.rows.map(\.caseID), ["INV-207"])
+        XCTAssertEqual(run?.preview.leftOutLine, "INV-205, INV-206 left for you: couldn’t compare the amount.")
+    }
+
+    func testAFailedSaveKeepsTheOffer() async throws {
+        let batch = TableBatch(table: log(), source: source(), key: "Invoice")
+        let prepared = await batch.prepare()
+        let run = try XCTUnwrap(prepared)
+        let reply = await batch.respond(to: try XCTUnwrap(Instruction("Leave rows over €1,000 to me", for: .table(run.id))),
+                                        today: day, keep: { _ in false })
+        XCTAssertEqual(reply, .unavailable)
+        let pending = await batch.pendingReviewID
+        XCTAssertEqual(pending, run.id)
+    }
+
+    func testRulesAndRunsSurviveARestartAndStayPrivate() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let rules = folder.appendingPathComponent("rules.json"), runs = folder.appendingPathComponent("runs.json")
+
+        XCTAssertTrue(RuleBook(url: rules).keep(AmountLimit(unit: "€", value: 1000)))
+        XCTAssertEqual(RuleBook(url: rules).limit, AmountLimit(unit: "€", value: 1000))
+        XCTAssertTrue(RuleBook(url: rules).forget())
+        XCTAssertNil(RuleBook(url: rules).rule)
+
+        let batch = TableBatch(table: log(), source: source(), key: "Invoice")
+        let prepared = await batch.prepare()
+        let run = try XCTUnwrap(prepared)
+        let finished = await batch.approve(run.id)
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        try TableRunBook(url: runs).put(TableRecord(id: "a", startedAt: start, run: run))
+        let book = TableRunBook(url: runs)
+        try book.put(TableRecord(id: "a", startedAt: start, run: try XCTUnwrap(finished)))
+        let saved = try XCTUnwrap(TableRunBook(url: runs).all.first)
+        XCTAssertEqual(TableRunBook(url: runs).all.count, 1)
+        XCTAssertEqual(saved.outcome, .done)
+        XCTAssertEqual(saved.verifiedCount, 3)
+        XCTAssertEqual(saved.table, "Invoice Log")
+        XCTAssertEqual(saved.document, "/tmp/P.numbers")
+        let mode = try FileManager.default.attributesOfItem(atPath: runs.path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o600)
+
+        try Data("broken".utf8).write(to: runs)
+        XCTAssertTrue(TableRunBook(url: runs).all.isEmpty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).contains { $0.contains("unreadable") })
+    }
+
+    func testAnswersToALessonUseTheBrainsOwnContract() async throws {
+        let http = FakeHTTP(replies: [(200, "{}"), (409, "{}")])
+        let api = LocalAPI(port: 8123, http: http)
+        let kept = await api.answer(learned: "learn-1", keep: true)
+        let refused = await api.answer(learned: "learn-1", keep: false)
+        XCTAssertTrue(kept)
+        XCTAssertFalse(refused)
+        let kinds = try http.requests.map { request -> String? in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/api/v1/outcome")
+            let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
+            XCTAssertEqual(body["learned_id"], "learn-1")
+            XCTAssertFalse(body["session_id"]?.isEmpty ?? true)
+            XCTAssertFalse(body["case_id"]?.isEmpty ?? true)
+            return body["kind"]
+        }
+        XCTAssertEqual(kinds, ["confirm_learning", "undo_learning"])
+    }
+}

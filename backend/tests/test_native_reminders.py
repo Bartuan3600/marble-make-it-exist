@@ -12,9 +12,11 @@ from unittest.mock import patch
 
 from backend.api.server import PipApp, create_server
 from backend.recall.diary import SessionDiary
+from backend.tests.test_watch import DEFINITE, PAID, Desk, FakeClock, drive, make_watcher, pause_after_typing
 from backend.watch import cli
+from backend.watch.axtext import TextResult
 from backend.watch.core import HttpPoster
-from backend.watch.offers import reminder_approval
+from backend.watch.offers import FeedServer, OfferBoard, reminder_approval
 
 
 class ReminderTests(unittest.TestCase):
@@ -198,24 +200,118 @@ class ReminderTests(unittest.TestCase):
         self.assertEqual(self.post(self.saved(approval))[0], 409)
         self.assertFalse(self.diary.reminder_pending("test-mail", "INV-204"))
 
+    def mail_offer(self):
+        desk, clock = Desk({"Inbox": DEFINITE}), FakeClock(1_000)
+        desk.show("Inbox", app="Mail")
+        api = HttpPoster(self.base)
+        board = OfferBoard(clock_s=lambda: clock.t / 1000, cancel=api.cancel, log=lambda _: None)
+        watcher, _, _ = make_watcher(desk, clock, apps=("Mail",), board=board, poster=api,
+                                     hint="Mail=invoice-follow-up", no_screenshots=True, cooldown_ms=20_000)
+        board.approve_reminder = reminder_approval(self.base, self.key, watcher.config.session_id)
+        feed = FeedServer(board, 0, on_act=watcher.on_feed_action, log=lambda _: None).start()
+        self.addCleanup(feed.stop)
+        drive(watcher, desk, clock, pause_after_typing() + [5000])
+        current = board.snapshot()["current"]
+        self.assertEqual(current["state"]["proposal"]["case_id"], "INV-204")
+        act = dict(action="accept", offer_id=current["offer_id"], revision=current["revision"])
+        return desk, clock, watcher, lambda: self.post(act, "/v1/act", port=feed.port)
+
+    def assert_no_approval(self, watcher, accept):
+        status, reply = accept()
+        self.assertEqual((status, reply.get("error")), (409, "stale"))
+        self.assertEqual(accept()[0], 409)
+        self.assertFalse(watcher.board.outcomes)
+        self.assertFalse(self.diary.reminder_pending(watcher.config.session_id, "INV-204"))
+        self.assertFalse(any(row["kind"] == "reminder_approved" for row in self.diary.all_entries()))
+
+    def test_slow_mail_switch_retires_offer_even_during_cooldown(self):
+        for paid in (PAID, PAID.replace("INV-118", "INV-204")):
+            with self.subTest(paid=paid):
+                desk, clock, watcher, accept = self.mail_offer()
+                drive(watcher, desk, clock, [0, 300, 600, 900])
+                self.assertIsNotNone(watcher.board.snapshot()["current"])
+                desk.text = paid
+                drive(watcher, desk, clock, range(1_200, 15_001, 300))
+                self.assertEqual(watcher.notice_count, 1)
+                self.assertIsNone(watcher.board.snapshot()["current"])
+                self.assertNotIn(watcher.config.session_id, self.app.executor.current)
+                self.assert_no_approval(watcher, accept)
+
+    def test_change_between_ticks_is_rechecked_before_approval(self):
+        desk, _, watcher, accept = self.mail_offer()
+        desk.text = PAID.replace("INV-118", "INV-204")
+        self.assert_no_approval(watcher, accept)
+        self.assertNotIn(watcher.config.session_id, self.app.executor.current)
+
+    def test_incomplete_read_of_identical_text_cannot_authorize(self):
+        _, _, watcher, accept = self.mail_offer()
+        watcher.read_text = lambda *_: TextResult(text=DEFINITE, stopped="time")
+        self.assert_no_approval(watcher, accept)
+
+    def test_switch_during_read_cannot_authorize(self):
+        desk, _, watcher, accept = self.mail_offer()
+
+        def switch(*args):
+            desk.app = "Other"
+            return TextResult(text=DEFINITE)
+
+        watcher.read_text = switch
+        self.assert_no_approval(watcher, accept)
+
+    def test_offer_expiring_during_read_cannot_authorize(self):
+        _, clock, watcher, accept = self.mail_offer()
+
+        def delayed(*args):
+            clock.t += 1_801_000
+            return TextResult(text=DEFINITE)
+
+        watcher.read_text = delayed
+        self.assert_no_approval(watcher, accept)
+
+    def test_offer_can_be_retired_while_approval_reads_mail(self):
+        _, _, watcher, accept = self.mail_offer()
+        reading, resume = threading.Event(), threading.Event()
+
+        def blocked(*args):
+            reading.set()
+            resume.wait(3)
+            return TextResult(text=DEFINITE)
+
+        watcher.read_text = blocked
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(accept)
+            try:
+                self.assertTrue(reading.wait(2))
+                self.assertEqual(watcher.board.retire_all("superseded"), 1)
+            finally:
+                resume.set()
+            self.assertEqual(result.result(timeout=3)[0], 409)
+        self.assert_no_approval(watcher, accept)
+
+    def test_different_window_with_same_title_and_text_cannot_authorize(self):
+        desk, _, watcher, accept = self.mail_offer()
+        desk.window_id += 1
+        self.assert_no_approval(watcher, accept)
+
+    def test_parked_offer_cannot_authorize_a_native_write(self):
+        desk, clock, watcher, accept = self.mail_offer()
+        desk.app = "Other"
+        drive(watcher, desk, clock, [100])
+        self.assertEqual(len(watcher.board.snapshot()["parked"]), 1)
+        self.assert_no_approval(watcher, accept)
+
     def test_watcher_forwarding_binds_the_original_revision(self):
-        class FakeMac:
-            def screen_recording_ok(self):
-                return False
-
-            def accessibility_ok(self):
-                return True
-
-            def idle_ms(self):
-                return 0
+        desk, clock = Desk({"Inbox": DEFINITE}), FakeClock(1_000)
+        desk.show("Inbox", app="Mail")
 
         logs = []
 
         def verify(watcher):
             feed = feeds[0]
             board = feed.board
-            proposal = HttpPoster(self.base)(dict(self.event, session_id=watcher.config.session_id))
-            board.publish(proposal, "Mail", "Invoice", "test", True)
+            watcher.async_post = False
+            watcher.clock_ms = clock
+            drive(watcher, desk, clock, pause_after_typing() + [5000])
             current = board.snapshot()["current"]
             act = dict(action="accept", offer_id=current["offer_id"], revision=current["revision"])
 
@@ -234,5 +330,7 @@ class ReminderTests(unittest.TestCase):
 
         feeds = []
         with patch("backend.watch.cli.Watcher.run", autospec=True, side_effect=lambda w, **kw: verify(w)):
-            self.assertEqual(cli.main(["--on", "--apps", "Mail", "--api", self.base, "--feed-port", "0"],
-                                      env=self.env, system_factory=FakeMac, on_feed=feeds.append, log=logs.append), 0)
+            self.assertEqual(cli.main(["--on", "--apps", "Mail", "--api", self.base, "--feed-port", "0",
+                                       "--hint", "Mail=invoice-follow-up", "--no-screenshots"],
+                                      env=self.env, system_factory=lambda: desk, on_feed=feeds.append,
+                                      log=logs.append), 0)

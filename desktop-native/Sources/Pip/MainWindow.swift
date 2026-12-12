@@ -1,0 +1,297 @@
+import PipCore
+import SwiftUI
+
+/// The app window: one cream surface, 760 x 600. It shows what Eti did and knows (StoryWindow.swift),
+/// Settings behind the small gear, or the first-start screen (Welcome.swift).
+/// Every line shows something real, or it is not there.
+struct MainWindow: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            bar
+            switch model.tab {
+            case .story:
+                StoryView(model: model)
+            case .welcome:
+                WelcomeView(model: model).frame(maxWidth: 460)
+            case .settings:
+                Text("Settings")
+                    .font(Theme.title)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, StoryView.side)
+                    .padding(.top, 10)
+                    .padding(.bottom, 12)
+                    .frame(maxWidth: 560, alignment: .leading)
+                SettingsView(model: model).frame(maxWidth: 560)
+            }
+        }
+        .frame(minWidth: 720, idealWidth: 760, maxWidth: 960, minHeight: 560, idealHeight: 600, maxHeight: 900)
+        .foregroundStyle(Theme.ink)
+        .ignoresSafeArea(.container, edges: .top)   // the bar is the title bar: the surface is one piece
+        .background(Theme.cream.ignoresSafeArea())
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refreshAccess()                   // back from System Settings: show the new state
+        }
+    }
+
+    /// The top strip beside the window's three buttons: the way back from Settings.
+    private var bar: some View {
+        HStack {
+            Spacer()
+            switch model.tab {
+            case .settings:
+                Button("Done") { model.tab = .story }
+                    .buttonStyle(EtiButtonStyle())
+                    .keyboardShortcut(.cancelAction)
+            case .story, .welcome:
+                EmptyView()
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 36)
+    }
+}
+
+/// One settings row: a label left, a value or a control right. No hairline: space keeps the rows apart.
+struct Line<Trailing: View>: View {
+    var label: String
+    var detail: String?
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label).font(Theme.body())
+                if let detail, !detail.isEmpty {
+                    Text(detail).font(Theme.small()).foregroundStyle(Theme.quietInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            trailing
+        }
+        .padding(.vertical, 7)
+        .frame(minHeight: 40)
+    }
+}
+
+extension Line where Trailing == Text {
+    init(_ label: String, value: String, detail: String? = nil) {
+        self.init(label: label, detail: detail) {
+            Text(value).font(Theme.body(.semibold))
+        }
+    }
+}
+
+struct QuietButton: View {
+    var title: String
+    var action: () -> Void
+
+    var body: some View {
+        Button(title, action: action)
+            .buttonStyle(EtiButtonStyle())
+    }
+}
+
+/// A small quiet word above a group of rows.
+struct SectionLabel: View {
+    var title: String
+
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        Text(title)
+            .font(Theme.small())
+            .foregroundStyle(Theme.quietInk)
+            .padding(.top, 14)
+            .padding(.bottom, 2)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A switch in Eti's honey, without its own label (the row names it).
+struct HoneySwitch: View {
+    var label: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Toggle(label, isOn: $isOn)
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .tint(Theme.honey)
+    }
+}
+
+// MARK: Settings, first part: watching, routines, what macOS allows
+
+/// The rows above the keys: is Eti watching (and what it needs to), the routines with their
+/// pause switch, the permissions with their real state, the login item, the first-start screen.
+struct SetupLines: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Line(label: model.watching ? "Watching" : "Paused", detail: watchingDetail) {
+                HoneySwitch(label: "Watching", isOn: $model.watching)
+                    .accessibilityHint("Turns Eti's watching on or off")
+            }
+            if let problem {
+                Line(label: problem.title, detail: problem.explain) {
+                    QuietButton(title: problem.button, action: problem.run)
+                }
+            }
+
+            SectionLabel("Routines")
+            ForEach(RoutineKind.allCases) { routine in
+                let paused = model.isPaused(routine)
+                Line(label: routine.title, detail: paused ? "Paused. It makes no offers." : routine.detail) {
+                    HoneySwitch(label: routine.title,
+                                isOn: Binding(get: { !model.isPaused(routine) }, set: { model.setPaused(!$0, routine) }))
+                        .accessibilityHint("Off pauses this routine")
+                }
+            }
+
+            SectionLabel("What macOS allows")
+            ForEach(PermissionKind.allCases) { kind in
+                Line(label: kind.name, detail: kind.detail(model.access)) {
+                    PermissionControl(model: model, kind: kind)
+                }
+            }
+
+            SectionLabel("This Mac")
+            Line(label: "Open at login", detail: model.loginNote) {
+                HoneySwitch(label: "Open at login",
+                            isOn: Binding(get: { model.opensAtLogin }, set: { model.setOpensAtLogin($0) }))
+            }
+            Line(label: "First start", detail: "What Eti watches, what it needs, what it does alone.") {
+                QuietButton(title: "Show") { model.tab = .welcome }
+            }
+            if model.demoMode {
+                Line(label: "Demo offer", detail: "A sample, not from a mail. It saves a real reminder only if you say yes.") {
+                    QuietButton(title: "Show it") { model.showDemoOffer() }
+                }
+            }
+            if let demo = model.routineDemo {
+                Line(label: "\(demo.kind.app) demo", detail: "Made-up items. Nothing is written anywhere.") {
+                    QuietButton(title: "Play it") { model.playRoutineDemo() }
+                }
+            }
+
+            SectionLabel("Apps and keys")
+        }
+        .onAppear { model.refreshAccess() }
+    }
+
+    private var watchingDetail: String {
+        guard model.watching else { return "Eti sees nothing." }
+        var apps: [String] = []
+        if !model.tableFillPaused { apps.append("Numbers") }
+        switch model.backend {
+        case .watching(let watched): if !model.remindersPaused { apps.append(watched) }
+        case .starting, .off: apps.append("\(model.watchedApps) is starting")
+        default: break
+        }
+        return apps.isEmpty ? "Both routines are paused." : apps.joined(separator: ", ")
+    }
+
+    private struct Problem {
+        var title: String
+        var explain: String
+        var button: String
+        var run: () -> Void
+    }
+
+    /// The mail watcher cannot run, and what the person can do about it.
+    private var problem: Problem? {
+        guard model.watching else { return nil }
+        switch model.backend {
+        case .needsAccessibility(let app):
+            // The name macOS shows in its list is the bundle's real name, whatever the app is called here.
+            let bundle = Bundle.main.bundleURL.deletingPathExtension().lastPathComponent
+            let name = app.isEmpty ? bundle : (app as NSString).lastPathComponent
+            return Problem(title: "\(model.watchedApps) needs Accessibility",
+                           explain: "It lets Eti read the window in front in the apps you allow. Turn \(name) on in the list, and Eti starts by itself.",
+                           button: "Open settings…") { model.openAccessibilitySettings() }
+        case .noRepo:
+            return Problem(title: "Eti cannot find its local brain",
+                           explain: "Etc. looks for the project folder with backend/ above the app, in PIP_REPO_ROOT, or where you point it.",
+                           button: "Choose folder…") { model.chooseRepo() }
+        case .serverStopped(let code):
+            return Problem(title: "The local brain stopped",
+                           explain: "It ended with code \(code). The log is in the Etc. data folder under logs.",
+                           button: "Start again") { model.startBackend() }
+        case .watcherStopped(let code):
+            return Problem(title: "The mail watcher stopped",
+                           explain: "It ended with code \(code). The log is in the Etc. data folder under logs.",
+                           button: "Start again") { model.startBackend() }
+        case .failed(let reason):
+            return Problem(title: "The mail watcher is not running", explain: reason,
+                           button: "Start again") { model.startBackend() }
+        case .off, .paused, .starting, .watching:
+            return nil
+        }
+    }
+}
+
+// MARK: Settings
+
+struct SettingsView: View {
+    @Bindable var model: AppModel
+    @State private var apps = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                SetupLines(model: model)
+                Line(label: "Eti may look at", detail: "App names, with commas. Changing this restarts the watcher.") {
+                    TextField("Mail", text: $apps)
+                        .textFieldStyle(.plain)
+                        .font(Theme.body())
+                        .padding(.horizontal, 9)
+                        .frame(width: 170, height: 26)
+                        .background(Theme.tint, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .onSubmit { model.setWatchedApps(apps); apps = model.watchedApps }
+                        .accessibilityLabel("Apps Eti may look at")
+                }
+                Line(PillKey.yes.meaning, value: "\(PillKey.yes.label) or click")
+                Line(PillKey.why.meaning, value: "\(PillKey.why.label) or hover")
+                Line(PillKey.waveOff.meaning, value: "\(PillKey.waveOff.label) or ×")
+                Line(label: "Listen after offers", detail: listenDetail) {
+                    Toggle("Listen after offers", isOn: $model.listenAfterOffers)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(Theme.honey)
+                }
+                if model.routineDemo?.script.voice?.micAvailable == true {
+                    Line(PillKey.speak.meaning, value: "\(PillKey.speak.label) or the mic chip · Demo",
+                         detail: "Hold, speak, let go. \(PillKey.waveOff.label) while holding forgets the words.")
+                }
+                ForEach(model.keyFailures, id: \.self) { failure in
+                    Line(failure, value: "Not working", detail: "Another app may hold this key. Click the pill instead.")
+                }
+                Line(label: "Your data", detail: model.paths.root.path) {
+                    QuietButton(title: "Show in Finder") { model.showDataFolder() }
+                }
+                Line(label: "Local brain", detail: model.repoRoot?.path ?? "Not found") {
+                    QuietButton(title: "Choose folder…") { model.chooseRepo() }
+                }
+                Text("The keys work only while the pill is on screen. Eti decides on this Mac only, skips password fields, and reads only the apps listed above.")
+                    .font(Theme.small()).foregroundStyle(Theme.quietInk).padding(.top, 16)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, StoryView.side)
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.never)
+        .onAppear { apps = model.watchedApps }
+    }
+
+    /// What the switch does. While `VoiceSetting.previewOnly` is set, also that nothing listens yet.
+    private var listenDetail: String {
+        let does = "When an offer appears, Eti listens for a few seconds so you can answer by voice. "
+            + "The pill shows a wave for as long as the microphone is on. Off: the microphone is never used."
+        return VoiceSetting.previewOnly ? does + " Not connected yet: only the voice demo uses it." : does
+    }
+}

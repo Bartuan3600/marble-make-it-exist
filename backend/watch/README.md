@@ -54,14 +54,13 @@ API's screen reader, which is off in mock mode (`no_readable_text`).
 Each offer is bound to its window (app + title), its case and a fingerprint of the window text
 at the notice. At most one is **current** (its window is in front and you are not typing there).
 
-- Leaving the window, or typing in it, **parks** the offer: hidden from the foreground, still in
+- Leaving the window, or typing in it, **parks** an ordinary offer: hidden from the foreground, still in
   the feed's `parked` list (newest first, at most 5).
 - Coming back to that window, or stopping typing, re-reads the window once. Same text: the offer
   is current again, with no new model call and no second notification. Changed text: it ends.
-- While an offer is current, its window is re-read once after each mouse or key input has
-  settled (600 ms). If a click shows other content (another case in the same window and title),
-  the offer ends at once: its revision gets `409`, even inside the notice cooldown. This sends no
-  extra notice. The cooldown still decides when the next one may go out.
+- A click may load a different message under the same title. The watcher checks the text after
+  input settles (600 ms) and when it reads again at the pause threshold. Changed text ends the
+  old offer even during the notice cooldown. No extra notice is sent.
 - When the contents change, an offer expires or the feed closes, the watcher also posts the
   proposal ID to the local `/api/v1/cancel` endpoint. A failed cancellation logs only the error
   type. The feed still refuses the old revision. The API must be reachable to revoke its ID.
@@ -71,8 +70,8 @@ at the notice. At most one is **current** (its window is in front and you are no
   cooldown, an unchanged window), and can be answered from the list until then.
 - An offer also ends when it is accepted or dismissed, after `--offer-max-age-s` (30 min), when
   more than 5 are parked (oldest first), or when the watcher quits (Ctrl-C or SIGTERM).
-- An answer that arrives after you left the window is kept as parked; an answer for an older
-  notice of a window that has a newer one is dropped.
+- An initial answer that arrives after you left the window stays parked. Accept is disabled
+  until the watcher has checked the source at least once. Corrections follow the stricter rules below.
 - Typing = a key press in the last 600 ms (`CGEventSourceSecondsSinceLastEventType`, key-down
   only; which key is never read). Mouse moves and clicks do not park.
 
@@ -105,11 +104,91 @@ as soon as `revision > after` (long-poll). A different `session` answers at once
              "routine_name": "Invoice follow-up", "pill_text": "...", "age_s": 80.0}]}
 ```
 
-`evidence_quote` is never in the feed (it quotes the window). `revision` at the top changes on
-every change (publish, park, un-park, end); an offer's own `revision` is fixed at publish.
+`evidence_quote` is never in the feed (it quotes the window). The top-level `revision` changes on
+publish, park, un-park, note reservation and end. Use it only to poll. An offer's own `revision`
+is fixed at publish.
+
+### Correct the current Reminder (#120, native client #121)
+
+1. **Why Monday?** Read `current.state.proposal.why` locally. Keep the same offer. Never post
+   an explanation request as a correction. The feed rejects notes starting with “why” or containing
+   a question mark without calling Recall.
+2. **Change the day.** Capture `current.offer_id` and `current.revision` when typing or recording
+   begins. Discard input if that binding changes. Send a single line of 1–280 characters to the
+   loopback feed as JSON, using the same request for typed text and a final transcript.
+
+   ```http
+   POST /v1/act
+   Content-Type: application/json
+
+   {"action":"note","offer_id":"offer-e41f56154b8c","revision":1,"user_note":"Make it Wednesday"}
+   ```
+
+   ```http
+   HTTP/1.1 202 Accepted
+   Content-Type: application/json
+
+   {"mode":"pending","offer_id":"offer-e41f56154b8c","revision":1}
+   ```
+
+3. **Wait for the feed.** Disable approval immediately. Keep polling `GET /v1/offer`. While
+   pending, the original ID and revision remain available for Stop, `state.mode` is `pending`
+   and `state.proposal` is `null`. A fast response may already have replaced this state.
+   A duplicate note, approval while pending, parked note or stale binding gets `409`. Refresh
+   and discard stale input. Never replay it against the next offer.
+4. **Review the replacement.** Check the same session, binding and window, a fresh offer ID,
+   revision and proposal ID, `state.mode == "offer"`, `proposal.kind == "offer"` and the
+   `followup-date` field. Show the new date. A clarification has `kind: "question"`, a prompt
+   in `why` and empty `ghost_fields`. Ask for a new note on that revision or dismiss it.
+   The feed rejects approval even if Recall retained the previous date.
+5. **Approve once.** Require a fresh click or keyboard action. A transcript cannot grant approval.
+   Send `accept` with the replacement's own ID and revision. Check HTTP 200, `forwarded: true`
+   and the matching proposal ID. A corrected approval with no API confirmation gets `502`.
+   The response records feedback only. The native app owns any save, read-back and Undo.
+
+**Stop during a correction** uses the pending binding. Clear local approval immediately.
+
+```json
+{"action":"dismiss","offer_id":"offer-e41f56154b8c","revision":1}
+```
+
+HTTP 200 with `mode: "dismissed"`, `stopped: true` and `forwarded: false` confirms local
+removal. The watcher waves off the case, requests cancellation by exact ID and discards late
+results, requesting cancellation of any returned replacement ID. A model call can keep running.
+If the response is lost, the watcher cannot revoke an ID it never saw. A native save that already
+started requires a separate result check. Never repeat a save because feedback failed.
+
+**Source checks.** Steering requires the local API, a current `schedule_followup` proposal with
+an explicit kind and a complete, nonempty Accessibility text read. The watcher rechecks the
+front window, process, case, text fingerprint and notice generation before posting and publishing,
+and again on current approval. It sends `user_note` with the original session, case, hints and
+`in_reply_to` set to the current proposal ID. Recall reuses the original evidence. The watcher
+sends no second message body or screenshot and keeps no transcript. It replaces the quoted
+note in the explanation. Existing Recall storage settings still apply.
+
+While pending, the watcher checks the source on each tick. A window or message switch, unreadable
+source, timeout (20 seconds or the earlier offer expiry), invalid response or shutdown ends the
+correction. Leaving the window ends a current corrected offer. Typing hides a corrected offer
+until the same source is verified again. Wait until it is current before submitting another note.
+
+**Run the fictional replay** from the repo root with no keys or desktop access.
+
+```bash
+python3 -m unittest backend.tests.test_watch_steering -v
+```
+
+The loopback tests use a fake window, the real feed and a mock-mode API with in-memory storage.
+With today fixed at 12 December 2026, INV-204 starts at Monday 14 December. “Make it Wednesday”
+returns `2026-12-16`. “One day later” on that replacement returns `2026-12-17`. The two earlier
+approvals get `409` and only the last approval is forwarded once. A separate test switches to
+INV-118 while the INV-204 response is delayed and checks that INV-118 stays live.
+
+### Answer an offer
 
 `POST /v1/act` with `{"action": "accept" | "dismiss", "offer_id": "...", "revision": <offer revision>}`
-(`waveOff` = `dismiss`, as in the Chrome receiver). Current or parked offers can be answered.
+(`waveOff` = `dismiss`, as in the Chrome receiver). Previously verified ordinary parked offers
+can still receive feedback. Native Reminder approval and corrected offers require a current,
+verified offer and a fresh check of the source message.
 An unknown or ended offer, a wrong revision or a second click is `409 {"error": "stale"}` and is
 not forwarded; a bad body is `400`. A valid answer ends the offer at once and is forwarded,
 before the feed replies, to `POST /api/v1/outcome` (`OutcomeEvent`: this run's `session_id`,
@@ -122,8 +201,9 @@ before the feed replies, to `POST /api/v1/outcome` (`OutcomeEvent`: this run's `
   (recorded locally only; `api_status` is `null` or `404`).
 - Any other API status -> `502 {"error": "api_rejected", "api_status": N}`.
 
-Only a `200` is recorded, and only then does dismiss wave the case off for this run (it goes into
-`waved_off_cases`). The answer is feedback only: the watcher never executes, saves or sends.
+Ordinary answers are recorded only on `200`. Dismiss waves off the case for this run
+(`waved_off_cases`). Stop while pending is handled locally as described above.
+The watcher never executes, saves or sends.
 
 Mapping to the Chrome receiver (desktop-shell PR #61): `current` is its view
 (`binding` = `session/case_id`, `revision`), `null` clears the pill, and `act(action, revision,
@@ -160,7 +240,7 @@ idle is under 600 ms (typing or moving). A cooldown separates two notices.
 
 A second pause in the same window fires again only if the user did something after the last
 notice and the window's fingerprint (hash of its AX text + focused control) changed. Otherwise
-it stays `already_fired`. Sitting idle never re-reads the window.
+it stays `already_fired`. A pending correction rechecks its source even while idle.
 
 At a moment it first reads the window's text through Accessibility: a walk of the focused
 window's tree (max depth 30, 2000 nodes, 150 ms, 4000 chars) that collects value, title and

@@ -1,0 +1,165 @@
+import Foundation
+
+/// Capture when editing begins. A note may only address that exact review.
+public enum ReviewTarget: Equatable, Sendable {
+    case table(TableRun.ID)
+    case mail(session: String, offer: String, revision: Int, proposal: String, binding: String, window: String)
+
+    public init?(snapshot: FeedSnapshot) {
+        guard !snapshot.closed, let item = snapshot.current, !snapshot.session.isEmpty,
+              !item.offerID.isEmpty, item.revision > 0, !item.proposal.proposalID.isEmpty,
+              !item.window.isEmpty, item.binding == snapshot.session + "/" + item.proposal.caseID,
+              PillOffer(feed: item) != nil || item.proposal.kind == "question" else { return nil }
+        self = .mail(session: snapshot.session, offer: item.offerID, revision: item.revision,
+                     proposal: item.proposal.proposalID, binding: item.binding, window: item.window)
+    }
+}
+
+/// A plain yes approves the review it was said to, through the host's key path (the same call as
+/// the yes key). A plain no declines it. Anything else is a question or a change.
+public struct Instruction: Sendable, Equatable {
+    public enum Intent: Equatable, Sendable {
+        case why, stop, approve, edit(String)
+    }
+    public let target: ReviewTarget
+    public let intent: Intent
+
+    /// Whole answers only: "yes, but …" is a change, "yes?" is not a yes.
+    static let handsFreeApprovals: Set<String> = [
+        "yes", "yes please", "yes do it", "yes go ahead", "yes all", "yes all of them",
+        "confirm", "approve", "save", "save it", "do it", "go ahead"
+    ]
+    static let approvals = handsFreeApprovals.union(["okay", "ok", "sure", "yep", "yeah"])
+    static func answer(_ text: String) -> String {
+        text.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".! "))
+            .split(whereSeparator: { $0 == " " || $0 == "," }).joined(separator: " ")
+    }
+    static let declines: Set<String> = ["no", "no thanks", "not now", "no not now", "nope", "stop", "cancel",
+                                        "stop now", "cancel this", "skip it", "skip this"]
+
+    public init?(_ text: String, for target: ReviewTarget) {
+        guard text.unicodeScalars.count <= 280,
+              !text.unicodeScalars.contains(where: {
+                  [.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+              }) else { return nil }
+        self.target = target
+        var line = text.trimmingCharacters(in: .whitespaces)
+        guard !line.isEmpty else { return nil }
+        let query = line.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))
+        if query == "why" || query.hasPrefix("why ") { intent = .why; return }
+        let plain = Self.answer(line)
+        if Self.declines.contains(plain) {
+            intent = .stop
+            return
+        }
+        if Self.approvals.contains(plain) {
+            intent = .approve
+            return
+        }
+        if let prefix = line.range(of: #"^(?:yes|ok|okay)[ ,]+but[ ,]+"#, options: [.regularExpression, .caseInsensitive]) {
+            line.removeSubrange(prefix)
+        }
+        guard !line.isEmpty else { return nil }
+        intent = .edit(line)
+    }
+}
+
+/// `.approve`: the yes was for this exact review and it can be approved now. `TableBatch` leaves the
+/// approval to the host (the yes key's path); `PillDriver` has already sent the yes key's event.
+public enum SteeringReply: Equatable, Sendable {
+    case explanation(String), approve, review(TableRun), pending, stopped, stale, unavailable
+}
+
+public extension TableBatch {
+    /// `keep` saves a limit the person just said ("Leave rows over €1,000 to me"); the same limit then
+    /// narrows this offer. false: it could not be saved, and the offer stays as it is.
+    func respond(to instruction: Instruction, today: DayDate,
+                 keep: @Sendable (AmountLimit) -> Bool = { _ in false }) -> SteeringReply {
+        guard case .table(let id) = instruction.target, let run = reviewForInput(id) else { return .stale }
+        if instruction.intent == .stop {
+            stop()
+            return .stopped
+        }
+        guard run.phase == .review else { return .stale }
+        switch instruction.intent {
+        case .why: return .explanation("The completed row for \(run.example) matched one source row and column order.")
+        case .approve: return canApproveByVoice(id) ? .approve : .unavailable
+        case .stop: return .stale
+        case .edit(let text):
+            if let limit = AmountLimit(phrase: text) {
+                guard keep(limit) else { return .unavailable }
+                return applyLimit(id).map(SteeringReply.review) ?? .stopped
+            }
+            guard let review = revise(id, { $0.edit(text, today: today) }) else { return .stale }
+            return .review(review)
+        }
+    }
+}
+
+private extension TablePreview {
+    /// Apply the complete request or none of it. Never guess which date field to change.
+    func edit(_ text: String, today: DayDate) -> TablePreview? {
+        var result = self
+        let line = text.lowercased().replacingOccurrences(of: "’", with: "'")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        let parts = line.components(separatedBy: " and ")
+        guard (1...2).contains(parts.count) else { return nil }
+        var narrowed = false, changedDate = false
+        for part in parts {
+            if ["skip the last one", "skip the last row", "skip the last", "skip last"].contains(part) {
+                guard !narrowed, result.rows.count > 1 else { return nil }
+                result.rows.removeLast()
+                narrowed = true
+            } else if part.hasPrefix("only the first ") {
+                let count = String(part.dropFirst("only the first ".count))
+                let words = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+                guard !narrowed, let n = words.firstIndex(of: count).map({ $0 + 1 }) ?? Int(count),
+                      n > 0, n < result.rows.count else { return nil }
+                result.rows = Array(result.rows.prefix(n))
+                narrowed = true
+            } else {
+                guard !changedDate, let prefix = ["use ", "make it ", "change the date to ", "set the date to "]
+                    .first(where: { part.hasPrefix($0) }),
+                      let date = today.resolve(String(part.dropFirst(prefix.count))) else { return nil }
+                let dates = headers.indices.filter { ["date", "due", "due date"].contains(headers[$0].lowercased()) }
+                guard dates.count == 1, let column = dates.first,
+                      rows.allSatisfy({ $0.values[column] != $0.caseID && DayDate(iso: $0.values[column]) != nil })
+                else { return nil }
+                for i in result.rows.indices { result.rows[i].values[column] = date.iso }
+                changedDate = true
+            }
+        }
+        return result
+    }
+}
+
+private extension DayDate {
+    func resolve(_ phrase: String) -> DayDate? {
+        if let exact = DayDate(iso: phrase), exact.iso > iso { return exact }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        guard let start = calendar.date(from: components) else { return nil }
+        let offset: Int
+        if ["tomorrow", "tomorrow's date"].contains(phrase) {
+            offset = 1
+        } else {
+            let days = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+            guard let day = days.firstIndex(of: phrase) else { return nil }
+            offset = (day + 8 - calendar.component(.weekday, from: start)) % 7
+            guard offset > 0 else { return nil }
+        }
+        guard let next = calendar.date(byAdding: .day, value: offset, to: start) else { return nil }
+        return DayDate(date: next, calendar: calendar)
+    }
+}
+
+extension FeedSnapshot {
+    func matches(_ target: ReviewTarget) -> Bool {
+        guard !closed else { return false }
+        if let pending, case .mail(let source, let id, let revision, _, let binding, let window) = target {
+            return source == session && pending.offerID == id && pending.revision == revision
+                && pending.binding == binding && pending.window == window
+        }
+        return target == ReviewTarget(snapshot: self)
+    }
+}

@@ -1,0 +1,361 @@
+import AppKit
+import Foundation
+import PipCore
+
+/// Where the tables live: one document, one sheet, its tables by name.
+struct TablePlace: Equatable, Sendable, Decodable {
+    let path: String
+    let sheet: String
+    let tables: [String]
+}
+
+/// One source table, the table the person types into, and the source's ID column.
+struct TablePair: Sendable {
+    let source: any TableReader
+    let table: any TableWriter
+    let key: String
+}
+
+/// How the watcher reaches the tables: the front Numbers document, or the made-up `--demo-table`.
+struct TableSource {
+    /// Look at all. For Numbers: only while Numbers is the front app.
+    var isActive: @MainActor () -> Bool
+    /// Blocking. Called off the main thread.
+    var locate: @Sendable () -> TablePlace?
+    /// Blocking. Called off the main thread, only when the place changed.
+    var pairs: @Sendable (TablePlace) -> [TablePair]
+}
+
+/// Finds the tables to watch and forwards every change to PipCore's engine (`TableBatch.observe`).
+///
+/// PipCore needs "a selected source, unique ID column and destination" and has no workbook discovery,
+/// so this is the thin glue that picks them, read-only, on the active sheet of the front saved Numbers
+/// document (`NumbersSource`):
+/// - the table to type into is the one table whose last row is empty;
+/// - every other table that reads cleanly and has no empty row is a source (at most three);
+/// - a source's key is its leftmost column whose values are all filled and unique.
+/// Nothing is offered for what was already there: the engine only answers a row typed while it watches.
+@MainActor
+final class TableWatcher {
+    private struct Watch {
+        let pair: TablePair
+        var batch: TableBatch
+    }
+
+    static let interval = 1.0
+    static let maxSources = 3
+
+    private let source: TableSource
+    private let routine: TableRoutine
+    private var task: Task<Void, Never>?
+    private var place: TablePlace?
+    private var watches: [Watch] = []
+    private var lastClassified = Date.distantPast
+    private var lostFront = false
+
+    /// The person's saved limit, read by the engine at every new offer.
+    private let limit: @Sendable () -> AmountLimit?
+
+    init(source: TableSource, routine: TableRoutine, limit: @escaping @Sendable () -> AmountLimit?) {
+        self.source = source
+        self.limit = limit
+        self.routine = routine
+        routine.onFinished = { [weak self] batch in self?.renew(batch) }
+    }
+
+    var isRunning: Bool { task != nil }
+
+    func start() {
+        guard task == nil else { return }
+        Log.write("tables: watching")
+        task = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.tick()
+                try? await Task.sleep(for: .seconds(Self.interval))
+            }
+        }
+    }
+
+    /// Pause Watching: forget the tables and any review that is only an offer. A run in progress finishes.
+    func stop() {
+        guard let task else { return }
+        task.cancel()
+        self.task = nil
+        place = nil
+        watches = []
+        routine.withdraw()
+        Log.write("tables: paused")
+    }
+
+    /// A finished run leaves its batch done. A fresh batch on the same tables can learn again.
+    private func renew(_ batch: TableBatch) {
+        guard let index = watches.firstIndex(where: { $0.batch === batch }) else { return }
+        let pair = watches[index].pair
+        let fresh = TableBatch(table: pair.table, source: pair.source, key: pair.key, limit: limit)
+        watches[index].batch = fresh
+        Task { _ = await fresh.observe() }   // the baseline: only rows typed from now on count
+    }
+
+    private func tick() async {
+        guard !routine.isBusy else { return }
+        guard source.isActive() else {
+            // The person looked away (to read the pill, a message, Terminal). The offer stays:
+            // a yes brings Numbers back to the front first, and the engine checks the exact
+            // document, sheet, table and cells again before it writes anything.
+            lostFront = true
+            return
+        }
+        lostFront = false
+        let locate = source.locate
+        let found = await Task.detached { locate() }.value
+        guard !Task.isCancelled, !routine.isBusy else { return }
+        if found != place || (watches.isEmpty && Date().timeIntervalSince(lastClassified) > 5) {
+            await settle(on: found)
+            return
+        }
+        for watch in watches {
+            if let review = await watch.batch.observe(), review.phase == .review {
+                Log.write("tables: review of \(review.preview.rows.count) row(s)")
+                routine.offer(review, from: watch.batch)
+            }
+        }
+        // The table changed under the review: the engine dropped it, so the pill drops it too.
+        // A correction or a rule may have replaced the review while the engine answered: ask about the
+        // one that is still on the pill, or a good offer would leave without a word.
+        if let id = routine.reviewID, let batch = routine.batch {
+            let pending = await batch.pendingReviewID
+            if pending != id, routine.reviewID == id { routine.withdraw() }
+        }
+    }
+
+    /// A new document, sheet or set of tables: pick the pairs again and take a baseline of each.
+    private func settle(on found: TablePlace?) async {
+        routine.withdraw()
+        place = found
+        lastClassified = Date()
+        guard let found else {
+            if !watches.isEmpty { Log.write("tables: none") }
+            watches = []
+            return
+        }
+        let pairs = source.pairs
+        let chosen = await Task.detached { pairs(found) }.value
+        guard place == found else { return }
+        watches = chosen.prefix(Self.maxSources).map { pair in
+            Watch(pair: pair, batch: TableBatch(table: pair.table, source: pair.source, key: pair.key, limit: limit))
+        }
+        Log.write("tables: \(found.tables.count) on the sheet, \(watches.count) source(s) to learn from")
+        for watch in watches { _ = await watch.batch.observe() }
+    }
+}
+
+// MARK: Numbers
+
+enum NumbersSource {
+    static let bundleID = "com.apple.Numbers"
+
+    static func make() -> TableSource {
+        TableSource(
+            isActive: { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleID },
+            locate: { locate() },
+            pairs: { pairs(at: $0) })
+    }
+
+    /// Names only: the front saved document, its active sheet and that sheet's tables. No cell is read here.
+    /// The path is always the open front document's own `file()`, never an assumed location: a
+    /// workbook saved to one folder may be open from another (for example iCloud).
+    static func locate() -> TablePlace? {
+        guard let data = run(script: locateScript), !data.isEmpty else { return nil }
+        return try? JSONDecoder().decode(TablePlace.self, from: data)
+    }
+
+    /// Reads each table once through PipCore's adapter (which refuses formulas, non-text cells,
+    /// locked or large tables) and picks the pairs. See `TableWatcher`.
+    static func pairs(at place: TablePlace) -> [TablePair] {
+        let file = URL(fileURLWithPath: place.path)
+        var read: [(doc: NumbersDocument, state: TableState)] = []
+        for name in place.tables.prefix(8) {
+            guard let doc = try? NumbersDocument(file: file, sheet: place.sheet, table: name),
+                  let state = try? doc.read() else { continue }
+            read.append((doc, state))
+        }
+        // The adapter refuses a table it cannot verify (formulas, a cell format it does not accept,
+        // locked, too large). Say how many, never which values.
+        let tried = min(place.tables.count, 8)
+        if read.count < tried { Log.write("tables: \(tried - read.count) of \(tried) could not be read by NumbersDocument") }
+        return choose(read.map { ($0.doc, $0.state) }).map { TablePair(source: $0.source, table: $0.table, key: $0.key) }
+    }
+
+    /// The choice itself, on what was read. Shared with the made-up tables of `--demo-table`.
+    static func choose<T: TableWriter>(_ tables: [(T, TableState)]) -> [(source: T, table: T, key: String)] {
+        func blank(_ row: [String]) -> Bool { row.allSatisfy(\.isEmpty) }
+        let targets = tables.filter { $0.1.rows.last.map(blank) == true }
+        guard targets.count == 1, let target = targets.first else { return [] }
+        return tables.compactMap { candidate in
+            let state = candidate.1
+            guard !state.rows.isEmpty, !state.rows.contains(where: blank), let key = key(of: state) else { return nil }
+            return (candidate.0, target.0, key)
+        }
+    }
+
+    /// The leftmost column whose values are all filled and unique (ignoring case): the IDs.
+    static func key(of state: TableState) -> String? {
+        state.headers.indices.first { column in
+            let values = state.rows.map { $0[column] }
+            let clean = values.allSatisfy { value in
+                guard let first = value.first, let last = value.last else { return false }
+                return !"=+-@".contains(first) && !first.isWhitespace && !last.isWhitespace
+            }
+            return clean && Set(values.map { $0.lowercased() }).count == values.count
+        }.map { state.headers[$0] }
+    }
+
+    private static let locateScript = #"""
+    function run() {
+        const app = Application('com.apple.Numbers')
+        if (!app.running() || !app.frontmost() || app.documents.length === 0) return ''
+        const doc = app.documents[0]
+        const file = doc.file()
+        if (!file) return ''
+        const sheet = doc.activeSheet()
+        return JSON.stringify({path: file.toString(), sheet: sheet.name(), tables: sheet.tables.name()})
+    }
+    """#
+
+    private static let problem = Problem()
+
+    /// osascript with a static script, nothing on the command line from a document. The first call
+    /// may wait for the person to answer macOS's "Etc. wants to control Numbers".
+    private static func run(script: String) -> Data? {
+        let process = Process()
+        let output = Pipe(), errors = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-l", "JavaScript", "-e", script]
+        process.standardOutput = output
+        process.standardError = errors
+        do { try process.run() } catch { return nil }
+        let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 60, execute: timeout)
+        defer { timeout.cancel() }
+        let data = try? output.fileHandleForReading.readToEnd()
+        let message = (try? errors.fileHandleForReading.readToEnd()).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            // -1743: macOS refused Apple Events to Numbers (Privacy & Security › Automation).
+            problem.report(message.contains("-1743") ? "not allowed to control Numbers (error -1743)"
+                                                     : "could not read Numbers (status \(process.terminationStatus))")
+            return nil
+        }
+        problem.report(nil)
+        return (data ?? Data()).filter { $0 != 0x0A }
+    }
+
+    /// Logs a problem once, and once again when it is gone.
+    private final class Problem: @unchecked Sendable {
+        private let lock = NSLock()
+        private var last: String?
+
+        func report(_ text: String?) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard text != last else { return }
+            last = text
+            Log.write("tables: " + (text ?? "Numbers readable"))
+        }
+    }
+}
+
+// MARK: --demo-table
+
+/// `--demo-table`: PipCore's real engine on two made-up tables in memory, without Numbers. A moment
+/// after start the made-up person types one example row; from there everything is the engine's:
+/// the review, the writes, the read-backs, Stop and Undo. Words after `=`, comma-separated:
+///     unverified  the second row reads back wrong, so the engine stops there ("couldn't verify")
+///     yes         the made-up person approves 3 s after the review appears (otherwise: ⌃⏎ or a click)
+///     stop        ... and presses Stop once the first row is verified
+///     undo        ... and presses Undo 2 s after the result
+///     invoices    the invoice tables of the sample workbook instead of the workshop
+///     rule        (with invoices) ... and first says "Leave invoices over €1,000 to me"
+enum MemoryTableDemo {
+    static func words(_ arguments: [String]) -> Set<String>? {
+        guard let flag = arguments.first(where: { $0 == "--demo-table" || $0.hasPrefix("--demo-table=") }) else { return nil }
+        return Set(flag.drop(while: { $0 != "=" }).dropFirst().split(separator: ",").map(String.init))
+    }
+
+    static func make(arguments: [String]) -> TableSource? {
+        guard let words = words(arguments) else { return nil }
+        let unverified = words.contains("unverified")
+        if words.contains("invoices") { return invoices(unverified: unverified) }
+        let path = "/Demo/Workshop.numbers"
+        let jobs = MemoryTable(TableState(documentID: path, sheet: "Workshop", table: "Jobs",
+                                          headers: ["Ticket", "Studio", "Lead"],
+                                          rows: [["K19", "Birch", "Ira"], ["J24", "Reed", "Asha"],
+                                                 ["N36", "Cedar", "Kim"], ["V58", "Aster", "Mika"]]))
+        let desk = MemoryTable(TableState(documentID: path, sheet: "Workshop", table: "Desk",
+                                          headers: ["Reference", "First", "Second"],
+                                          rows: Array(repeating: ["", "", ""], count: 4)),
+                               badRow: unverified ? 4 : nil)
+        let place = TablePlace(path: path, sheet: "Workshop", tables: ["Jobs", "Desk"])
+        // The made-up person types K19 with the two names swapped, a few seconds after the baseline.
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            desk.type(row: 0, ["K19", "Ira", "Birch"])
+        }
+        return TableSource(isActive: { true }, locate: { place },
+                           pairs: { _ in NumbersSource.choose([(jobs, jobs.snapshot), (desk, desk.snapshot)])
+                               .map { TablePair(source: $0.source, table: $0.table, key: $0.key) } })
+    }
+}
+
+extension MemoryTableDemo {
+    static let spokenRule = "Leave invoices over €1,000 to me"
+
+    private static func invoices(unverified: Bool) -> TableSource {
+        let path = "/Demo/Payables.numbers"
+        let headers = ["Invoice", "Vendor", "Amount"]
+        let inbox = MemoryTable(TableState(documentID: path, sheet: "Payables", table: "Invoices", headers: headers,
+                                           rows: [["INV-204", "Alder Studio", "€1,840.00"], ["INV-205", "Fern Press", "€620.00"],
+                                                  ["INV-206", "Ochre Paper", "€2,315.50"], ["INV-207", "Studio Eight", "€948.00"]]))
+        let log = MemoryTable(TableState(documentID: path, sheet: "Payables", table: "Invoice Log", headers: headers,
+                                         rows: Array(repeating: ["", "", ""], count: 5)),
+                              badRow: unverified ? 4 : nil)
+        let place = TablePlace(path: path, sheet: "Payables", tables: ["Invoices", "Invoice Log"])
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            log.type(row: 0, ["INV-204", "Alder Studio", "€1,840.00"])
+        }
+        return TableSource(isActive: { true }, locate: { place },
+                           pairs: { _ in NumbersSource.choose([(inbox, inbox.snapshot), (log, log.snapshot)])
+                               .map { TablePair(source: $0.source, table: $0.table, key: $0.key) } })
+    }
+}
+
+/// A table in memory with the adapter's rules: the whole snapshot must match before a row is replaced.
+final class MemoryTable: TableWriter, @unchecked Sendable {
+    private let lock = NSLock()
+    private var state: TableState
+    /// The physical row that reads back wrong (`--demo-table=unverified`).
+    private let badRow: Int?
+
+    init(_ state: TableState, badRow: Int? = nil) {
+        self.state = state
+        self.badRow = badRow
+    }
+
+    var snapshot: TableState { lock.withLock { state } }
+
+    func read() throws -> TableState { snapshot }
+
+    /// The made-up person's own typing.
+    func type(row: Int, _ values: [String]) {
+        lock.withLock { state.rows[row] = values }
+    }
+
+    func replace(row: Int, expected: TableState, with values: [String]) throws {
+        Thread.sleep(forTimeInterval: 0.6)   // about as long as Numbers takes, so the ticks can be seen
+        try lock.withLock {
+            guard state == expected, state.rows.indices.contains(row - 2) else { throw CocoaError(.fileWriteUnknown) }
+            state.rows[row - 2] = row == badRow ? values.reversed() : values
+        }
+    }
+}
