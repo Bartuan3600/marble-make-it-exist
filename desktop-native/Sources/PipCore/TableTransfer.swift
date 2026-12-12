@@ -2,7 +2,7 @@
 // standard library. The host chooses the tables and provides a civil day for dismissal.
 
 /// One saved, explicitly chosen document. Data rows exclude one header row.
-public struct TableState: Codable, Equatable, Sendable {
+public struct TableState: Codable, Hashable, Sendable {
     public let documentID: String
     public let sheet: String
     public let table: String
@@ -39,7 +39,7 @@ private struct CopyPattern {
     let rows: [TablePreview.Row]
     let first: Int
 
-    private static func safe(_ value: String) -> Bool {
+    fileprivate static func safe(_ value: String) -> Bool {
         guard let c = value.first, !"=+-@".contains(c), value.count <= 256,
               value.first?.isWhitespace == false, value.last?.isWhitespace == false else { return false }
         return value.unicodeScalars.allSatisfy {
@@ -47,7 +47,7 @@ private struct CopyPattern {
         }
     }
 
-    init?(source: TableState, target: TableState, key: String) {
+    init?(source: TableState, target: TableState, key: String, selected: String? = nil) {
         let width = target.headers.count
         let empty = [String](repeating: "", count: width)
         for t in [source, target] {
@@ -92,7 +92,10 @@ private struct CopyPattern {
                named != mapping[index] { return nil }
         }
 
-        let remaining = source.rows.filter { !used.contains($0[keyIndex]) }
+        let remaining = source.rows.filter {
+            let id = $0[keyIndex]
+            return !used.contains(id) && (selected == nil || selected == id)
+        }
         guard !remaining.isEmpty, remaining.count <= target.rows.count - first else { return nil }
         let end = String("ABCDEFGHIJKLMNOPQRSTUVWXYZ".prefix(width).suffix(1))
         var rows: [TablePreview.Row] = []
@@ -106,6 +109,78 @@ private struct CopyPattern {
         self.first = first
         self.example = last[anchor]
         self.rows = rows
+    }
+}
+
+/// Optional, read-only experiment. The host forwards selections only for a consented
+/// pair of tables. It cannot retrieve the prediction, approve it or save through this API.
+/// Only offsets and process-local hashes survive a call. Never use these hashes for writes.
+public struct TableShadow: Sendable {
+    public enum Outcome: Equatable, Sendable { case ignored, example, matched, different }
+    private struct Selection: Sendable {
+        let before, start, slot, sourceIndex, keyIndex: Int
+        let prediction: Int?
+    }
+    private var pending: Selection?
+    private var observed: (after: Int, start: Int)?
+
+    public init() {}
+
+    /// Cancel on unrelated activity. Discard the whole study when permission ends.
+    public mutating func interrupt() { pending = nil }
+
+    /// Physical row 2 is the first data row. A new selection replaces any older one.
+    public mutating func select(row: Int, key: String, source: any TableReader, target: any TableReader) {
+        pending = nil
+        guard row >= 2, let data = try? source.read(), let table = try? target.read(),
+              data.rows.indices.contains(row - 2), let k = data.headers.firstIndex(of: key),
+              data.rows.allSatisfy({ $0.count == data.headers.count }),
+              let slot = table.rows.firstIndex(of: Array(repeating: "", count: table.headers.count))
+        else { return }
+        let before = stamp(data, table, k)
+        // Prior entries, even perfect examples, cannot teach us without an observed change.
+        let start = observed.flatMap { $0.after == before ? $0.start : nil } ?? slot
+        var lesson = table
+        lesson.rows.removeFirst(start)
+        let id = data.rows[row - 2][k]
+        let prediction = CopyPattern(source: data, target: lesson, key: key, selected: id)?
+            .rows.first?.values.hashValue
+        pending = Selection(before: before, start: start, slot: slot, sourceIndex: row - 2,
+                            keyIndex: k, prediction: prediction)
+    }
+
+    /// Consume once. Reconstruct the prior empty slot to exclude any other change.
+    public mutating func readBack(source: any TableReader, target: any TableReader) -> Outcome {
+        guard let p = pending else { return .ignored }
+        pending = nil
+        guard let data = try? source.read(), let table = try? target.read(),
+              table.rows.indices.contains(p.slot) else { return .ignored }
+        let row = table.rows[p.slot]
+        var prior = table
+        prior.rows[p.slot] = Array(repeating: "", count: table.headers.count)
+        guard row.count == table.headers.count, row.allSatisfy(CopyPattern.safe),
+              stamp(data, prior, p.keyIndex) == p.before,
+              data.rows.indices.contains(p.sourceIndex), data.rows.allSatisfy({ $0.indices.contains(p.keyIndex) })
+        else { return .ignored }
+        let ids = data.rows.map { $0[p.keyIndex] }
+        let keys = Set(ids)
+        let anchors = row.filter(keys.contains)
+        guard keys.count == ids.count, anchors.count == 1 else { return .ignored }
+        // A different record is a miss too. Excluding it would inflate the score.
+        if anchors[0] != ids[p.sourceIndex] || p.prediction.map({ $0 != row.hashValue }) == true {
+            observed = nil
+            return p.prediction == nil ? .ignored : .different
+        }
+        observed = (stamp(data, table, p.keyIndex), p.start)
+        return p.prediction == nil ? .example : .matched
+    }
+
+    private func stamp(_ data: TableState, _ target: TableState, _ key: Int) -> Int {
+        var h = Hasher()
+        h.combine(data)
+        h.combine(target)
+        h.combine(key)
+        return h.finalize()
     }
 }
 
