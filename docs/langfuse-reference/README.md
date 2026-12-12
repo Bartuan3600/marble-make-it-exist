@@ -1,10 +1,20 @@
-# Langfuse challenge · Pip
+# Langfuse challenge · Etc.
 
 **Record one minute showing how Langfuse helped us understand or improve Pip.** The [organizer announcement](announcement.md) sets the length. The [original slides, PDF page 6](langfuse-hackathon.pdf#page=6) give two judging criteria, **fit to our problem** and **real improvement** to the app or UX. Cost tracking and failure analysis are examples. Pick the strongest evidence we have.
 
 [Original PDF](langfuse-hackathon.pdf) · [Announcement and setup prompts](announcement.md) · [Reproduce the evidence](verification.md) · [Marble deliverables](../marble-reference/event-and-judging.md#what-we-hand-in)
 
-## What we can show
+## Trace a table decision
+
+Run `python3 -m backend.telemetry.table_trial` at the repo root with Python 3 and `swiftc` on PATH. The [six checks](../../desktop-native/Tests/DecisionCheck.swift) use Etc.’s Swift engine, fictional records and temporary files. They run offline, even when keys are present.
+
+Start with **A cell changes during read-back**. Three rows were approved. An outside edit changed the second row before Etc. could verify it. Only the first row counted as verified. Undo cleared that row, preserved the edit and left the last row blank. Compare **A correction needs fresh approval** to see a change from three rows to two and the rejection of the old approval.
+
+To send a fresh trial to Langfuse, set `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `MOCK_MODE=false` for that command, leave `PIP_EXECUTOR` unset, and append `--publish-fictional`. Find the printed session under `etc-fictional`. A full run contains six traces, 33 child steps and 22 numeric scores computed by the trial. Each invocation creates a new run.
+
+For local diagnostics, launching the native app with `ETC_TRACE_TABLES=1` writes decision names, counts and one-based column positions to its console with a timestamp and random session ID. This is off by default. The exporter only runs its own fictional trial. It accepts no console logs, documents or audio. These checks cover file operations and typed corrections. They do not test Numbers automation or speech recognition.
+
+## Earlier payment checks
 
 A paid invoice should never prompt another payment follow-up. Pip once offered one because it spotted "Tuesday" in "We paid this on Tuesday, can you check?" A timing score of 1 only says the user was idle long enough. It tells us nothing about whether that offer made sense.
 

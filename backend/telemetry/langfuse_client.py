@@ -28,7 +28,8 @@ def _otel_trace_id(tid: str) -> str:
 class TelemetryClient:
     """Keep local observations in every mode. Export only live events with keys."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, environment: Optional[str] = None) -> None:
+        self.environment = environment
         self.public_key = os.environ.get("LANGFUSE_PUBLIC_KEY", "").strip()
         self.secret_key = os.environ.get("LANGFUSE_SECRET_KEY", "").strip()
         self.host = (os.environ.get("LANGFUSE_HOST", "").strip() or "https://cloud.langfuse.com").rstrip("/")
@@ -97,6 +98,8 @@ class TelemetryClient:
             try:
                 body = {"id": uuid.uuid4().hex, "traceId": _otel_trace_id(trace_id), "name": name,
                         "value": value, "dataType": "NUMERIC"}
+                if self.environment:
+                    body["environment"] = self.environment
                 if comment is not None:
                     body["comment"] = comment
                 self._put(("score", body))
@@ -125,6 +128,8 @@ class TelemetryClient:
         tname, sess = self._trace_ctx.get(tid, (None, None))
         sess = session_id or sess
         attrs = [("langfuse.observation.type", "span")]
+        if self.environment:
+            attrs.append(("langfuse.environment", self.environment))
         if tname:
             attrs.append(("langfuse.trace.name", tname))
         if sess:

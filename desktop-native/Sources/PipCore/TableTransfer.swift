@@ -169,6 +169,8 @@ private struct CopyPattern {
     let leftOut: [TablePreview.LeftOut]
     let columns: [TablePreview.Column]
     let first: Int
+    let mapping: [Int]
+    let examples: Int
 
     fileprivate static func safe(_ value: String) -> Bool {
         guard let c = value.first, !"=+-@".contains(c), value.count <= 256,
@@ -178,7 +180,8 @@ private struct CopyPattern {
         }
     }
 
-    init?(source: TableState, target: TableState, key: String, selected: String? = nil, limit: AmountLimit? = nil) {
+    init?(source: TableState, target: TableState, key: String, selected: String? = nil,
+          limit: AmountLimit? = nil, trace: TableDecision.Sink? = nil) {
         let width = target.headers.count
         let empty = [String](repeating: "", count: width)
         for t in [source, target] {
@@ -222,10 +225,16 @@ private struct CopyPattern {
             }
         }
         let mapping = candidates.compactMap { $0.count == 1 ? $0.first : nil }
-        guard mapping.count == width, Set(mapping).count == width, mapping[anchor] == keyIndex else { return nil }
+        guard mapping.count == width, Set(mapping).count == width, mapping[anchor] == keyIndex else {
+            if candidates.contains(where: { $0.count > 1 }) { trace?(.ambiguousColumns) }
+            return nil
+        }
         for (index, label) in target.headers.enumerated() {
             if let named = source.headers.firstIndex(where: { $0.lowercased() == label.lowercased() }),
-               named != mapping[index] { return nil }
+               named != mapping[index] {
+                trace?(.conflictingHeader)
+                return nil
+            }
         }
 
         var remaining: [[String]] = []
@@ -250,6 +259,8 @@ private struct CopyPattern {
         leftOut = left
         columns = mapping.indices.map { .init(source: source.headers[mapping[$0]], destination: target.headers[$0]) }
         self.first = first
+        self.mapping = mapping
+        self.examples = used.count
         self.example = last[anchor]
         self.rows = rows
     }
@@ -418,6 +429,20 @@ public struct TableRun: Equatable, Sendable {
 private enum TableError: Error { case changed }
 public enum TableUndo: Equatable, Sendable { case removed, refused, unverified }
 
+/// Diagnostics can carry counts and one-based column positions only. Keep table
+/// identities, example values, instructions and error descriptions out of this type.
+public enum TableDecision: Encodable, Sendable {
+    public typealias Sink = @Sendable (Self) -> Void
+    case ambiguousColumns, conflictingHeader
+    case offered(examples: Int, sourceColumns: [Int], rows: Int)
+    case revised(removedRows: Int, changedColumns: [Int], rows: Int)
+    case limitApplied(held: Int, rows: Int)
+    case clarification, approvalBlocked, dismissed
+    case approved(rows: Int), verified(row: Int), readbackMismatch(row: Int), writeUnverified(row: Int)
+    case stopped(verified: Int), finished(verified: Int)
+    case undone(rows: Int), undoRefused, undoUnverified
+}
+
 /// A session is scoped to an explicitly chosen source, key column and destination.
 /// The caller forwards changes to observe(). Merely opening the table produces no offer.
 public actor TableBatch {
@@ -431,12 +456,14 @@ public actor TableBatch {
     private var stopRequested = false
     private var dismissedOn: String?
     private let today: @Sendable () -> String
+    private let trace: TableDecision.Sink?
     /// The person's saved limit, asked for at every new offer.
     private let limit: @Sendable () -> AmountLimit?
 
     public init(table: any TableWriter, source: any TableReader, key: String,
                 limit: @escaping @Sendable () -> AmountLimit? = { nil },
-                today: @escaping @Sendable () -> String) {
+                trace: TableDecision.Sink? = nil, today: @escaping @Sendable () -> String) {
+        self.trace = trace
         self.today = today
         self.limit = limit
         self.table = table
@@ -477,8 +504,11 @@ public actor TableBatch {
         current = nil
         original = base
         inputs = data
+        // A watcher polls unchanged documents. Do not log the same hold on every poll.
+        let changed = trace != nil && (!requireNewRow || (sameInput && previous != nil && previous != base))
         guard dismissedOn != today(),
-              let pattern = CopyPattern(source: data, target: base, key: key, limit: limit()) else { return nil }
+              let pattern = CopyPattern(source: data, target: base, key: key, limit: limit(),
+                                        trace: changed ? trace : nil) else { return nil }
         if requireNewRow {
             guard sameInput, let previous, previous.sameTable(as: base),
                   previous.rows[pattern.first - 1].contains(""),
@@ -495,6 +525,11 @@ public actor TableBatch {
         preview.limit = limit()
         let run = TableRun(id: TableRun.ID(), phase: .review, preview: preview, example: pattern.example)
         current = run
+        trace?(.offered(examples: pattern.examples, sourceColumns: pattern.mapping.map { $0 + 1 },
+                        rows: preview.rows.count))
+        if !preview.leftOut.isEmpty {
+            trace?(.limitApplied(held: preview.leftOut.count, rows: preview.rows.count))
+        }
         return run
     }
 
@@ -518,6 +553,17 @@ public actor TableBatch {
         let updated = TableRun(id: .init(), phase: .review, preview: next ?? run.preview,
                                example: run.example, needsClarification: next == nil)
         current = updated
+        if let trace {
+            if let next {
+                let columns = next.headers.indices.filter { column in
+                    zip(run.preview.rows, next.rows).contains { $0.values[column] != $1.values[column] }
+                }
+                trace(.revised(removedRows: run.preview.rows.count - next.rows.count,
+                               changedColumns: columns.map { $0 + 1 }, rows: next.rows.count))
+            } else {
+                trace(.clarification)
+            }
+        }
         return updated
     }
 
@@ -547,6 +593,7 @@ public actor TableBatch {
         guard !preview.rows.isEmpty else { stop(); return nil }
         let updated = TableRun(id: .init(), phase: .review, preview: preview, example: run.example)
         current = updated
+        trace?(.limitApplied(held: preview.leftOut.count, rows: preview.rows.count))
         return updated
     }
 
@@ -556,6 +603,7 @@ public actor TableBatch {
         current = nil
         original = nil
         run.phase = .dismissed
+        trace?(.dismissed)
         return run
     }
 
@@ -568,14 +616,22 @@ public actor TableBatch {
     /// Call on user intervention or a change of source while a run is pending.
     public func stop() {
         stopRequested = true
-        if current?.phase == .review { current = nil; original = nil }
+        if current?.phase == .review {
+            current = nil
+            original = nil
+            trace?(.stopped(verified: 0))
+        }
     }
 
     @discardableResult
     public func approve(_ id: TableRun.ID, progress: @Sendable (TableRun) async -> Void = { _ in }) async -> TableRun? {
         guard var run = current, run.id == id, run.phase == .review, !run.needsClarification,
-              var expected = original, let inputs else { return nil }
+              var expected = original, let inputs else {
+            trace?(.approvalBlocked)
+            return nil
+        }
         stopRequested = false
+        trace?(.approved(rows: run.preview.rows.count))
         let clock = ContinuousClock.now
         for index in run.preview.rows.indices {
             if index > 0 && (stopRequested || Task.isCancelled) {
@@ -597,11 +653,14 @@ public actor TableBatch {
                 expected = live
                 original = live // Undo owns only the exact cells that passed readback.
                 run.preview.rows[index].state = .verified
+                trace?(.verified(row: index + 1))
                 await progress(run)
             } catch is CancellationError {
                 run.phase = .stopped
                 break
             } catch {
+                trace?(run.preview.rows[index].state == .written
+                       ? .readbackMismatch(row: index + 1) : .writeUnverified(row: index + 1))
                 run.preview.rows[index].state = .failed
                 run.phase = .failed(index + 1)
                 break
@@ -611,6 +670,9 @@ public actor TableBatch {
             let time = clock.duration(to: .now).components
             run.preview.elapsedMS = Int(time.seconds * 1000 + time.attoseconds / 1_000_000_000_000_000)
             run.phase = .done
+            trace?(.finished(verified: run.preview.verifiedCount))
+        } else if run.phase == .stopped {
+            trace?(.stopped(verified: run.preview.verifiedCount))
         }
         current = run
         return run
@@ -618,6 +680,18 @@ public actor TableBatch {
 
     /// Compare all owned rows before removing any. Keep unrelated cells exactly as read.
     public func undo(_ id: TableRun.ID) -> TableUndo {
+        guard let trace else { return undoRows(id) }
+        let savedCount = current?.preview.verifiedCount ?? 0
+        let result = undoRows(id)
+        switch result {
+        case .removed: trace(.undone(rows: savedCount))
+        case .refused: trace(.undoRefused)
+        case .unverified: trace(.undoUnverified)
+        }
+        return result
+    }
+
+    private func undoRows(_ id: TableRun.ID) -> TableUndo {
         guard let run = current, run.id == id, let base = original, run.preview.verifiedCount > 0 else { return .refused }
         if case .working = run.phase { return .refused }
         let empty = [String](repeating: "", count: base.headers.count)

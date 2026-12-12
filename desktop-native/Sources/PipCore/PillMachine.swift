@@ -79,7 +79,19 @@ public struct WhyCard: Equatable, Sendable {
 public extension TableBatch {
     init(table: any TableWriter, source: any TableReader, key: String,
          limit: @escaping @Sendable () -> AmountLimit? = { nil }) {
-        self.init(table: table, source: source, key: key, limit: limit, today: { DayDate(date: Date()).iso })
+        self.init(table: table, source: source, key: key, limit: limit, trace: Self.consoleTrace(),
+                  today: { DayDate(date: Date()).iso })
+    }
+
+    /// Local diagnostics only. The app does not need any Langfuse credentials.
+    private static func consoleTrace() -> TableDecision.Sink? {
+        guard ProcessInfo.processInfo.environment["ETC_TRACE_TABLES"] == "1" else { return nil }
+        let session = UUID().uuidString
+        return { decision in
+            let ms = Int(Date().timeIntervalSince1970 * 1000)
+            guard let data = try? JSONEncoder().encode(decision) else { return }
+            print("etc.table \(session) \(ms) \(String(decoding: data, as: UTF8.self))")
+        }
     }
 }
 
