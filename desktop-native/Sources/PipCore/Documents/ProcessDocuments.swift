@@ -81,8 +81,9 @@ public struct ProcessDocuments: TableReader {
         let text = text.precomposedStringWithCompatibilityMapping
         let plain = " \(KnownProcess.Field.plain(text)) "
         guard plain.contains(where: { $0 != " " }) else { return .failure(Problem(reason: "has no text")) }
-        guard process.documentPhrases.map(KnownProcess.Field.plain).contains(where: { !$0.isEmpty && plain.contains(" \($0) ") })
-        else { return .failure(Problem(reason: ProcessDocuments.otherKind)) }
+        // The same rules as for the open document, so that a reminder or a credit note next to it adds no row.
+        guard process.documentPhrases.map(KnownProcess.Field.plain).contains(where: { !$0.isEmpty && plain.contains(" \($0) ") }),
+              ProcessMatcher.isKind(process, text) else { return .failure(Problem(reason: ProcessDocuments.otherKind)) }
 
         let found = LabelledText(process).read(text)
         var values: [String] = []

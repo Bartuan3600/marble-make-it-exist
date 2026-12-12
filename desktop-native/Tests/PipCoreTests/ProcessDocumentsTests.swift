@@ -111,6 +111,35 @@ final class ProcessDocumentsTests: XCTestCase {
 
     // MARK: Files that do not fit
 
+    /// They all have a number, a supplier, a date and an amount, and name an invoice.
+    func testLookAlikesNextToAnInvoiceAddNoRow() throws {
+        let body = ["Supplier: Birch Office", "Date: 3 December 2026", "Amount: €20.00"]
+        let files = try [
+            pdf("invoice.pdf", ["Birch Office", "Invoice", "Invoice no.: B-1"] + body),
+            pdf("proforma.pdf", ["Birch Office", "Proforma Invoice", "Invoice no.: B-2"] + body),
+            pdf("credit.pdf", ["Birch Office", "Credit Note", "Invoice no.: B-3"] + body + ["For a returned item on your invoice."]),
+            pdf("reminder.pdf", ["Birch Office", "Payment Reminder", "Invoice no.: B-4"] + body + ["This invoice is overdue."]),
+            pdf("second.pdf", ["Birch Office", "2nd Reminder", "Invoice no.: B-5"] + body + ["This invoice is overdue."]),
+            pdf("cancelled.pdf", ["Birch Office", "Invoice no.: B-6"] + body + ["This document cancels our invoice B-1."]),
+            pdf("storno.pdf", ["Birch Office", "Stornorechnung", "Rechnungsnr.: B-7"] + body + ["Zur Rechnung B-1"]),
+        ]
+        let process = try XCTUnwrap(ProcessLibrary.all.first { $0.id == "supplier-invoices" })
+        let reading = try ProcessDocuments(process: process, files: files).reading()
+        XCTAssertEqual(reading.rows.map(\.values), [["B-1", "Birch Office", "2026-12-03", "€20.00"]])
+        XCTAssertEqual(Set(reading.skipped.map(\.reason)), [ProcessDocuments.otherKind])
+        XCTAssertEqual(reading.skipped.count, 6)
+    }
+
+    /// Eti knows what it is, but a row needs a number. None is made up, and the file is named.
+    func testAStatementWithoutANumberAddsNoRow() throws {
+        let file = try pdf("a.pdf", ["Commission statement", "Insurer: Nordlicht", "Broker: Elm Partners", "Policy number: P-77",
+                                     "Period: November 2026", "Commission: €5.00"])
+        let process = try XCTUnwrap(ProcessLibrary.all.first { $0.id == "commission-statements" })
+        let source = try ProcessDocuments(process: process, files: [file])
+        XCTAssertEqual(source.reading().skipped.map(\.reason), ["no Statement"])
+        XCTAssertThrowsError(try source.read())
+    }
+
     func testTheSameNumberTwiceLeavesBothOut() throws {
         let a = try pdf("a.pdf", good), b = try pdf("b.pdf", good.map { $0.replacingOccurrences(of: "COM-1", with: "com-1") })
         let c = try pdf("c.pdf", good.map { $0.replacingOccurrences(of: "COM-1", with: "COM-2") })
