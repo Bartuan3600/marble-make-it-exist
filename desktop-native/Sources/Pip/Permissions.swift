@@ -148,7 +148,7 @@ enum RoutineKind: String, CaseIterable, Identifiable {
     /// From where to where, and that it asks first. Nothing runs alone yet.
     var detail: String {
         switch self {
-        case .tableFill: return "You fill one row, Eti offers the rest · asks first"
+        case .tableFill: return "Saved routines can run after 3 verified runs"
         case .reminders: return "A mail names a pay date, Eti offers a reminder · asks first"
         }
     }

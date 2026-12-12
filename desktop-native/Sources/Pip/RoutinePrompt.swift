@@ -130,7 +130,10 @@ struct RoutinePrompt: View {
                 }
                 .frame(minHeight: 26)
                 HStack(spacing: 8) {
-                    if let heard { said(heard, size: 12) } else if canSay { small("Or say a new name.") }
+                    if let heard { said(heard, size: 12) } else {
+                        small("Auto after 3 verified runs")
+                            .help(canSay ? "Say a new name. Turn off automatic runs in Routines." : "Turn off automatic runs in Routines.")
+                    }
                     Spacer(minLength: 0)
                     // A quiet no. The result and Undo stay on the pill.
                     Button("Not now", action: scene.onWaveOff)

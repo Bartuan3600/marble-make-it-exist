@@ -93,7 +93,7 @@ struct RoutinesView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     PanelTitle("Eti can do now")
                     RoutineSwitches(model: model, detailed: true)
-                    Quiet("What is off makes no offers. Eti never acts without your yes.")
+                    Quiet("Saved Numbers routines can run automatically after 3 verified runs. You can turn this off below.")
                     HStack {
                         PanelTitle("Learned from you")
                         Spacer(minLength: 8)
@@ -344,7 +344,7 @@ private struct RoutineSwitches: View {
                             .buttonStyle(.plain)
                             .font(Theme.small(.semibold))
                     } else {
-                        Text(model.isPaused(kind) ? "Off" : "Always asks first").font(Theme.small(.medium))
+                        Text(model.isPaused(kind) ? "Off" : (kind == .tableFill ? "See each saved routine below" : "Always asks first")).font(Theme.small(.medium))
                     }
                 }
                 .padding(16)

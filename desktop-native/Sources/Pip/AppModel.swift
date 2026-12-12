@@ -1156,6 +1156,15 @@ final class AppModel {
         routineError = nil
     }
 
+    func setRoutineAutomatic(_ id: String, allowed: Bool) {
+        guard savedBook.setAutomatic(id, allowed: allowed) else {
+            routineError = "Could not change automatic runs. Check the switch before continuing."
+            return
+        }
+        reloadSavedNumbers()
+        tableRoutine.savedRulesChanged()
+    }
+
     func setRoutineCopies(_ id: String, allowed: Bool) {
         guard savedBook.setCopies(id, allowed: allowed) else {
             routineError = "Could not change which workbooks use this routine."
@@ -1247,6 +1256,8 @@ final class AppModel {
             ownRules = ownRuleBook.all
         }
         Log.write("rule saved")
+        savedBook.resetAllTrust()
+        reloadSavedNumbers()
         tableRoutine.limitChanged()
         return nil
     }
@@ -1255,6 +1266,8 @@ final class AppModel {
         guard ownRuleBook.forget(own.id) else { return }
         ownRules = ownRuleBook.all
         Log.write("own rule forgotten")
+        savedBook.resetAllTrust()
+        reloadSavedNumbers()
         tableRoutine.limitChanged()
     }
 
@@ -1268,6 +1281,8 @@ final class AppModel {
         guard ruleBook.forget() else { return }
         rule = nil
         Log.write("rule forgotten")
+        savedBook.resetAllTrust()
+        reloadSavedNumbers()
         tableRoutine.limitChanged()
     }
 
