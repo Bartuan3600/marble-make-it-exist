@@ -77,12 +77,27 @@ enum FrameCheck {
         done.dismissable = true
         looks.append(done)
 
-        let scene = PillScene()
-        let strip = HStack(alignment: .bottom, spacing: 16) {
-            ForEach(Array(looks.enumerated()), id: \.offset) { _, face in
+        // While rows are written: the pill says only how far it is.
+        var workingRows = routine(3)
+        workingRows.items[0].state = .verified
+        let working = PillLook(text: "Filling 2 of 3", accessory: .progress(step: 1, of: 3, stop: true), dog: .working,
+                               demo: false, routine: workingRows)
+
+        // Left: at rest. Right: the same look under the pointer.
+        let shown: [(String, PillLook)] = [("Offer", looks[0]), ("Working", working), ("Words heard", talking),
+                                           ("Save question", save), ("Result", done), ("Stopped", failed)]
+        func cell(_ face: PillLook, hovering: Bool) -> some View {
+            let scene = PillScene()
+            scene.face = face
+            scene.hovering = hovering
+            scene.resultRested = true
+            return HStack(alignment: .bottom, spacing: PillMetrics.gap) {
+                DogHead(state: face.dog, awake: false, solid: true, contrast: false, scale: PillMetrics.dogScale)
+                    .offset(y: PillMetrics.dogRest)
                 VStack(alignment: .leading, spacing: 12) {
                     if let prompt = face.prompt {
                         RoutinePrompt(prompt: prompt, scene: scene, solid: true, strong: false)
+                    } else if scene.hidesItemCard {
                     } else if let card = face.card {
                         RoutineCardView(routine: card, why: nil, proposes: face.proposes, runs: face.runs,
                                         solid: true, strong: false, fromRoutine: face.fromRoutine,
@@ -92,10 +107,30 @@ enum FrameCheck {
                         .fixedSize()
                         .modifier(PillSurface(solid: true, strong: false, shape: Capsule()))
                 }
+                .padding(.bottom, PillMetrics.pillLift)
+            }
+            .padding(.leading, PillMetrics.dogLeft)
+            .frame(width: 400, height: 250, alignment: .bottomLeading)
+            .clipped()                         // the screen's bottom edge cuts the chin
+            .background(Color(white: 0.86))
+        }
+        let strip = VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Text("At rest").frame(width: 400, alignment: .leading)
+                Text("Under the pointer").frame(width: 400, alignment: .leading)
+            }
+            .font(.system(size: 13, weight: .semibold))
+            ForEach(Array(shown.enumerated()), id: \.offset) { _, state in
+                HStack(spacing: 10) {
+                    cell(state.1, hovering: false)
+                        .overlay(alignment: .topLeading) { Text(state.0).font(.system(size: 11)).padding(6) }
+                    cell(state.1, hovering: true)
+                }
             }
         }
-        .padding(24)
-        .background(Color(white: 0.86))
+        .padding(16)
+        .background(Color.white)
+        .foregroundStyle(Color.black)
         .environment(\.colorScheme, .light)
         let renderer = ImageRenderer(content: strip)
         renderer.scale = 2

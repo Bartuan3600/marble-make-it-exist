@@ -50,6 +50,13 @@ final class PillController {
     /// How long a result's item card stays before it steps back, and the grace when the pointer leaves.
     static let cardRestSeconds = 1.5
     static let hoverGrace = 0.4
+    /// "Save as …?" waits this long for an answer. Then it is a Not now: the rows stay, nothing is
+    /// saved, and the question no longer holds the keys. The pointer on the pill pauses it; a name
+    /// being said starts it again.
+    static let saveSeconds = 10.0
+    private var saveAsked: RoutinePromptLook?
+    private var saveLeft = saveSeconds
+    private var saveTick = Date()
 
     init() {
         let host = FirstClickHostingView(rootView: PillRootView(scene: scene))
@@ -214,13 +221,34 @@ final class PillController {
         }
     }
 
+    /// Runs with the mouse poll. An unanswered "Save as …?" becomes a Not now.
+    private func countSaveQuestion() {
+        let now = Date()
+        defer { saveTick = now }
+        guard scene.pillOpen, let asked = scene.face?.prompt, case .save = asked else {
+            saveAsked = nil
+            return
+        }
+        if asked != saveAsked {
+            // A new question, or the words of a name are coming in: the full time again.
+            saveAsked = asked
+            saveLeft = Self.saveSeconds
+        } else if !scene.hovering, !scene.pressing {
+            saveLeft -= now.timeIntervalSince(saveTick)
+            if saveLeft <= 0 {
+                saveAsked = nil
+                scene.onWaveOff()   // on the save card this is "Not now" (AppModel: declineSave)
+            }
+        }
+    }
+
     private func trackMouse() {
         let mouse = NSEvent.mouseLocation
         // The head takes a click only while a finished routine is on the pill (a treat). The part of
         // the dog's box above the edge: the box is pushed down by `dogRest`.
         let dog = scene.dogFrame
         let head = scene.canReward && !dog.isEmpty
-            ? CGRect(x: dog.minX + 8, y: dog.minY + PillMetrics.dogRest, width: dog.width - 16,
+            ? CGRect(x: dog.minX + 6, y: dog.minY + PillMetrics.dogRest, width: dog.width - 12,
                      height: dog.height - PillMetrics.dogRest)
             : .zero
         let inside = scene.pillOpen && [scene.pillFrame, scene.cardFrame, scene.routineFrame, head].contains { frame in
@@ -243,6 +271,7 @@ final class PillController {
             scene.cardFrame = .zero
         }
         panel.ignoresMouseEvents = !(inside || scene.pressing)   // a held talk chip keeps the mouse until it lets go
+        countSaveQuestion()
         if inside != lastHover {
             lastHover = inside
             onHover(inside)
