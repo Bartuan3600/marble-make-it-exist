@@ -49,8 +49,8 @@ struct PipApp: App {
                 .tint(Theme.honey)               // the window's accent colour
                 .preferredColorScheme(.light)    // the surface is always cream with ink text
         }
-        .defaultSize(width: 460, height: 560)
-        .windowResizability(.contentSize)        // 460 to 560 wide; a wider frame from an older build shrinks
+        .defaultSize(width: 760, height: 600)
+        .windowResizability(.contentSize)        // 720 to 960 wide; a narrower frame from an older build grows
         .windowStyle(.hiddenTitleBar)
 
         MenuBarExtra {
@@ -69,6 +69,9 @@ struct MenuBarMenu: View {
     var body: some View {
         Toggle("Watching", isOn: $model.watching)
         Toggle("Listen after offers", isOn: $model.listenAfterOffers)
+        if let run = model.keptStory, run.canUndo {
+            Button("Undo: \(run.headline)") { model.undoRun() }
+        }
         if let last = model.lastUndoable {
             Button("Undo: \(last.summary)") { model.undo(last) }
         }

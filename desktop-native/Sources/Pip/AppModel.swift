@@ -37,6 +37,16 @@ final class AppModel {
     var tab: Tab = .story
     /// The current or latest run, as the window tells it. nil: no run yet.
     var story: RunStory?
+    /// When that run began, and its name in the saved list.
+    var storyID = ""
+    var storyDate = Date()
+    /// The last approved table run, with its Undo, also while a newer offer is asked.
+    var keptStory: RunStory?
+    var keptID = ""
+    /// Table fills on this Mac, newest first.
+    var tableRuns: [TableRecord] = []
+    /// The person's limit for table offers.
+    var rule: RuleBook.Rule?
     /// The first-start screen was read and "Start watching" pressed. Until then Eti watches nothing.
     var welcomed: Bool
     /// What macOS allows right now (first-start screen and Settings).
@@ -105,6 +115,8 @@ final class AppModel {
     @ObservationIgnored private var driver: PillDriver!
     @ObservationIgnored private var actions: ActionService!
     @ObservationIgnored private var book: ReceiptBook!
+    @ObservationIgnored private var runBook = TableRunBook(url: nil)
+    @ObservationIgnored private var ruleBook = RuleBook(url: nil)
     @ObservationIgnored private let store = EventKitReminderStore()
     @ObservationIgnored private let pill = PillController()
     @ObservationIgnored private let hotKeys = HotKeys()
@@ -155,6 +167,14 @@ final class AppModel {
 
         book = ReceiptBook(url: paths.receipts)
         receiptsProblem = book.loadProblem
+        if tableDemo {                            // made-up tables: nothing is saved, no app to bring forward
+            tableRoutine.bringFront = { true }
+        } else {
+            runBook = TableRunBook(url: paths.tableRuns)
+            ruleBook = RuleBook(url: paths.rules)
+        }
+        tableRuns = runBook.all
+        rule = ruleBook.rule
         actions = ActionService(target: ReminderTarget(store: store), book: book)
         driver = PillDriver(actions: actions) { [weak self] action, offer in
             guard let client = await self?.feedClient else { return .unknown("no feed") }
@@ -261,8 +281,10 @@ final class AppModel {
         let input = OfferInput(voice: MacVoice())
         input.listenAfterOffers = listenAfterOffers
         tableRoutine.input = input
+        let rules = ruleBook
+        tableRoutine.keepLimit = { rules.keep($0) }
         tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments) ?? NumbersSource.make(),
-                              routine: tableRoutine)
+                              routine: tableRoutine, limit: { rules.limit })
         syncTables()
         opensAtLogin = LoginItem.isOn
 
@@ -539,6 +561,10 @@ final class AppModel {
     private func playTableDemo(_ look: PillLook) {
         let routine = tableRoutine
         switch routine.stage {
+        case .review where tableDemoWords.contains("rule") && rule == nil:
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                if routine.stage == .review, self?.rule == nil { _ = self?.addRule(MemoryTableDemo.spokenRule) }
+            }
         case .review where tableDemoWords.contains("yes"):
             let id = routine.reviewID
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
@@ -627,19 +653,69 @@ final class AppModel {
     }
 
     private func tellTableStory() {
-        var told: RunStory?
-        if let latest = tableRoutine.latest {
-            told = RunStory(table: latest.run, undoing: tableRoutine.stage == .undoing, undone: latest.undone,
-                            note: latest.note, demo: tableDemo)
-        } else if story?.source != .table {
-            return
+        if rule != ruleBook.rule { rule = ruleBook.rule }   // a rule said on the pill
+        if let kept = tableRoutine.kept {
+            let told = RunStory(table: kept.run, undoing: tableRoutine.stage == .undoing, undone: kept.undone,
+                                note: kept.note, demo: tableDemo)
+            if keptStory != told { keptStory = told }
+            keptID = kept.id
+            let record = TableRecord(id: kept.id, startedAt: kept.startedAt, run: kept.run, undone: kept.undone)
+            if tableRuns.first(where: { $0.id == record.id }) != record {
+                do { try runBook.put(record) } catch { Log.write("table runs: not saved, \(type(of: error))") }
+                tableRuns = runBook.all
+            }
         }
-        if story != told { story = told }
+        if tableRoutine.stage == .review, let asked = tableRoutine.latest {
+            let told = RunStory(table: asked.run, undoing: false, undone: false, note: nil, demo: tableDemo)
+            if story != told { story = told }
+            storyID = "review"
+        } else if let keptStory {
+            story = keptStory
+            storyID = keptID
+            storyDate = tableRoutine.kept?.startedAt ?? Date()
+        } else if story?.source == .table {
+            story = nil
+        }
+    }
+
+    // MARK: The rule and the lessons
+
+    /// nil: saved. Otherwise one line that says what Eti can take.
+    func addRule(_ text: String) -> String? {
+        guard let limit = AmountLimit(phrase: text) else {
+            return "Eti knows one kind of rule so far: “Leave rows over €1,000 to me.”"
+        }
+        guard ruleBook.keep(limit) else { return "Eti couldn’t save that rule." }
+        rule = ruleBook.rule
+        Log.write("rule saved")
+        tableRoutine.limitChanged()
+        return nil
+    }
+
+    func forgetRule() {
+        guard ruleBook.forget() else { return }
+        rule = nil
+        Log.write("rule forgotten")
+        tableRoutine.limitChanged()
+    }
+
+    /// The person's answer to something the brain noticed in mail.
+    func answer(_ item: LearnedItem, keep: Bool) {
+        let sorry = "Eti’s local brain didn’t take that answer. Try again when Mail is watched."
+        guard let port = supervisor.apiPort else { historyNote = sorry; return }
+        Task {
+            let taken = await LocalAPI(port: port).answer(learned: item.id, keep: keep)
+            historyNote = taken ? nil : sorry
+            Log.write("lesson \(keep ? "kept" : "forgotten") \(taken ? "ok" : "refused")")
+            await loadRoutines()
+        }
     }
 
     private func tellDemoStory(_ look: PillLook?) {
         guard let routineDemo else { return }
         if let look, let told = RunStory(demo: look, kind: routineDemo.kind, stage: routineDemo.stage) {
+            if story?.source != .demo || told.phase == .asking { storyDate = Date() }
+            storyID = "demo"
             if story != told { story = told }
             return
         }
@@ -651,18 +727,9 @@ final class AppModel {
         }
     }
 
-    /// "Undo all" in the window: the same Undo as on the pill, with the engine's checks.
+    /// Undo in the window and the menu: the same Undo as on the pill, with the engine's checks.
     func undoRun() {
-        switch story?.source {
-        case .table: tableRoutine.undoLatest()
-        case .demo: routineDemo?.undo()
-        case nil: break
-        }
-    }
-
-    /// Opens the run's document in its app. No cell is selected.
-    func showRunDocument() {
-        if let url = story?.document { NSWorkspace.shared.open(url) }
+        if story?.source == .demo { routineDemo?.undo() } else { tableRoutine.undoLatest() }
     }
 
     /// "Start watching" on the first-start screen.

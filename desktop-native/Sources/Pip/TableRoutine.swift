@@ -30,6 +30,11 @@ final class TableRoutine {
     /// batch a fresh start. Not called after a wave-off: that answer holds for the day.
     var onFinished: (TableBatch) -> Void = { _ in }
 
+    /// Brings the tables' app forward before anything is written. `--demo-table` has no app to bring.
+    var bringFront: () async -> Bool = { await TableRoutine.bringNumbersFront() }
+    /// Saves a limit the person said while a review is up. false: it could not be saved.
+    var keepLimit: @Sendable (AmountLimit) -> Bool = { _ in false }
+
     private(set) var stage = Stage.off
     private(set) var batch: TableBatch?
     private var run: TableRun? {
@@ -44,6 +49,9 @@ final class TableRoutine {
     /// The newest run for the window. It stays after the pill left, with the batch that made it:
     /// that batch still holds the run, so Undo keeps working from the window.
     struct Latest {
+        /// Names the run in the saved list (`TableRunBook`).
+        let id = UUID().uuidString
+        let startedAt = Date()
         var run: TableRun
         let batch: TableBatch
         /// Undo removed the verified rows.
@@ -160,7 +168,7 @@ final class TableRoutine {
         voice = nil
         let id = review.id
         Task {
-            guard await Self.bringNumbersFront() else {
+            guard await self.bringFront() else {
                 // Nothing written: keep the same offer up, so a second ⌃⏎ (from Numbers) still works.
                 self.stage = .review
                 self.publish()
@@ -225,7 +233,7 @@ final class TableRoutine {
         step()
         publish()
         Task {
-            await Self.bringNumbersFront()
+            _ = await self.bringFront()
             let outcome = await batch.undo(done.id)
             guard self.stage == .undoing else { return }
             self.tell(outcome, about: done)
@@ -305,7 +313,7 @@ final class TableRoutine {
         if note.intent == .stop { return waveOff() }
         understood = Understood.face(note.intent)
         Task {
-            let reply = await batch.respond(to: note, today: DayDate(date: Date()))
+            let reply = await batch.respond(to: note, today: DayDate(date: Date()), keep: keepLimit)
             guard self.stage == .review, self.run?.id == shown.id else { return }
             switch reply {
             case .explanation:
@@ -328,6 +336,19 @@ final class TableRoutine {
                 self.understood = (.unclear, nil)
             }
             if let status = self.input?.status { self.heard(status) } else { self.publish() }
+        }
+    }
+
+    /// The rule changed in the window: the review on the pill follows it, with a new id and a fresh yes.
+    func limitChanged() {
+        guard stage == .review, let batch, let shown = run else { return }
+        Task {
+            let revised = await batch.applyLimit(shown.id)
+            guard self.stage == .review, self.run?.id == shown.id else { return }
+            guard let revised else { return self.leave(finished: false) }   // no row is left to offer
+            self.run = revised
+            self.input?.show(.table(revised.id))
+            self.publish()
         }
     }
 

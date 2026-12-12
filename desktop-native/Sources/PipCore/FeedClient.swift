@@ -208,7 +208,8 @@ public struct LearnedItem: Decodable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// The local brain's JSON API (backend/api/server.py). Only the two read-only routes the window shows.
+/// The local brain's JSON API (backend/api/server.py): the lists the window shows, and the
+/// person's answer about something the brain noticed in mail.
 public struct LocalAPI: Sendable {
     public let base: URL
     private let http: HTTPTransport
@@ -245,5 +246,19 @@ public struct LocalAPI: Sendable {
 
     public func learned() async throws -> [LearnedItem] {
         try JSONDecoder().decode([LearnedItem].self, from: try await get("api/v1/learned"))
+    }
+
+    /// "Yes" to a pending lesson, or "Forget" for any lesson. false: the brain did not take it.
+    public func answer(learned id: String, keep: Bool) async -> Bool {
+        var request = URLRequest(url: base.appendingPathComponent("api/v1/outcome"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 5
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode([
+            "session_id": "etc-window", "case_id": "window", "learned_id": id,
+            "kind": keep ? "confirm_learning" : "undo_learning",
+        ])
+        guard let (status, _) = try? await http.send(request) else { return false }
+        return status == 200
     }
 }

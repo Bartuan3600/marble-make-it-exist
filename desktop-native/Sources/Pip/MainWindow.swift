@@ -1,7 +1,7 @@
 import PipCore
 import SwiftUI
 
-/// The app window: one cream surface, 460 x 560. It shows the run's story (StoryWindow.swift),
+/// The app window: one cream surface, 760 x 600. It shows what Eti did and knows (StoryWindow.swift),
 /// Settings behind the small gear, or the first-start screen (Welcome.swift).
 /// Every line shows something real, or it is not there.
 struct MainWindow: View {
@@ -14,7 +14,7 @@ struct MainWindow: View {
             case .story:
                 StoryView(model: model)
             case .welcome:
-                WelcomeView(model: model)
+                WelcomeView(model: model).frame(maxWidth: 460)
             case .settings:
                 Text("Settings")
                     .font(Theme.title)
@@ -22,11 +22,11 @@ struct MainWindow: View {
                     .padding(.horizontal, StoryView.side)
                     .padding(.top, 10)
                     .padding(.bottom, 12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                SettingsView(model: model)
+                    .frame(maxWidth: 560, alignment: .leading)
+                SettingsView(model: model).frame(maxWidth: 560)
             }
         }
-        .frame(minWidth: 460, idealWidth: 460, maxWidth: 560, minHeight: 560, idealHeight: 560, maxHeight: 900)
+        .frame(minWidth: 720, idealWidth: 760, maxWidth: 960, minHeight: 560, idealHeight: 600, maxHeight: 900)
         .foregroundStyle(Theme.ink)
         .ignoresSafeArea(.container, edges: .top)   // the bar is the title bar: the surface is one piece
         .background(Theme.cream.ignoresSafeArea())
@@ -35,28 +35,16 @@ struct MainWindow: View {
         }
     }
 
-    /// The top strip beside the window's three buttons: the gear, or the way back.
+    /// The top strip beside the window's three buttons: the way back from Settings.
     private var bar: some View {
         HStack {
             Spacer()
             switch model.tab {
-            case .story:
-                Button { model.tab = .settings } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(Theme.quietInk)
-                        .frame(width: 28, height: 26)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut(",", modifiers: .command)
-                .help("Settings")
-                .accessibilityLabel("Settings")
             case .settings:
                 Button("Done") { model.tab = .story }
                     .buttonStyle(EtiButtonStyle())
                     .keyboardShortcut(.cancelAction)
-            case .welcome:
+            case .story, .welcome:
                 EmptyView()
             }
         }

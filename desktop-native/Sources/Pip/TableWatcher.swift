@@ -53,8 +53,12 @@ final class TableWatcher {
     private var lastClassified = Date.distantPast
     private var lostFront = false
 
-    init(source: TableSource, routine: TableRoutine) {
+    /// The person's saved limit, read by the engine at every new offer.
+    private let limit: @Sendable () -> AmountLimit?
+
+    init(source: TableSource, routine: TableRoutine, limit: @escaping @Sendable () -> AmountLimit?) {
         self.source = source
+        self.limit = limit
         self.routine = routine
         routine.onFinished = { [weak self] batch in self?.renew(batch) }
     }
@@ -87,7 +91,7 @@ final class TableWatcher {
     private func renew(_ batch: TableBatch) {
         guard let index = watches.firstIndex(where: { $0.batch === batch }) else { return }
         let pair = watches[index].pair
-        let fresh = TableBatch(table: pair.table, source: pair.source, key: pair.key)
+        let fresh = TableBatch(table: pair.table, source: pair.source, key: pair.key, limit: limit)
         watches[index].batch = fresh
         Task { _ = await fresh.observe() }   // the baseline: only rows typed from now on count
     }
@@ -116,8 +120,11 @@ final class TableWatcher {
             }
         }
         // The table changed under the review: the engine dropped it, so the pill drops it too.
-        if let id = routine.reviewID, let batch = routine.batch, await batch.pendingReviewID != id {
-            routine.withdraw()
+        // A correction or a rule may have replaced the review while the engine answered: ask about the
+        // one that is still on the pill, or a good offer would leave without a word.
+        if let id = routine.reviewID, let batch = routine.batch {
+            let pending = await batch.pendingReviewID
+            if pending != id, routine.reviewID == id { routine.withdraw() }
         }
     }
 
@@ -135,7 +142,7 @@ final class TableWatcher {
         let chosen = await Task.detached { pairs(found) }.value
         guard place == found else { return }
         watches = chosen.prefix(Self.maxSources).map { pair in
-            Watch(pair: pair, batch: TableBatch(table: pair.table, source: pair.source, key: pair.key))
+            Watch(pair: pair, batch: TableBatch(table: pair.table, source: pair.source, key: pair.key, limit: limit))
         }
         Log.write("tables: \(found.tables.count) on the sheet, \(watches.count) source(s) to learn from")
         for watch in watches { _ = await watch.batch.observe() }
@@ -267,6 +274,8 @@ enum NumbersSource {
 ///     yes         the made-up person approves 3 s after the review appears (otherwise: ⌃⏎ or a click)
 ///     stop        ... and presses Stop once the first row is verified
 ///     undo        ... and presses Undo 2 s after the result
+///     invoices    the invoice tables of the sample workbook instead of the workshop
+///     rule        (with invoices) ... and first says "Leave invoices over €1,000 to me"
 enum MemoryTableDemo {
     static func words(_ arguments: [String]) -> Set<String>? {
         guard let flag = arguments.first(where: { $0 == "--demo-table" || $0.hasPrefix("--demo-table=") }) else { return nil }
@@ -276,6 +285,7 @@ enum MemoryTableDemo {
     static func make(arguments: [String]) -> TableSource? {
         guard let words = words(arguments) else { return nil }
         let unverified = words.contains("unverified")
+        if words.contains("invoices") { return invoices(unverified: unverified) }
         let path = "/Demo/Workshop.numbers"
         let jobs = MemoryTable(TableState(documentID: path, sheet: "Workshop", table: "Jobs",
                                           headers: ["Ticket", "Studio", "Lead"],
@@ -293,6 +303,29 @@ enum MemoryTableDemo {
         }
         return TableSource(isActive: { true }, locate: { place },
                            pairs: { _ in NumbersSource.choose([(jobs, jobs.snapshot), (desk, desk.snapshot)])
+                               .map { TablePair(source: $0.source, table: $0.table, key: $0.key) } })
+    }
+}
+
+extension MemoryTableDemo {
+    static let spokenRule = "Leave invoices over €1,000 to me"
+
+    private static func invoices(unverified: Bool) -> TableSource {
+        let path = "/Demo/Payables.numbers"
+        let headers = ["Invoice", "Vendor", "Amount"]
+        let inbox = MemoryTable(TableState(documentID: path, sheet: "Payables", table: "Invoices", headers: headers,
+                                           rows: [["INV-204", "Alder Studio", "€1,840.00"], ["INV-205", "Fern Press", "€620.00"],
+                                                  ["INV-206", "Ochre Paper", "€2,315.50"], ["INV-207", "Studio Eight", "€948.00"]]))
+        let log = MemoryTable(TableState(documentID: path, sheet: "Payables", table: "Invoice Log", headers: headers,
+                                         rows: Array(repeating: ["", "", ""], count: 5)),
+                              badRow: unverified ? 4 : nil)
+        let place = TablePlace(path: path, sheet: "Payables", tables: ["Invoices", "Invoice Log"])
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            log.type(row: 0, ["INV-204", "Alder Studio", "€1,840.00"])
+        }
+        return TableSource(isActive: { true }, locate: { place },
+                           pairs: { _ in NumbersSource.choose([(inbox, inbox.snapshot), (log, log.snapshot)])
                                .map { TablePair(source: $0.source, table: $0.table, key: $0.key) } })
     }
 }

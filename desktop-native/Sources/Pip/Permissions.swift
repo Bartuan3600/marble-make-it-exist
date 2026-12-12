@@ -122,6 +122,14 @@ enum RoutineKind: String, CaseIterable, Identifiable {
         }
     }
 
+    /// The two words on the window's main page.
+    var short: String {
+        switch self {
+        case .tableFill: return "Fill table rows"
+        case .reminders: return "Invoice follow-ups"
+        }
+    }
+
     /// From where to where, and that it asks first. Nothing runs alone yet.
     var detail: String {
         switch self {

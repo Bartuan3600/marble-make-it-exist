@@ -77,8 +77,9 @@ public struct WhyCard: Equatable, Sendable {
 }
 
 public extension TableBatch {
-    init(table: any TableWriter, source: any TableReader, key: String) {
-        self.init(table: table, source: source, key: key, today: { DayDate(date: Date()).iso })
+    init(table: any TableWriter, source: any TableReader, key: String,
+         limit: @escaping @Sendable () -> AmountLimit? = { nil }) {
+        self.init(table: table, source: source, key: key, limit: limit, today: { DayDate(date: Date()).iso })
     }
 }
 
@@ -97,7 +98,7 @@ public extension TableRun {
             if needsClarification { return face("Which rows or date should I use?", .question, .none) }
             let why = WhyCard(what: "Fill \(count) in \(preview.destination)",
                               reason: "You just logged \(example) this way.",
-                              source: preview.verifiedRunCount.map { "Learned from \($0) verified runs" } ?? "")
+                              source: preview.leftOutLine ?? preview.verifiedRunCount.map { "Learned from \($0) verified runs" } ?? "")
             return face(n == 1 ? "Same for the last one?" : "Same for the other \(n)?", .offer, .key(yes: true), why)
         case .working(let i):
             return face("Row \(i) of \(n)", .working, .progress(step: preview.verifiedCount, of: n))
