@@ -15,12 +15,12 @@ import time
 import urllib.request
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
-from functools import partial
+from datetime import date
 from typing import Callable, Deque, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from backend.watch.axtext import TextBounds, TextResult, fingerprint, preview, want_screenshot
-from backend.watch.offers import content_fingerprint, outcome_verdict
+from backend.watch.offers import content_fingerprint, is_offer, outcome_verdict
 
 DEFAULT_PAUSE_MS = 2000  # rollouts: people pause ~2.58 s after reading; fire a bit earlier
 FLOOR_MS = 600  # below this the user is typing or moving: never fire
@@ -44,6 +44,35 @@ class WindowState:
     @property
     def key(self) -> Tuple[str, str]:
         return (self.app, self.title)
+
+
+@dataclass(frozen=True)
+class NoteSource:
+    """Binding of a readable desktop notice. Never keep its mail body or image."""
+    window: WindowState
+    seq: int
+    session_id: str
+    idle_ms: int
+    workflow_hint: str
+    routine_hint: str
+
+
+def reminder_date(result: dict) -> Optional[str]:
+    """Accept only the existing Reminder action with one canonical date, never a draft."""
+    if (not is_offer(result) or result.get("workflow_id") != "invoice-follow-up"
+            or result.get("action_type") != "schedule_followup" or result.get("requires_send_confirmation")
+            or result.get("kind") not in ("offer", "question")):
+        return None
+    fields = result.get("ghost_fields")
+    if not isinstance(fields, list) or len(fields) != 1 or not isinstance(fields[0], dict):
+        return None
+    value = fields[0].get("value")
+    if fields[0].get("field_id") != "followup-date" or not isinstance(value, str):
+        return None
+    try:
+        return value if date.fromisoformat(value).isoformat() == value else None
+    except ValueError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -266,7 +295,7 @@ def build_notice_event(
 
 def describe_event(event: Dict[str, object]) -> str:
     """One-line JSON without the screenshot body, window text or title (for dry-run and logs)."""
-    shown = {k: v for k, v in event.items() if k not in ("screenshot_b64", "window_title")}
+    shown = {k: v for k, v in event.items() if k not in ("screenshot_b64", "window_title", "user_note")}
     for key in ("visible_text", "case_title"):  # window text and titles can be private: lengths only
         if key in event:
             shown[key] = preview(str(event[key]))
@@ -550,7 +579,7 @@ class Watcher:
         focus = self.reader.focused(window.pid) if (window and allowed) else None
         self.steps.observe(window, allowed, focus)
         now = self.clock_ms()
-        self._guard_offer(window if allowed else None, now - max(0, idle), idle)
+        self._guard_offer(window if allowed else None, now - max(0, idle), idle, focus)
         case_id = ""
         if window and allowed:
             case_id = extract_case_id(window.title, self.regex) or fallback_case_id(window)
@@ -580,23 +609,6 @@ class Watcher:
                 self.board.invalidate(off["offer_id"], "content_changed")
         return content
 
-    def _verify_reminder(self, source: WindowState, off: dict) -> bool:
-        """Check the original window and message at approval, never the tick cache."""
-        with self._reader_lock:
-            try:
-                if self.read_text is None or self.read_window() != (source, True):
-                    return False
-                content = self.read_text(source.pid, self.config.text_bounds)
-                if (content.stopped or not content.text.strip()
-                        or content_fingerprint(content.text) != off["content_fp"]):
-                    return False
-                focus = self.reader.focused(source.pid)
-                case = pick_case_id(source.title, focus, content.text, self.regex) or fallback_case_id(source)
-                return (case == off["case_id"] and case not in self.waved_off
-                        and self.read_window() == (source, True))
-            except Exception:
-                return False
-
     def _typing(self, key: Optional[Tuple[str, str]]) -> bool:
         """A key press in the last FLOOR_MS (which key is never read). Needs reader.key_idle_ms."""
         if key is None or self.read_keys is None:
@@ -606,7 +618,8 @@ class Watcher:
         except Exception:
             return False
 
-    def _guard_offer(self, window: Optional[WindowState], last_input_ms: int, idle: int) -> None:
+    def _guard_offer(self, window: Optional[WindowState], last_input_ms: int, idle: int,
+                     focus: Optional[Tuple[str, str]]) -> None:
         """Every tick. Park the current offer when its window is left or typed in; when the user is
         back in a window with a parked offer (and not typing), check the content once: unchanged ->
         current again (no new model call); changed -> the offer ends.
@@ -621,41 +634,53 @@ class Watcher:
         self.board.park_unless(key, typing)
         if typing or key != self._checked:
             self._checked = None
-        if window is None or typing:
+        if window is None:
             return
         current = self.board.current_id
+        off = self.board.find(key)
+        if off and "pending_until" in off:
+            # Even a transient switch during inference retires this generation.
+            if not self._matches_source(off, window, self._read_content(window), focus):
+                self.board.invalidate(off["offer_id"], "content_changed")
+            return
+        if typing:
+            return
         if current is not None:  # park_unless kept it: its window is in front
             seen = self._offer_input_ms
             if idle < self.detector.floor_ms or (seen is not None and last_input_ms <= seen + INPUT_JITTER_MS):
                 return
             self._offer_input_ms = last_input_ms
-            self._check_current(window)
+            if off and off["offer_id"] == current and not self._matches_source(
+                    off, window, self._read_content(window), focus):
+                self.board.invalidate(current, "content_changed")
             return
-        if self._checked == key:
-            return
-        off = self.board.find(key)
-        if off is None:
+        if self._checked == key or off is None:
             return
         self._checked = key
         self._offer_input_ms = last_input_ms
-        if content_fingerprint(self._read_content(window).text) == off["content_fp"]:
+        if self._matches_source(off, window, self._read_content(window), focus):
             self.board.unpark(str(off["offer_id"]))
         else:
             self.board.invalidate(str(off["offer_id"]), "content_changed")
 
     def _on_result(self, event: Dict[str, object], result: Dict[str, object], seq: int, content_fp: str,
-                   source: Optional[WindowState] = None) -> None:
+                   source: Optional[NoteSource] = None) -> None:
         if result.get("decision") not in ("offer", "ask_mid_run") or not result.get("pill_text"):
             return  # held back / silent: nothing on screen
         key = (str(event.get("app") or ""), str(event.get("window_title") or ""))
-        if self._latest.get(key) != seq:
-            self.log(f"[watch] answer for {event['case_id']} dropped: that window has a newer notice")
+        if self._latest.get(key) != seq or self._seq != seq or result.get("case_id") != event["case_id"]:
+            self.log(f"[watch] answer for {event['case_id']} dropped: stale notice or different case")
             return
         if self.board is not None:
             # Published parked: the next tick re-reads the window once and shows the offer only if
             # its window is in front with the same content as at the notice.
-            verify = partial(self._verify_reminder, source) if source else None
-            if not self.board.publish(result, key[0], key[1], content_fp, front=False, verify=verify):
+            if result.get("action_type") != "schedule_followup":
+                source = None
+            elif not source or not reminder_date(result) or not result.get("proposal_id"):
+                self.board.cancel_proposal(result.get("proposal_id"))
+                return
+            if not self.board.publish(result, key[0], key[1], content_fp, front=False,
+                                      source=source, verify=self.verify_source if source else None):
                 return
             self._checked = None
         if self.notifier is not None:  # once per offer; un-parking never notifies again
@@ -664,11 +689,94 @@ class Watcher:
             except Exception as exc:  # a notification must never stop the loop
                 self.log(f"[notify] failed: {type(exc).__name__}")
 
+    def _matches_source(self, off: dict, window: WindowState, content: TextResult,
+                        focus: Optional[Tuple[str, str]]) -> bool:
+        if content_fingerprint(content.text) != off["content_fp"]:
+            return False
+        source = off["source"]
+        if not source:
+            return True  # other offers retain the original text-only binding
+        case = pick_case_id(window.title, focus, content.text, self.regex) or fallback_case_id(window)
+        return (source.seq == self._seq and source.session_id == self.config.session_id
+                and window == source.window and not content.stopped and bool(content.text.strip())
+                and case == off["case_id"] and case not in self.waved_off)
+
+    def verify_source(self, off: dict) -> bool:
+        """Do not reuse the previous tick's text. A switch may occur between ticks."""
+        with self._reader_lock:
+            try:
+                window, allowed = self.read_window()
+                if not allowed or window != off["source"].window:
+                    return False
+                content = self.read_text(window.pid, self.config.text_bounds)
+                focus = self.reader.focused(window.pid)
+                return self._matches_source(off, window, content, focus) and self.read_window() == (window, True)
+            except Exception:
+                return False
+
+    def on_feed_note(self, oid: str, revision: int, note: str) -> Tuple[int, dict]:
+        off = self.board.reserve_note(oid, revision)
+        if not off:
+            return 409, {"error": "stale", "revision": self.board.revision}
+        if not self.verify_source(off) or not self.board.pending(off):
+            self.board.invalidate(oid, "source_changed")
+            return 409, {"error": "stale", "revision": self.board.revision}
+        try:
+            threading.Thread(target=self._post_note, args=(off, note), daemon=True).start()
+        except RuntimeError:
+            self.board.invalidate(oid, "worker_unavailable")
+            return 503, {"error": "unavailable", "revision": self.board.revision}
+        return 202, {"mode": "pending", "offer_id": oid, "revision": revision}
+
+    def _post_note(self, off: dict, note: str) -> None:
+        source = off["source"]
+        original = off["proposal"]["proposal_id"]
+        event = dict(session_id=source.session_id, surface="desktop", app=source.window.app,
+                     workflow_hint=source.workflow_hint, case_id=off["case_id"], idle_ms=source.idle_ms,
+                     user_typing=False, user_note=note, in_reply_to=original)
+        if source.routine_hint:
+            event["routine_hint"] = source.routine_hint
+        pid = None
+        published = False
+        try:
+            if not self.board.pending(off):
+                return
+            result = self.poster(event)
+            pid = result.get("proposal_id")
+            if (not isinstance(pid, str) or not pid.strip() or pid == original or result.get("case_id") != off["case_id"]
+                    or not self.board.pending(off)):
+                return
+            day = reminder_date(result)
+            if not day:
+                return
+            # Recall quotes the note in why. For a question it also copies the old pill and date.
+            if result["kind"] == "question":
+                question = "Which day should I use for the follow-up?"
+                result = dict(result, why=question, pill_text=question, what="", ghost_fields=[])
+            else:
+                result = dict(result, why=f"You changed the follow-up date to {day}.")
+            with self._reader_lock:
+                if self.verify_source(off):
+                    published = self.board.replace_pending(off, result)
+        except Exception as exc:
+            self.log(f"[watch] correction failed: {type(exc).__name__}")
+        finally:
+            if not published:
+                self.board.invalidate(off["offer_id"], "correction_ended")
+                if isinstance(pid, str) and pid and pid != original:
+                    self.board.cancel_proposal(pid)
+
     def on_feed_action(self, status: int, body: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
         """Called by the feed (its own thread) after the board took a valid accept/dismiss.
         Forwards it to the API and returns the API's verdict for the feed caller (outcome_verdict).
         Records only; never executes. A refused answer changes nothing here."""
         case_id, mode = str(body.get("case_id") or ""), str(body.get("mode") or "")
+        if body.get("stopped"):
+            # The runner can already have replaced this id with an in-flight marker.
+            # Stop is local and immediate. The worker retires any later returned id.
+            self.wave_off(case_id)
+            threading.Thread(target=self.board.cancel_proposal, args=(body["proposal_id"],), daemon=True).start()
+            return 200, dict(body, forwarded=False, api_status=None)
         api_status: Optional[int] = None
         if self.outcome is not None:
             try:
@@ -683,6 +791,8 @@ class Watcher:
                 self.log(f"[feed] outcome not forwarded: {type(exc).__name__}")
         revision = self.board.revision if self.board is not None else 0
         verdict = outcome_verdict(api_status, body, revision)
+        if mode == "accepted" and body.get("corrected") and not verdict[1].get("forwarded") and verdict[0] == 200:
+            return 502, {"error": "unconfirmed", "revision": revision}
         if verdict[0] == 200 and mode == "dismissed":
             self.wave_off(case_id)  # same as a wave-off on the web desk: Pip leaves this case alone
         return verdict
@@ -703,7 +813,7 @@ class Watcher:
         content_fp = content_fingerprint(text)
         if self.board is not None:
             off = self.board.find(window.key)
-            if off is not None and off["content_fp"] == content_fp:
+            if off is not None and self._matches_source(off, window, content, focus):
                 self.board.unpark(str(off["offer_id"]))  # same window, same content: no new model call
                 self._checked = window.key
                 if self.config.verbose:
@@ -743,7 +853,11 @@ class Watcher:
         if self.poster is None:
             self.log("[dry-run] " + describe_event(event))
             return event
-        args = (event, seq, content_fp, None if content.stopped else window)
+        source = None
+        if text.strip() and not content.stopped:
+            source = NoteSource(window, seq, event["session_id"], event["idle_ms"],
+                                event["workflow_hint"], event.get("routine_hint", ""))
+        args = (event, seq, content_fp, source)
         if self.async_post:
             if not self._posting.acquire(blocking=False):
                 self.log("[watch] previous notice still in flight; skipped")
@@ -763,12 +877,12 @@ class Watcher:
             self.log("[watch] earlier offers ended: a newer notice replaces them at the API")
 
     def _post(self, event: Dict[str, object], seq: int, content_fp: str,
-              source: Optional[WindowState], release: bool) -> None:
+              source: Optional[NoteSource], release: bool) -> None:
         try:
             try:
                 result = self.poster(event)
             except Exception as exc:  # network, HTTP 4xx/5xx, bad JSON: never kill the loop
-                self.log(f"notice {event['case_id']} -> post failed: {type(exc).__name__}: {exc}")
+                self.log(f"notice {event['case_id']} -> post failed: {type(exc).__name__}")
                 return
             self.log(describe_decision(str(event["case_id"]), result))
             if isinstance(result, dict):

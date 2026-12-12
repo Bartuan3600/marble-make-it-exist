@@ -1002,6 +1002,14 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(b.publish(SILENT, *W, FP, front=True), "")
         self.assertEqual(b.revision, 0)
 
+    def test_parked_result_needs_first_source_check_before_approval(self):
+        b, _, _ = board()
+        oid = b.publish(OFFER, *W, FP, front=False)
+        rev = b.snapshot()["parked"][0]["revision"]
+        self.assertEqual(b.act("accept", oid, rev)[0], 409)
+        self.assertTrue(b.unpark(oid))
+        self.assertEqual(b.act("accept", oid, rev)[0], 200)
+
     def test_max_age_and_bounded_parked_list(self):
         b, clock, _ = board(max_age_s=1800, max_parked=2)
         first = b.publish(OFFER, *W, FP, front=False)
@@ -1400,7 +1408,7 @@ class Desk(TextSystem):
         self.app, self.title = app, title
 
 
-class ParkedOfferApiTests(unittest.TestCase):
+class WatchFeedFixture(unittest.TestCase):
     """Watcher + feed + real in-process PipApp (mock mode, in-memory diary) on loopback HTTP.
 
     Fake window reader only: no screen is read, nothing is opened, nothing executes."""
@@ -1417,6 +1425,8 @@ class ParkedOfferApiTests(unittest.TestCase):
         self.app = PipApp()
         self.app.recall.diary = SessionDiary(":memory:")
         self.app.recall.learning = LearningOverlay(":memory:")
+        self.addCleanup(self.app.store._conn.close)
+        self.addCleanup(self.app.recall.diary._conn.close)
         self.api = create_server(port=0, app=self.app)
         threading.Thread(target=self.api.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.addCleanup(self.api.server_close)
@@ -1436,7 +1446,8 @@ class ParkedOfferApiTests(unittest.TestCase):
                                         hint="TextEdit=invoice-follow-up", board=self.board,
                                         poster=self.poster, outcome=self.outcome)
         self.wlogs = wlogs
-        self.feed = FeedServer(self.board, 0, on_act=self.w.on_feed_action, log=self.logs.append).start()
+        self.feed = FeedServer(self.board, 0, on_act=self.w.on_feed_action, log=self.logs.append,
+                               on_note=self.w.on_feed_note, verify=self.w.verify_source).start()
         self.addCleanup(self.feed.stop)
 
     # -- helpers
@@ -1449,9 +1460,9 @@ class ParkedOfferApiTests(unittest.TestCase):
     def current(self):
         return self.board.snapshot()["current"]
 
-    def act(self, action, offer):
+    def act(self, action, offer, **extra):
         conn = http.client.HTTPConnection("127.0.0.1", self.feed.port, timeout=10)
-        body = json.dumps({"action": action, "offer_id": offer["offer_id"], "revision": offer["revision"]})
+        body = json.dumps({"action": action, "offer_id": offer["offer_id"], "revision": offer["revision"], **extra})
         conn.request("POST", "/v1/act", body=body, headers={"Host": f"127.0.0.1:{self.feed.port}",
                                                             "Content-Type": "application/json"})
         resp = conn.getresponse()
@@ -1484,6 +1495,8 @@ class ParkedOfferApiTests(unittest.TestCase):
                 continue  # titles live in the in-memory step list by design; window text never does
             self.assertNotIn(private, kept)
 
+
+class ParkedOfferApiTests(WatchFeedFixture):
     # -- the reported sequence
     def test_two_windows_parked_offer_is_retired_and_feed_reports_stale(self):
         self.start({"Fern letter.rtf": DEFINITE, "Alder letter.rtf": VAGUE})

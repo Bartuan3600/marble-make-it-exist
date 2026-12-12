@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from typing import Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from backend.watch.core import (
     DEFAULT_CASE_REGEX,
@@ -19,6 +20,7 @@ from backend.watch.core import (
     DEFAULT_MIN_TEXT_CHARS,
     DEFAULT_PAUSE_MS,
     FLOOR_MS,
+    LOOPBACK_HOSTS,
     HttpPoster,
     WatchConfig,
     Watcher,
@@ -174,7 +176,10 @@ def main(
     feed = None
     if board is not None:
         try:
-            feed = FeedServer(board, args.feed_port, on_act=watcher.on_feed_action, log=log).start()
+            local = urlsplit(base_url).hostname in LOOPBACK_HOSTS
+            feed = FeedServer(board, args.feed_port, on_act=watcher.on_feed_action, log=log,
+                              on_note=watcher.on_feed_note if local and not args.dry_run else None,
+                              verify=watcher.verify_source).start()
         except OSError as exc:
             log(f"Pip watch: cannot open the offer feed on 127.0.0.1:{args.feed_port} ({exc.strerror or exc})")
             return 2
