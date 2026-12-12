@@ -122,7 +122,7 @@ final class TableWatcher {
     private func makeBatch(_ pair: TablePair) -> TableBatch {
         TableBatch(table: pair.table, source: pair.source, key: pair.key,
                    savedRoutines: place?.path.lowercased().hasSuffix(".numbers") == true ? routine.savedRoutines : nil,
-                   limit: limit, names: names)
+                   discoverSavedKey: true, limit: limit, names: names)
     }
 
     /// A finished run leaves its batch done. A fresh batch on the same tables can learn again.
@@ -434,6 +434,8 @@ final class MemoryTable: TableWriter, @unchecked Sendable {
         self.badRow = badRow
     }
 
+    // The demo only writes these reversible, fictional rows in memory.
+    var allowsVoiceApproval: Bool { true }
     var snapshot: TableState { lock.withLock { state } }
 
     func read() throws -> TableState { snapshot }

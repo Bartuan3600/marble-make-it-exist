@@ -101,7 +101,8 @@ final class TableRoutine {
 
     /// Only for a real Numbers document: a saved file has no window, the demo has no app.
     private func showWork(_ text: String) {
-        guard run?.preview.destination.contains(".numbers › ") == true else { return }
+        guard let destination = run?.preview.destination, destination.contains(".numbers › "),
+              !destination.hasPrefix("/Demo/") else { return }
         frame.show(text, in: NumbersApp.ids)
     }
     private var note: PillLook?
