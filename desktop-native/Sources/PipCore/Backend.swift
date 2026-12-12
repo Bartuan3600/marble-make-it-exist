@@ -15,6 +15,7 @@ public struct AppPaths: Sendable {
     public var rules: URL { root.appendingPathComponent("rules.json") }
     public var ownRules: URL { root.appendingPathComponent("own-rules.json") }
     public var learnedRoutines: URL { root.appendingPathComponent("learned-routines.json") }
+    public var habits: URL { root.appendingPathComponent("habits.json") }
     public var diary: URL { root.appendingPathComponent("diary.sqlite") }
     public var learned: URL { root.appendingPathComponent("learned.json") }
     public var logs: URL { root.appendingPathComponent("logs", isDirectory: true) }

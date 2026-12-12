@@ -34,6 +34,9 @@ final class TableRoutine {
     /// batch a fresh start. Not called after a wave-off: that answer holds for the day.
     var onFinished: (TableBatch) -> Void = { _ in }
 
+    /// What the person said to an offer for known work: yes (every row was checked), no, or Undo.
+    var onAnswer: (KnownProcess, HabitBook.Answer) -> Void = { _, _ in }
+
     /// Brings the tables' app forward before anything is written. `--demo-table` has no app to bring.
     var bringFront: () async -> Bool = { await TableRoutine.bringNumbersFront() }
     /// Reads a spoken change the rules don't know. nil: no model is allowed or none answered.
@@ -65,7 +68,7 @@ final class TableRoutine {
         // the earlier run's Undo away.
         didSet {
             guard let run, let batch, stage != .off, stage != .review else { return }
-            if kept?.run.id == run.id { kept?.run = run } else { kept = Latest(run: run, batch: batch) }
+            if kept?.run.id == run.id { kept?.run = run } else { kept = Latest(run: run, batch: batch, process: process) }
         }
     }
     /// The newest run for the window. It stays after the pill left, with the batch that made it:
@@ -76,6 +79,8 @@ final class TableRoutine {
         let startedAt = Date()
         var run: TableRun
         let batch: TableBatch
+        /// The known work it was. nil: learned from a typed row.
+        var process: KnownProcess?
         /// Undo removed the verified rows.
         var undone = false
         /// The closing line of an Undo that left something to look at.
@@ -91,6 +96,8 @@ final class TableRoutine {
     /// The steps of work Eti recognised. nil: the offer comes from a row the person typed.
     private(set) var plan: PlanLook?
     private var process: KnownProcess?
+    /// The known work of the offer or run on the pill.
+    var offered: KnownProcess? { process }
     private var mailIsOpen = false
     /// Checked rows that already had their pause.
     private var paused = 0
@@ -133,7 +140,14 @@ final class TableRoutine {
     /// What Eti made of the last words, shown until the mic opens again.
     private var understood: (VoiceFace.Intent, String?)?
 
-    static let resultSeconds = PillMachine.doneSeconds
+    /// A finished result leaves by itself after this long. Undo stays in the window after that.
+    static let resultSeconds = 8.0
+    /// What a result still gets, at least, when the pointer leaves it.
+    static let resumeSeconds = 2.0
+    /// When the result on the pill leaves by itself. nil: no countdown runs (paused, or a question is up).
+    private var resultEnds: Date?
+    /// What was left of the countdown when the pointer came over the result.
+    private var resultLeft: Double?
     static let noteSeconds = PillMachine.shortSeconds
     static let nudgeSeconds = 6.0
 
@@ -148,11 +162,18 @@ final class TableRoutine {
         case .review: return voice?.micAvailable == true ? PillKey.basic + [.speak] : PillKey.basic
         case .result where candidate != nil:
             return voice?.micAvailable == true ? [.yes, .waveOff, .speak] : [.yes, .waveOff]
+        // A result: the wave-off key closes it, like its ×. The yes key is a treat after a good one.
+        case .result: return takesTreat ? [.yes, .waveOff] : [.waveOff]
         case .working: return PillKey.basic
         case .nudge: return [.waveOff]
         default: return []
         }
     }
+    /// A finished run is on the pill and nothing is asked: the yes key is a treat for Eti (Treat.swift).
+    /// Never while "Save as a routine?" is up: there the yes key saves.
+    var takesTreat: Bool { stage == .result && candidate == nil && run?.face.mood == .done }
+    /// Eti heard praise while the microphone was on anyway. UI only.
+    var onPraise: () -> Void = {}
     /// The talk key or the chip is held: the wave-off key then forgets the words instead.
     var isTalking: Bool { input?.holdingTalkKey == true }
 
@@ -333,6 +354,7 @@ final class TableRoutine {
                 guard closing == self.token, self.stage == .review, self.run?.id == id else { return }
                 guard let dismissed else { return self.leave(finished: false) }
                 self.wavedOff = true
+                if let process = self.process { self.onAnswer(process, .no) }
                 self.show(note: PillLook(dismissed.face))
             }
         case .working:
@@ -359,9 +381,15 @@ final class TableRoutine {
         case .review:
             publish()
         case .result:
-            // Naming has no timeout. The full Undo window starts when the person
-            // saves, declines, or moves away from a completed receipt.
-            if inside || candidate != nil { step() } else { leaveLater(Self.resultSeconds) }
+            // Naming has no timeout. The pointer only pauses a result's countdown: moving away
+            // goes on with what was left (at least `resumeSeconds`), never with the full time again.
+            if inside || candidate != nil {
+                if let resultEnds { resultLeft = max(0, resultEnds.timeIntervalSinceNow) }
+                resultEnds = nil
+                step()
+            } else {
+                leaveResultLater(max(Self.resumeSeconds, resultLeft ?? Self.resultSeconds))
+            }
         case .note, .nudge:
             if inside { step() } else { leaveLater(Self.noteSeconds) }
         case .off, .working, .undoing:
@@ -448,6 +476,7 @@ final class TableRoutine {
         switch outcome {
         case .removed:
             kept?.undone = true
+            if let process = kept?.process { onAnswer(process, .undo) }
             let unchecked = done.preview.rows.filter { $0.state == .failed || $0.state == .written }.map(\.range)
             kept?.note = unchecked.isEmpty ? nil : "Look at \(unchecked.joined(separator: ", "))."
         case .refused:
@@ -493,6 +522,10 @@ final class TableRoutine {
             switch note.intent {
             case .approve, .save: saveRoutine()
             case .name(let name): saveRoutine(named: name)
+            case .edit(let text) where Treat.isPraise(text):
+                // "Good boy": a treat. Nothing is saved or changed, and the save question stays.
+                onPraise()
+                listenAgain()
             case .edit(let text) where Instruction.mightDescribeRoutine(text, naming: true):
                 // A model can suggest a label, never persist it. The next Yes or
                 // Save applies only to the suggestion visibly attached to this result.
@@ -686,7 +719,7 @@ final class TableRoutine {
         input?.show(nil)
         voice = nil
         publish()
-        leaveLater(Self.resultSeconds)
+        leaveResultLater()
     }
 
     /// Stays on the verified result so saving (or declining) never takes Undo away.
@@ -702,10 +735,18 @@ final class TableRoutine {
         self.candidate = nil
         input?.show(nil)
         voice = nil
-        routineNotice = "Saved “\(chosen)”"
+        let saved = PillLook.savedPrefix + chosen + "”"
+        routineNotice = saved
         onRoutinesChanged()
         publish(nod: true)
-        leaveLater(Self.resultSeconds)
+        leaveResultLater()
+        // One line on the small card, then the card leaves. The result and Undo stay on the pill.
+        Task {
+            try? await Task.sleep(for: .seconds(Self.noteSeconds))
+            guard self.stage == .result, self.routineNotice == saved else { return }
+            self.routineNotice = nil
+            self.publish()
+        }
     }
 
     func savedRulesChanged() {
@@ -821,12 +862,13 @@ final class TableRoutine {
         candidate = savedRoutines != nil && result.preview.destination.lowercased().contains(".numbers › ")
             ? result.candidate : nil
         understood = nil
+        if result.phase == .done, let process { onAnswer(process, .yes) }
         publish(nod: nodNext)
         if candidate != nil {
             listen(for: result, cue: .saveRoutine)
         }
         nodNext = false
-        if candidate == nil { leaveLater(Self.resultSeconds) }
+        if candidate == nil { leaveResultLater() }
     }
 
     private func show(note look: PillLook) {
@@ -836,6 +878,20 @@ final class TableRoutine {
         stage = .note
         publish()
         leaveLater(Self.noteSeconds)
+    }
+
+    /// Starts a result's countdown. Under the pointer it waits: the time starts when the pointer leaves.
+    private func leaveResultLater(_ wait: Double? = nil) {
+        let seconds = wait ?? Self.resultSeconds
+        if hovering {
+            resultLeft = seconds
+            resultEnds = nil
+            step()
+        } else {
+            resultLeft = nil
+            resultEnds = Date().addingTimeInterval(seconds)
+            leaveLater(seconds)
+        }
     }
 
     private func leaveLater(_ seconds: Double) {
@@ -852,6 +908,8 @@ final class TableRoutine {
         let renew = finished && !wavedOff
         step()
         stage = .off
+        resultEnds = nil
+        resultLeft = nil
         dismissing = false
         proposed = nil
         candidate = nil
@@ -897,7 +955,10 @@ final class TableRoutine {
             var look = PillLook(run.face)
             if stage == .working, run.waitingForNumbers { look.text = "Waiting for Numbers…" }
             look.fromRoutine = run.fromRoutine
-            if stage == .result { look.skippedSummary = run.skippedSummary }
+            if stage == .result {
+                look.skippedSummary = run.skippedSummary
+                look.dismissable = true
+            }
             look.routineNotice = routineNotice
             if stage == .review, run.isRoutineCopy {
                 let spot = TableSpot(run.preview.destination)

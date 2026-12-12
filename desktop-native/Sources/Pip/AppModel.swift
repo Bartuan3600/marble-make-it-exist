@@ -47,6 +47,9 @@ final class AppModel {
     var tableRuns: [TableRecord] = []
     /// The table pairs the person taught by example, newest first.
     var learnedRoutines: [LearnedRoutine] = []
+    /// Work learned from rows the person typed from a document.
+    var habits: [Habit] = []
+    var learnsHabits = true
     /// The person's own sentences, newest first. Eti follows the ones that name something; the rest are notes.
     var ownRules: [OwnRule] = []
     /// The person's limit for table offers.
@@ -103,7 +106,7 @@ final class AppModel {
         }
     }
     var watchedApps: String
-    /// "Listen after offers": Eti listens by itself for a few seconds when an offer appears
+    /// "Listen after offers": Eti listens by itself while an offer is on screen
     /// (table reviews and reminder offers; the voice demo reads it too).
     var listenAfterOffers: Bool {
         didSet {
@@ -152,6 +155,7 @@ final class AppModel {
     private(set) var globalRules: [String] = []
     private(set) var routineError: String?
     @ObservationIgnored private var routineBook = RoutineBook(url: nil)
+    @ObservationIgnored private var habitBook = HabitBook(url: nil)
     @ObservationIgnored private var ownRuleBook = OwnRuleBook(url: nil)
     /// The run that last taught a routine. Each run teaches once, so a forgotten routine stays forgotten.
     @ObservationIgnored private var taughtBy: String?
@@ -232,6 +236,7 @@ final class AppModel {
             routineBook = RoutineBook(url: paths.learnedRoutines)
             savedBook = SavedRoutineBook(url: paths.learnedRoutines.deletingLastPathComponent()
                 .appendingPathComponent("saved-numbers.json"))
+            habitBook = HabitBook(url: paths.habits)
             ownRuleBook = OwnRuleBook(url: paths.ownRules)
         }
         tableRoutine.savedRoutines = savedBook
@@ -244,6 +249,7 @@ final class AppModel {
         tableRuns = runBook.all
         rule = ruleBook.rule
         refreshLearnedRoutines()
+        showHabits()
         ownRules = ownRuleBook.all
         actions = ActionService(target: ReminderTarget(store: store), book: book)
         driver = PillDriver(actions: actions) { [weak self] action, offer in
@@ -289,6 +295,8 @@ final class AppModel {
             case .machine: self.driver.send(.undo)
             }
         }
+        pill.scene.onReward = { [weak self] in self?.reward() }
+        tableRoutine.onPraise = { [weak self] in self?.reward() }
         pill.scene.onDropRow = { [weak self] item in
             guard let self, !self.teach.ownsPill, case .table = self.owner else { return }
             self.tableRoutine.leaveOut(item)
@@ -334,7 +342,7 @@ final class AppModel {
             switch self.owner {
             case .demo(let demo):
                 switch key {
-                case .yes: demo.accept()
+                case .yes: if demo.stage == .done { self.reward() } else { demo.accept() }
                 case .waveOff: if demo.isTalking { demo.talk(.cancel) } else { demo.waveOff() }   // while holding: forget the words
                 case .why: demo.toggleWhy()
                 case .speak: break
@@ -342,9 +350,11 @@ final class AppModel {
                 return
             case .table:
                 switch key {
-                case .yes: self.tableRoutine.accept()
+                case .yes: if self.tableRoutine.takesTreat { self.reward() } else { self.tableRoutine.accept() }
                 case .waveOff:
-                    if self.tableRoutine.isTalking { self.tableRoutine.talk(.cancel) } else { self.tableRoutine.waveOff() }
+                    if self.tableRoutine.isTalking { self.tableRoutine.talk(.cancel) }
+                    else if self.tableRoutine.candidate != nil { self.tableRoutine.declineSave() }   // the save card: Not now
+                    else { self.tableRoutine.waveOff() }
                 case .why: self.tableRoutine.toggleWhy()
                 case .speak: break
                 }
@@ -356,7 +366,7 @@ final class AppModel {
                 break
             }
             switch key {
-            case .yes: self.driver.send(.accept)
+            case .yes: if self.machineTakesTreat { self.reward() } else { self.driver.send(.accept) }
             case .waveOff: if self.mailVoice.isTalking { self.mailVoice.talk(.cancel) } else { self.driver.send(.waveOff) }
             case .why: self.driver.send(.toggleWhy)
             case .speak: break
@@ -422,7 +432,7 @@ final class AppModel {
         }
         tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments)
                                   ?? documentFiles.map(DocumentSource.make) ?? NumbersSource.make(),
-                              trail: trail, routine: tableRoutine, limit: { rules.limit }, names: { own.names }, isOff: { $0.fromRoutine == nil && routines.isOff($0) })
+                              trail: trail, routine: tableRoutine, limit: { rules.limit }, names: { own.names }, isOff: { $0.fromRoutine == nil && routines.isOff($0) }, habits: habitBook)
         connectTables()
         tell.onChange = { [weak self] look in self?.tellChanged(look) }
         tell.onTold = { [weak self] words in self?.tellEti(words) }
@@ -625,7 +635,7 @@ final class AppModel {
         let machine = driver.machine
         if machine.isVisible { tableRoutine.endNudge() }   // a real offer comes before a quiet line
         mailVoice.show(routineOnScreen == nil && !tableRoutine.isOnScreen && !tell.isOnScreen ? Self.voiceTarget(machine) : nil)
-        var look = machine.face.map(PillLook.init)
+        var look = machineLook
         if case .offer = machine.phase { look?.voice = mailVoice.face }
         guard machine.phase != before || pill.scene.face != look else { return }
         if machine.phase != before { Log.write("pill \(Self.name(machine.phase))") }
@@ -635,7 +645,7 @@ final class AppModel {
         var nod = false
         if case .offer = before, case .working = machine.phase { nod = true }
         pill.show(look, nod: nod)
-        setKeys(machine.keysActive ? PillKey.basic + (mailVoice.micAvailable ? [.speak] : []) : [])
+        setKeys(machineKeys(speak: mailVoice.micAvailable), plainEscape: machineShowsResult)
 
         // VoiceOver hears a new offer and every result once.
         if machine.phase != before, let look {
@@ -650,6 +660,42 @@ final class AppModel {
               let target = ReviewTarget(snapshot: feed),
               case .mail(_, shown.offerID, shown.revision, _, _, _) = target else { return nil }
         return target
+    }
+
+    /// A finished reminder is on the pill: the yes key is a treat for Eti. No offer is open then.
+    private var machineTakesTreat: Bool {
+        if case .done = driver.machine.phase { return driver.machine.face?.mood == .done }
+        return false
+    }
+
+    /// A reminder's result is on the pill (done, failed or a warning): the × and the wave-off key close it.
+    private var machineShowsResult: Bool {
+        switch driver.machine.phase {
+        case .done, .failed, .warn: return true
+        case .watching, .offer, .working, .undoing: return false
+        }
+    }
+
+    /// The machine's pill. A result gets the quiet × that sends it away.
+    private var machineLook: PillLook? {
+        var look = driver.machine.face.map(PillLook.init)
+        look?.dismissable = machineShowsResult
+        return look
+    }
+
+    /// The machine's keys: the offer's keys; for a result the wave-off key, and the yes key
+    /// (a treat) after a good one.
+    private func machineKeys(speak: Bool = false) -> [PillKey] {
+        if driver.machine.keysActive { return PillKey.basic + (speak ? [.speak] : []) }
+        guard machineShowsResult else { return [] }
+        return machineTakesTreat ? [.yes, .waveOff] : [.waveOff]
+    }
+
+    /// The person throws Eti a treat after a finished routine: a click on the head, the yes key,
+    /// or praise the open microphone heard. Only the dog moves; nothing is approved, saved or undone.
+    private func reward() {
+        guard pill.reward() else { return }
+        Log.write("reward: treat")
     }
 
     /// Keys exist only while the pill needs them: an offer is on screen, or rows can be stopped.
@@ -710,12 +756,12 @@ final class AppModel {
         guard let look else {
             // Over: back to whatever the real machine shows (usually nothing).
             voiceSaid = nil
-            pill.show(driver.machine.face.map(PillLook.init), nod: false)
-            setKeys(driver.machine.keysActive ? PillKey.basic : [])
+            pill.show(machineLook, nod: false)
+            setKeys(machineKeys(), plainEscape: machineShowsResult)
             return
         }
         pill.show(look, nod: nod)
-        setKeys(routineDemo.keys)
+        setKeys(routineDemo.keys, plainEscape: look.dismissable)
         // VoiceOver hears once what Eti understood, and once when the mic goes on or off.
         let said = Self.voiceWords(look)
         if said != voiceSaid {
@@ -791,7 +837,8 @@ final class AppModel {
         guard !teach.ownsPill, routineOnScreen == nil, !tableRoutine.isBusy else { return }
         tableRoutine.endNudge()
         if tableRoutine.isOnScreen { tableRoutine.stage == .review ? tableRoutine.withdraw() : tableRoutine.waveOff() }
-        let work = SpokenWork(words)
+        let library = habitBook.library(for: trail.log.recent())
+        let work = SpokenWork(words, in: library)
         guard let tables, tables.isRunning else { return tell.say("Filling tables is off. Turn it on in Etc.") }
         guard tableDemo || AXIsProcessTrusted() else { return tell.say("Allow Accessibility in Settings first") }
         if work.what == .nothing { return stopTelling() }
@@ -799,7 +846,7 @@ final class AppModel {
             Log.write("told: not known work")
             return tell.say("I can’t do that yet. Teach me in Etc.")
         }
-        switch ProcessMatcher.recognise(trail.log.recent(), for: work, now: Date()) {
+        switch ProcessMatcher.recognise(trail.log.recent(), for: work, now: Date(), in: library) {
         case .nothing:
             Log.write("told: no document for it")
             guard case .named(let all) = work.what, let one = all.first else {
@@ -861,6 +908,12 @@ final class AppModel {
     }
 
     private func connectTables() {
+        tables?.onLearned = { [weak self] in self?.showHabits() }
+        tableRoutine.onAnswer = { [weak self] process, answer in
+            guard let self, process.isLearned else { return }
+            self.habitBook.answer(answer, to: process.id)
+            self.showHabits()
+        }
         tables?.onTold = { [weak self] offered in self?.toldWork(isOffered: offered) }
         tables?.isSpokenTo = { [weak self] in self?.tell.stage == .listening }
     }
@@ -890,13 +943,15 @@ final class AppModel {
         guard let look else {
             // Over: back to whatever the real machine shows (usually nothing).
             guard !tell.isOnScreen else { return }
-            pill.show(driver.machine.face.map(PillLook.init), nod: false)
-            setKeys(driver.machine.keysActive ? PillKey.basic : [])
+            pill.show(machineLook, nod: false)
+            setKeys(machineKeys(), plainEscape: machineShowsResult)
             return
         }
         tell.leave(quietly: true)                 // the offer is the answer
         pill.show(look, nod: nod)
-        setKeys(tableRoutine.keys)
+        // A result takes plain Escape too (on the save card it means Not now). Only while it is on
+        // the pill: the keys go the moment it leaves, so Escape in other apps is untouched otherwise.
+        setKeys(tableRoutine.keys, plainEscape: tableRoutine.stage == .result)
         playTableDemo(look)
         guard tableStage != before else { return }
         switch tableStage {
@@ -1022,7 +1077,7 @@ final class AppModel {
         tableRoutine.bringFront = spec == nil ? { await TableRoutine.bringNumbersFront() } : { true }
         let rules = ruleBook, routines = routineBook, own = ownRuleBook
         tables = TableWatcher(source: spec.map(DocumentSource.make) ?? NumbersSource.make(), trail: trail, routine: tableRoutine,
-                              limit: { rules.limit }, names: { own.names }, isOff: { $0.fromRoutine == nil && routines.isOff($0) })
+                              limit: { rules.limit }, names: { own.names }, isOff: { $0.fromRoutine == nil && routines.isOff($0) }, habits: habitBook)
         connectTables()
         Log.write(spec == nil ? "documents: back to Numbers" : "documents: \(spec!.sources.count) source file(s)")
         syncTables()
@@ -1144,6 +1199,36 @@ final class AppModel {
         guard routineBook.forget(routine.id) else { return Log.write("learned routine: not saved") }
         refreshLearnedRoutines()
         Log.write("learned routine forgotten")
+    }
+
+    // MARK: Work learned from typed rows
+
+    private func showHabits() {
+        habits = habitBook.all
+        learnsHabits = habitBook.isOn
+    }
+
+    func setHabit(_ habit: Habit, on: Bool) {
+        if !habitBook.set(habit.id, on: on) { Log.write("habit: not saved") }
+        if !on { withdrawHabit(habit) }
+        showHabits()
+    }
+
+    func forgetHabit(_ habit: Habit) {
+        if !habitBook.forget(habit.id) { Log.write("habit: not saved") }
+        withdrawHabit(habit)
+        showHabits()
+    }
+
+    func learnHabits(_ on: Bool) {
+        if !habitBook.learns(on) { Log.write("habits: not saved") }
+        if !on { habits.forEach(withdrawHabit) }
+        showHabits()
+    }
+
+    /// An offer for this work leaves the pill. Nothing was written.
+    private func withdrawHabit(_ habit: Habit) {
+        if tableRoutine.stage == .review, tableRoutine.offered?.id == habit.process?.id { tableRoutine.withdraw() }
     }
 
     // MARK: The rule and the lessons

@@ -61,9 +61,16 @@ final class ActivityTrail {
         Log.write("trail: paused")
     }
 
+    /// Tests hand over what is open. Then nothing on this Mac is looked at.
+    func pretend(_ file: URL, text: String) {
+        isPretending = true
+        if log.add(ActivitySignal(at: Date(), bundleID: "com.apple.Preview", what: .document(file: file, text: text))) { onChange() }
+    }
+    private var isPretending = false
+
     /// The table watcher calls this with the table it already reads. Ignored while stopped.
     func noticeTable(name: String, headers: [String], bundleID: String) {
-        guard isRunning else { return }
+        guard isRunning || isPretending else { return }
         let table = ActivitySignal(at: Date(), bundleID: bundleID, what: .table(name: name, headers: headers))
         if log.add(table) { onChange() }
     }

@@ -117,6 +117,7 @@ struct RoutinesView: View {
                     .padding(.top, 14)
                     SavedNumbersList(model: model)
                     LearnedRoutines(model: model)
+                    HabitList(model: model).padding(.top, 14)
                 }
                 .frame(maxWidth: 560, alignment: .leading)
                 VStack(alignment: .leading, spacing: 8) {

@@ -26,6 +26,20 @@ public enum ProcessLibrary {
         ],
     ]
 
+    /// What to compare with when `process` is in question. Work learned from the person is not in `all`: it comes
+    /// first, and the sample with the same title makes room for it.
+    static func around(_ process: KnownProcess) -> [KnownProcess] {
+        guard process.isLearned else { return all }
+        let taken = Set(process.documentPhrases.map(KnownProcess.Field.plain))
+        return [process] + all.map { sample in
+            let phrases = sample.documentPhrases.filter { !taken.contains(KnownProcess.Field.plain($0)) }
+            return phrases.count == sample.documentPhrases.count ? sample
+                : KnownProcess(id: sample.id, name: sample.name, item: sample.item, items: sample.items,
+                               documentPhrases: phrases, tableWords: sample.tableWords, fields: sample.fields,
+                               steps: sample.steps, canFinish: sample.canFinish)
+        }
+    }
+
     private typealias Field = KnownProcess.Field
     private typealias Step = KnownProcess.Step
 

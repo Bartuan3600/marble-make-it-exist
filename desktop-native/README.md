@@ -374,6 +374,40 @@ sh desktop-native/fixtures/statements/setup.sh ~/etc-demo   # fictional PDFs and
 - **Undo** empties the rows Etc. filled. It cannot close the mail, and says so.
 - The same work is offered once. New PDFs, or Pause and Start watching, allow another offer.
 
+### Work it learns from you
+
+Eti also learns kinds of documents that are not in its library, or that it only knew by name.
+
+1. Open a PDF and type its values into a table in Numbers. Eti compares the finished row with the PDF: which
+   label stands in front of each value? It says “I saw how. Do one more and I’ll offer the rest.”
+2. Type the row for a second PDF of the same kind. Only what both rows have in common counts. Eti then offers
+   the other PDFs of that folder, with the same plan, yes, read-back and Undo as above.
+3. Later it offers as soon as such a PDF and a table with the same columns are open: after one yes, or after
+   three PDFs typed by hand on two days. The file may be next month's copy.
+
+To try it, use the made-up PDFs in `fixtures/delivery-notes` and a Numbers table with empty rows below the headers
+Note, From, Delivered and Order, all formatted as Text. Copy the dates as they are written.
+
+The rules (`Habits.swift`, no model):
+
+- **Every cell must stand in the PDF behind a label**, and exactly one open PDF must explain the row. A column
+  of your own, such as a status, means Eti learns nothing from that table.
+- **It is proven before it counts:** the code that would fill the table must give back exactly the row you typed.
+- Two labels that always had the same value are both kept. If they differ in a file, that file is left out and named.
+- Another sender's label is added after one more row typed by hand.
+- **Two times no in a row:** quiet for 14 days. **Undo:** no offer until you type another one.
+- “You did this on 4 days, mostly on Mondays” is only said. The day never triggers an offer.
+
+**What is kept:** `habits.json`, private to you. It holds the title (“Delivery note”), the labels, the column and
+table names, the days, and a scrambled mark per document. Values, file names and document text are not in it. After only
+one row, the labels are scrambled too. Keystrokes, the clipboard and screenshots are never used for this.
+Routines › **Work you do often** lists it, with a switch, **Forget** and an off switch for all learning.
+
+In Numbers the cells must be text, numbers or amounts. Numbers turns a typed date into a date cell, which Etc. cannot
+read yet: format date columns as Text first.
+
+**Not learned:** scans, values without a label, other apps than Numbers and your chosen file, and work without a table.
+
 ## The window
 
 The sidebar has Home, What Eti knows, Activity, Routines and Settings. Home sums up

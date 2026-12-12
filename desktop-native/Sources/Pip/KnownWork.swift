@@ -28,6 +28,10 @@ final class KnownWork {
     }
 
     private let savedRoutines: SavedRoutineBook?
+    /// Work learned from rows the person typed from a document.
+    private let habits: HabitBook
+    /// The tables as they were at the last look, to notice the one row the person finishes.
+    private var looked: [String: TableState] = [:]
     private let trail: ActivityTrail
     private let limit: @Sendable () -> AmountLimit?
     private let names: @Sendable () -> [String]
@@ -41,10 +45,11 @@ final class KnownWork {
     /// The last look without a table in front, so that a PDF is not matched again every second.
     private var glanced: (what: [ActivitySignal.What], seen: Recognition)?
 
-    init(trail: ActivityTrail, limit: @escaping @Sendable () -> AmountLimit?, names: @escaping @Sendable () -> [String],
-         savedRoutines: SavedRoutineBook? = nil) {
+    init(trail: ActivityTrail, habits: HabitBook = HabitBook(url: nil), limit: @escaping @Sendable () -> AmountLimit?,
+         names: @escaping @Sendable () -> [String], savedRoutines: SavedRoutineBook? = nil) {
         self.savedRoutines = savedRoutines
         self.trail = trail
+        self.habits = habits
         self.limit = limit
         self.names = names
     }
@@ -58,6 +63,7 @@ final class KnownWork {
 
     func forget() {
         tables = []
+        looked = [:]
         batches = [:]
         told = nil
         wanted = nil
@@ -82,7 +88,8 @@ final class KnownWork {
         if let glanced, glanced.what == what {
             seen = glanced.seen
         } else {
-            seen = await Task.detached { ProcessMatcher.recognise(signals, now: now) }.value
+            let habits = habits
+            seen = await Task.detached { habits.look(signals, tables: [], now: now) }.value
             glanced = (what, seen)
             tell(seen)
         }
@@ -94,9 +101,8 @@ final class KnownWork {
         for table in tables { trail.noticeTable(name: table.name, headers: table.headers, bundleID: table.bundleID) }
         let signals = trail.log.recent()
         let wanted = wanted
-        let seen = await Task.detached {
-            wanted.map { ProcessMatcher.recognise(signals, for: $0, now: Date()) } ?? ProcessMatcher.recognise(signals, now: Date())
-        }.value
+        let habits = habits, open = tables.map(\.headers)
+        let seen = await Task.detached { habits.look(signals, tables: open, told: wanted) }.value
         tell(seen)
         nudge = Nudge(seen, in: signals, tables: tables.map { ($0.name, $0.headers) })
         guard case .known(let match) = seen, match.process.canFinish, let document = match.document,
@@ -120,6 +126,30 @@ final class KnownWork {
         }
         return new
     }
+
+    /// The person may have finished a row from an open document. Then Eti learns where its values stand.
+    /// The tables are only read while a document was open in the last minute and a half.
+    func learn() async -> HabitBook.Lesson {
+        let documents = trail.log.recent().compactMap { signal -> (file: URL, text: String)? in
+            if case .document(let file, let text) = signal.what { (file, text) } else { nil }
+        }
+        guard !documents.isEmpty, habits.isOn else { looked = [:]; return .nothing }
+        for table in tables.prefix(3) {
+            let before = looked[table.name], habits = habits
+            let (state, lesson) = await Task.detached { () -> (TableState?, HabitBook.Lesson) in
+                guard let state = try? table.table.read() else { return (nil, .nothing) }
+                guard let before, let row = HabitBook.finished(before, state) else { return (state, .nothing) }
+                return (state, habits.learn(row: row, of: state, from: documents))
+            }.value
+            guard !Task.isCancelled else { return .nothing }
+            looked[table.name] = state
+            if lesson != .nothing { return lesson }
+        }
+        return .nothing
+    }
+
+    /// Eti wrote or removed rows itself. They teach nothing: the next look starts from what is there then.
+    func lookAfresh() { looked = [:] }
 
     /// The log says which kind of work it was, never what is in it.
     private func tell(_ seen: Recognition) {
