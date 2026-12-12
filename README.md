@@ -108,6 +108,8 @@ anything. [Who may do what, and what happens when they disagree](docs/architectu
 | [Etc. for the Mac](desktop-native/README.md) | **Real** | Reads the open documents and writes to Numbers, your chosen file or Reminders. |
 | Teach Eti › On this Mac › **Record a routine** | **Real** | Records the apps you choose and replays with a yes per action. Not yet checked from start to finish. |
 | Teach Eti › On this Mac › **bundled examples** | **Practice** | Accepts only the unchanged files in `demo-kit/`. It writes real new copies and real Reminders, but example 3 fills Eti's own local page, not a real portal. |
+| [ERP posting](backend/erp/README.md) | **Practice** | Posts rows Eti filled and checked into a small ERP on this Mac: one yes, read-back, Stop, Undo by reversal. Runs from the Terminal, not yet from the app. The film's ERP scene is drawn. |
+| ["Is this your work?"](backend/discover/README.md) | **Prototype** | Finds jobs that repeat, and their rhythm, in the history Eti keeps. Runs from the Terminal, not yet in the app. The film's scene is an animation. |
 | Teach Eti › **Preview** | **Scripted** | Made-up steps, marked "Sample". Nothing is read or written. |
 | `--demo-…` start flags | **Scripted** | Made-up items for showing the design. The pill has no demo tag. The window says it is a demo. `--demo-table` runs the real table code on made-up tables in memory. |
 | [Practice desk](app/README.md) in the browser | **Earlier experiment** | Two practice forms. Pip, the assistant's old name, works on a copy. The default is a replay. |
