@@ -261,7 +261,7 @@ final class AppModel {
         let input = OfferInput(voice: MacVoice())
         input.listenAfterOffers = listenAfterOffers
         tableRoutine.input = input
-        tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments) ?? NumbersSource.make(),
+        tables = TableWatcher(source: TableSource.selected(CommandLine.arguments),
                               routine: tableRoutine)
         syncTables()
         opensAtLogin = LoginItem.isOn

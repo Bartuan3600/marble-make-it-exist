@@ -211,7 +211,8 @@ struct TableSpot: Equatable {
     /// The place's own name: the table, or the document when the engine names no table.
     var name: String { table.isEmpty ? document : table }
     /// One short line for the card and VoiceOver, e.g. "Numbers · Desk".
-    var short: String { "Numbers · " + name }
+    var app: String { file?.pathExtension.lowercased() == "txt" && sheet == "TextEdit" ? "TextEdit" : "Numbers" }
+    var short: String { app + " · " + name }
 
     /// "A3:C3", "A4:C4", "A5:C5" → "A3:C5". Rows that do not follow each other stay a list.
     static func span(_ ranges: [String]) -> String {

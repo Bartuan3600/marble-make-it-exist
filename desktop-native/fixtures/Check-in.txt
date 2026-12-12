@@ -1,0 +1,7 @@
+ID	Name	Room
+R1	Éva	Oak
+R2	Imani	Ash
+R3	Noa	Elm
+
+Ref	Place	Host
+R1	Oak	Éva

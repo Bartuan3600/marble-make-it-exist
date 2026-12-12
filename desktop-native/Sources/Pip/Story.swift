@@ -198,7 +198,7 @@ extension RunStory {
         stopped = run.phase == .stopped
         noticed = run.example
         place = spot.name
-        app = "Numbers"
+        app = spot.app
         document = spot.file
         line = face.text
         let headers = run.preview.headers

@@ -18,6 +18,46 @@ real Reminders are needed. On macOS the script also builds the app and runs the
 Swift tests with a fake store. The full package requires Xcode 26, Swift 6.2 and
 macOS 26. The Command Line Tools alone may lack XCTest.
 
+## Try a TextEdit list on a Mac
+
+This opt-in experiment uses the same row matching, approval and Undo as Numbers.
+Quit any running copy of Etc. Build with Swift 6.2 on macOS 26. Use a fresh copy
+of the [fictional check-in list](fixtures/Check-in.txt) each time.
+
+```sh
+sh desktop-native/build.sh
+file="$(mktemp -d)/Check-in.txt"
+cp desktop-native/fixtures/Check-in.txt "$file"
+open -n desktop-native/dist/Etc.app --args --textedit-list "$file"
+open -a TextEdit "$file"
+```
+
+Keep the document focused with watching and table fill enabled. The app needs
+existing Accessibility access. The first hand-entered example puts Room before
+Name. Review the two suggestions, R2 / Ash / Imani and R3 / Elm / Noa. Approve
+with Control–Return. Check the two rows in TextEdit, then Undo. R1 should remain.
+To demonstrate from scratch, remove the R1 **output** line before launch and
+type it after the watcher starts. Separate fields with tabs.
+
+The launch flag selects one absolute `.txt` path for table fills in this session.
+Use two tab-separated lists with headers, one empty line between them, 2–100
+source rows and a unique first column. Stay under 64 KiB including appended rows.
+The adapter verifies the open text buffer after each change. TextEdit manages
+saving. If the file loses focus or verification fails, inspect the document
+before retrying. Undo can only remove the unchanged text at the end. Relaunch
+without the flag to use Numbers again.
+
+To check the adapter independently of the app, run the following in a terminal
+that already has Accessibility access. It opens a new fictional document,
+approves its two rows automatically for this test and checks Undo.
+
+```sh
+check="$(mktemp -d)/TextEditCheck"
+swiftc -swift-version 5 -parse-as-library desktop-native/Sources/PipCore/{TableTransfer,AXTransfer}.swift \
+  desktop-native/Tests/TextEditCheck.swift -o "$check"
+"$check" --rehearse-fictional-list
+```
+
 ## Try the real Numbers connection
 
 On a Mac with Numbers and Swift 6, open [NumbersCheck.command](NumbersCheck.command)

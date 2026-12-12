@@ -16,7 +16,7 @@ struct TablePair: Sendable {
     let key: String
 }
 
-/// How the watcher reaches the tables: the front Numbers document, or the made-up `--demo-table`.
+/// The front Numbers document, one named TextEdit file or the in-memory demo.
 struct TableSource {
     /// Look at all. For Numbers: only while Numbers is the front app.
     var isActive: @MainActor () -> Bool
@@ -24,6 +24,32 @@ struct TableSource {
     var locate: @Sendable () -> TablePlace?
     /// Blocking. Called off the main thread, only when the place changed.
     var pairs: @Sendable (TablePlace) -> [TablePair]
+    var reviewExisting = false
+
+    /// Opt in to a single file for this launch. Invalid arguments leave the
+    /// source disabled, rather than silently watching a different application.
+    static func selected(_ args: [String]) -> TableSource {
+        if let demo = MemoryTableDemo.make(arguments: args) { return demo }
+        let flags = args.indices.filter { args[$0] == "--textedit-list" || args[$0].hasPrefix("--textedit-list=") }
+        guard let index = flags.first else { return NumbersSource.make() }
+        guard flags.count == 1, args[index] == "--textedit-list",
+              args.indices.contains(index + 1), args[index + 1].hasPrefix("/"),
+              args[index + 1].lowercased().hasSuffix(".txt") else {
+            return TableSource(isActive: { false }, locate: { nil }, pairs: { _ in [] })
+        }
+        let file = URL(fileURLWithPath: args[index + 1]).standardizedFileURL.resolvingSymlinksInPath()
+        return TableSource(
+            isActive: { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.TextEdit" },
+            locate: {
+                guard TextEditList.isFocused(file: file) else { return nil }
+                return TablePlace(path: file.path, sheet: "TextEdit", tables: ["Source", "Output"])
+            },
+            pairs: { _ in
+                guard let list = try? TextEditList(focusedFile: file) else { return [] }
+                return [TablePair(source: list.source, table: list, key: list.key)]
+            },
+            reviewExisting: true)
+    }
 }
 
 /// Finds the tables to watch and forwards every change to PipCore's engine (`TableBatch.observe`).
@@ -34,7 +60,7 @@ struct TableSource {
 /// - the table to type into is the one table whose last row is empty;
 /// - every other table that reads cleanly and has no empty row is a source (at most three);
 /// - a source's key is its leftmost column whose values are all filled and unique.
-/// Nothing is offered for what was already there: the engine only answers a row typed while it watches.
+/// Only an explicitly named TextEdit list can offer an existing example on first open.
 @MainActor
 final class TableWatcher {
     private struct Watch {
@@ -52,6 +78,7 @@ final class TableWatcher {
     private var watches: [Watch] = []
     private var lastClassified = Date.distantPast
     private var lostFront = false
+    private var triedExisting = false
 
     init(source: TableSource, routine: TableRoutine) {
         self.source = source
@@ -95,7 +122,8 @@ final class TableWatcher {
     private func tick() async {
         guard !routine.isBusy else { return }
         guard source.isActive() else {
-            // The person looked away (to read the pill, a message, Terminal). The offer stays:
+            if source.reviewExisting { routine.withdraw() }
+            // A Numbers offer can stay when the person looks away:
             // a yes brings Numbers back to the front first, and the engine checks the exact
             // document, sheet, table and cells again before it writes anything.
             lostFront = true
@@ -133,12 +161,21 @@ final class TableWatcher {
         }
         let pairs = source.pairs
         let chosen = await Task.detached { pairs(found) }.value
-        guard place == found else { return }
+        guard !Task.isCancelled, place == found else { return }
         watches = chosen.prefix(Self.maxSources).map { pair in
             Watch(pair: pair, batch: TableBatch(table: pair.table, source: pair.source, key: pair.key))
         }
         Log.write("tables: \(found.tables.count) on the sheet, \(watches.count) source(s) to learn from")
-        for watch in watches { _ = await watch.batch.observe() }
+        for watch in watches {
+            if source.reviewExisting && !triedExisting {
+                let review = await watch.batch.prepare()
+                guard !Task.isCancelled, source.isActive(), !routine.isBusy else { return }
+                triedExisting = true
+                if let review { routine.offer(review, from: watch.batch) }
+            } else {
+                _ = await watch.batch.observe()
+            }
+        }
     }
 }
 

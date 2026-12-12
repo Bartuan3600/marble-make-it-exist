@@ -126,15 +126,17 @@ final class TableRoutine {
         leave(finished: false)
     }
 
-    /// The engine reads and writes only while Numbers is the front app. A yes or Undo may come from
-    /// anywhere (global keys, voice, a click on the pill), so bring Numbers forward first.
+    /// The adapter checks the exact document again after activation. TextEdit
+    /// approval must start in the foreground. Undo may also start in the window.
     /// `NSRunningApplication.activate()` is ignored when a background app (like Etc.) asks, so this
-    /// goes through Launch Services, which brings an app forward for anyone. True when Numbers is front.
+    /// goes through Launch Services. Returns true once the target app is in front.
     @discardableResult
-    static func bringNumbersFront() async -> Bool {
-        let id = "com.apple.Numbers"
+    static func bringTableFront(_ run: TableRun) async -> Bool {
+        let text = TableSpot(run.preview.destination).app == "TextEdit"
+        let id = text ? "com.apple.TextEdit" : "com.apple.Numbers"
         func isFront() -> Bool { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == id }
         if isFront() { return true }
+        if text && run.phase == .review { return false }
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return false }
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
@@ -143,7 +145,7 @@ final class TableRoutine {
             if isFront() { return true }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
-        Log.write("table: Numbers did not come to the front")
+        Log.write("table: target app did not come to the front")
         return false
     }
 
@@ -160,7 +162,7 @@ final class TableRoutine {
         voice = nil
         let id = review.id
         Task {
-            guard await Self.bringNumbersFront() else {
+            guard await Self.bringTableFront(review) else {
                 // Nothing written: keep the same offer up, so a second ⌃⏎ (from Numbers) still works.
                 self.stage = .review
                 self.publish()
@@ -225,7 +227,7 @@ final class TableRoutine {
         step()
         publish()
         Task {
-            await Self.bringNumbersFront()
+            await Self.bringTableFront(done)
             let outcome = await batch.undo(done.id)
             guard self.stage == .undoing else { return }
             self.tell(outcome, about: done)
