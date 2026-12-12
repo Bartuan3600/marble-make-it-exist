@@ -176,7 +176,7 @@ supplies confirmation, checks the saved rows and verifies that Undo restores the
 cd desktop-native
 trial=$(mktemp -d)
 swiftc -swift-version 6 -strict-concurrency=complete -warnings-as-errors -parse-as-library \
-  Sources/PipCore/TableTransfer.swift Tests/TransferCheck.swift -o "$trial/check"
+  Sources/PipCore/{TableTransfer,TableMemory,TableChange}.swift Tests/TransferCheck.swift -o "$trial/check"
 "$trial/check"
 ```
 
