@@ -91,6 +91,10 @@ struct TeachEtiCard: View {
                 }
             }
             if !bridge.message.isEmpty { Quiet(bridge.message) }
+            if bridge.needsRecordingAccess {
+                Button("Review permissions", action: bridge.reviewAccess)
+                    .buttonStyle(EtiButtonStyle(kind: .quiet))
+            }
             if let recording = bridge.recording {
                 Text(recording.name).font(Theme.body(.semibold))
                 DisclosureGroup("\(recording.steps.count) recorded steps") {

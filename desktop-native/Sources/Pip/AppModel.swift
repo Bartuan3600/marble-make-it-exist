@@ -52,11 +52,16 @@ final class AppModel {
     /// The person's limit for table offers.
     var rule: RuleBook.Rule?
     /// `--demo-setup`: the first start plays its walk with made-up work, and says so.
-    let setupDemo = CommandLine.arguments.contains("--demo-setup")
+    let setupDemo = CommandLine.arguments.contains("--demo-setup") && !CommandLine.arguments.contains("--reset-setup")
     /// The first-start screen was read and "Start watching" pressed. Until then Eti watches nothing.
     var welcomed: Bool
     /// What macOS allows right now (first-start screen and Settings).
     var access = Access()
+    private(set) var permissionInProgress: PermissionKind?
+    private(set) var attemptedPermissions: Set<PermissionKind> = []
+    private(set) var numbersInstalled = false
+    @ObservationIgnored private var checkingNumbers = false
+    @ObservationIgnored private var numbersRevision = 0
     /// Paused routines make no offers.
     var tableFillPaused: Bool {
         didSet {
@@ -72,8 +77,6 @@ final class AppModel {
             if started { driver.send(.feed(remindersPaused ? nil : feed)) }   // an offer on the pill leaves with it
         }
     }
-    /// macOS is showing its microphone or speech question right now.
-    var askingForVoice = false
     /// Which voice model answers. Only the basic one exists until PipCore can prepare a better one
     /// (`MacVoice.prepareModel(progress:)` then sets `.downloading` and `.ready` here).
     var voiceModel = VoiceModelState.basic
@@ -156,7 +159,9 @@ final class AppModel {
                                      VoiceSetting.listenAfterOffersKey: true])
         // A demo flag skips the first-start screen (and does not mark it as read): the demo must play.
         let demoFlag = CommandLine.arguments.contains { $0.hasPrefix("--demo-") }
-        let welcomed = defaults.bool(forKey: Self.welcomedKey) || demoFlag
+        let resetSetup = CommandLine.arguments.contains("--reset-setup")
+        if resetSetup { defaults.removeObject(forKey: Self.welcomedKey) }
+        let welcomed = !resetSetup && (defaults.bool(forKey: Self.welcomedKey) || demoFlag)
         self.welcomed = welcomed
         watching = defaults.bool(forKey: "watching") && welcomed
         tableFillPaused = defaults.bool(forKey: RoutineKind.tableFill.pausedKey)
@@ -167,6 +172,7 @@ final class AppModel {
         demoMode = CommandLine.arguments.contains("--demo-offer")
         routineDemo = RoutineDemo.Script(arguments: CommandLine.arguments).map(RoutineDemo.init)
         today = BackendPlan.cleanToday(ProcessInfo.processInfo.environment["PIP_TODAY"])
+        if resetSetup { tab = .welcome; return }
         // `--window=settings` (or welcome) opens the window on that screen, for demos and checks.
         switch CommandLine.arguments.first(where: { $0.hasPrefix("--window=") })?.dropFirst("--window=".count) {
         case "settings": tab = .settings
@@ -309,6 +315,7 @@ final class AppModel {
         // Teach Eti draws on the same pill; its Done chip ends the recording.
         if !demoMode && !tableDemo && !setupDemo {
             teach.bridge = TeachBridge(teach, root: paths.root, repo: { [weak self] in self?.repoRoot },
+                                       reviewAccess: { [weak self] in self?.runPermissionSetup() },
                                        allApps: { [weak self] in self?.watchAllApps == true }) { [weak self] in
                 guard let self, self.watching else { return [] }
                 return self.watchedApps.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -730,13 +737,23 @@ final class AppModel {
 
     func refreshAccess() {
         reminders = store.access()
-        access.accessibility = Permissions.accessibility()
-        access.reminders = Permissions.reminders(reminders)
-        access.microphone = Permissions.microphone()
+        var report = Permissions.recordingAccess()
+        report.numbers = access.numbers
+        report.reminders = Permissions.reminders(reminders)
+        report.microphone = Permissions.microphone()
+        if access != report { access = report }
+        if report.recordingReady, teach.bridge?.needsRecordingAccess == true {
+            teach.bridge?.clearRecording()
+        }
         opensAtLogin = LoginItem.isOn
-        Task.detached {
-            let numbers = Permissions.numbers()
-            await MainActor.run { self.access.numbers = numbers }
+        numbersInstalled = NumbersApp.ids.contains { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
+        guard !checkingNumbers, permissionInProgress != .numbers else { return }
+        checkingNumbers = true
+        let revision = numbersRevision
+        Task {
+            let result = await Task.detached { Permissions.numbers() }.value
+            checkingNumbers = false
+            if revision == numbersRevision { access.numbers = result }
         }
     }
 
@@ -954,47 +971,66 @@ final class AppModel {
         Log.write("login item \(opensAtLogin ? "on" : "off")")
     }
 
-    /// The person pressed "Allow…" for Numbers: macOS asks its own question (only while Numbers runs).
-    func askForNumbers() {
-        Task.detached {
-            let numbers = Permissions.numbers(ask: true)
-            await MainActor.run { self.access.numbers = numbers }
-        }
+    func runPermissionSetup() {
+        attemptedPermissions.removeAll()
+        tab = .welcome
+        refreshAccess()
     }
 
-    /// The person pressed "Allow…" for the microphone: macOS asks for it and for speech recognition.
-    func askForMicrophone() {
-        guard Permissions.canAskForVoice, !askingForVoice else { return }
-        askingForVoice = true
-        Task {
-            _ = await MacVoice.requestAccess()
-            askingForVoice = false
-            access.microphone = Permissions.microphone()
+    var nextPermission: PermissionKind? {
+        access.nextPermission(attempted: attemptedPermissions, numbersInstalled: numbersInstalled)
+    }
+
+    /// Only a direct button press reaches this path. Refreshing the list never requests access.
+    func requestPermission(_ kind: PermissionKind) {
+        guard permissionInProgress == nil else { return }
+        let grant = kind.grant(access)
+        guard grant != .allowed else { return }
+        attemptedPermissions.insert(kind)
+        if grant == .denied {
+            openSettings(pane: kind.pane)
+            return
+        }
+        switch kind {
+        case .accessibility, .screenRecording, .inputMonitoring:
+            Permissions.requestRecordingAccess(kind)
+            refreshAccess()
+        case .numbers:
+            numbersRevision += 1
+            permissionInProgress = .numbers
+            Task {
+                if grant == .later {
+                    if await TableRoutine.bringNumbersFront() {
+                        // Opening Numbers and asking for Automation are separate clicks.
+                        access.numbers = await Task.detached { Permissions.numbers() }.value
+                        if access.numbers != .later { attemptedPermissions.remove(.numbers) }
+                    }
+                } else {
+                    access.numbers = await Task.detached { Permissions.numbers(ask: true) }.value
+                }
+                permissionInProgress = nil
+                refreshAccess()
+            }
+        case .reminders:
+            permissionInProgress = .reminders
+            Task {
+                reminders = await store.requestAccess()
+                permissionInProgress = nil
+                refreshAccess()
+            }
+        case .microphone:
+            guard Permissions.canAskForVoice else { return }
+            permissionInProgress = .microphone
+            Task {
+                _ = await MacVoice.requestAccess()
+                permissionInProgress = nil
+                refreshAccess()
+            }
         }
     }
 
     /// "Answer by voice?" on the first-start screen: Eti listens after offers, and macOS allows it.
     var answersByVoice: Bool { listenAfterOffers && access.microphone == .allowed }
-
-    /// On: listen after offers, and let macOS ask for the microphone and speech recognition if it
-    /// has not yet. Off: the microphone is never used.
-    func setAnswersByVoice(_ on: Bool) {
-        guard on else {
-            listenAfterOffers = false
-            return
-        }
-        switch access.microphone {
-        case .allowed:
-            listenAfterOffers = true
-        case .notAsked:
-            listenAfterOffers = true
-            askForMicrophone()
-        case .denied:
-            openSettings(pane: Permissions.microphonePane())   // only the person can turn it back on
-        case .later:
-            break
-        }
-    }
 
     func openSettings(pane: String) {
         Permissions.open(pane: pane)
@@ -1025,14 +1061,6 @@ final class AppModel {
         }
     }
 
-    /// The person clicked "Allow": macOS shows its own Reminders prompt.
-    func askForReminders() {
-        Task {
-            reminders = await store.requestAccess()
-            refreshAccess()
-        }
-    }
-
     func openRemindersSettings() {
         open("x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders")
     }
@@ -1040,9 +1068,7 @@ final class AppModel {
     /// The person clicked the button: macOS adds the app to the Accessibility list and shows its own
     /// note; then the right pane opens. The app never switches the permission on by itself.
     func openAccessibilitySettings() {
-        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-        _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
-        open("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        Permissions.requestRecordingAccess(.accessibility)
     }
 
     func showDataFolder() {

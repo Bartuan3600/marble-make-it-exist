@@ -123,7 +123,27 @@ The log of the run that ended stays in `logs/previous-server.log` or `previous-w
 The setup has the window to itself: what Eti watches and needs, a short walk past the work
 apps installed on this Mac, then where Eti can start. The walk checks only which apps are
 installed. It opens and reads none of them. Apps without a connection say "Not yet".
-Settings › First start shows it again.
+
+Choose **Allow next** to request one permission at a time. macOS makes each
+decision. The checklist refreshes every 1.5 seconds and when Etc. becomes active.
+
+| Permission | Feature |
+| --- | --- |
+| Accessibility | Read controls and perform approved actions |
+| Screen Recording | Capture window images and locate visual targets |
+| Input Monitoring | Detect clicks and copy/paste during recording |
+| Numbers (Automation) | Read and fill a table. Open Numbers first if it is closed. |
+| Reminders | Save approved follow-ups |
+| Microphone and speech recognition | Answer by voice |
+
+Teach Eti checks the first three before starting a recording. You can continue
+setup without the others. If macOS asks you to quit and reopen, relaunch the
+same copy of Etc. after changing access.
+
+To revisit the checklist use **Settings → Run permission setup again**. To start
+at setup after reinstalling, quit Etc. and launch the installed copy with
+`open /Applications/Etc.app --args --reset-setup`. This resets the onboarding
+flag only. Saved routines, app selections and macOS grants stay in place.
 
 For the film, `open desktop-native/dist/Etc.app --args --demo-setup` plays the walk through
 Outlook, SAP, Teams and Salesforce with made-up work. It's labelled as a preview, switches

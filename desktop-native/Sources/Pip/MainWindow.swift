@@ -30,6 +30,14 @@ struct MainWindow: View {
         .foregroundStyle(Theme.ink)
         .ignoresSafeArea(.container, edges: .top)   // the sidebar reaches under the window's three buttons
         .background(Theme.sidebar.ignoresSafeArea())
+        .task(id: model.tab) {
+            guard model.tab == .welcome || model.tab == .settings else { return }
+            while !Task.isCancelled {
+                model.refreshAccess()
+                do { try await Task.sleep(for: .milliseconds(1500)) }
+                catch { return }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshAccess()                   // back from System Settings: show the new state
         }
@@ -213,8 +221,8 @@ struct SetupLines: View {
                 HoneySwitch(label: "Open at login",
                             isOn: Binding(get: { model.opensAtLogin }, set: { model.setOpensAtLogin($0) }))
             }
-            Line(label: "First start", detail: "What Eti watches, what it needs, what it does alone.") {
-                QuietButton(title: "Show") { model.tab = .welcome }
+            Line(label: "First start", detail: "Review access without changing your saved routines.") {
+                QuietButton(title: "Run permission setup again") { model.runPermissionSetup() }
             }
             if model.demoMode {
                 Line(label: "Demo offer", detail: "A sample, not from a mail. It saves a real reminder only if you say yes.") {

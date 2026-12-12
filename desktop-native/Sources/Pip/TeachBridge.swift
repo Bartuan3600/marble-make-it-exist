@@ -75,6 +75,8 @@ final class TeachBridge {
     private let repo: () -> URL?
     private let allowed: () -> [String]
     private let allApps: () -> Bool
+    let reviewAccess: () -> Void
+    private(set) var needsRecordingAccess = false
     private var child: Process?
     private var input: Pipe?
     private var job: Task<Void, Never>?
@@ -114,6 +116,7 @@ final class TeachBridge {
 
     func clearRecording() {
         recording = nil
+        needsRecordingAccess = false
         values = [:]
         document = nil
         pending = nil
@@ -194,12 +197,13 @@ final class TeachBridge {
     }
 
     init(_ model: TeachEtiModel, root: URL, repo: @escaping () -> URL?,
-         allApps: @escaping () -> Bool = { false }, allowed: @escaping () -> [String]) {
+         reviewAccess: @escaping () -> Void, allApps: @escaping () -> Bool, allowed: @escaping () -> [String]) {
         self.model = model
         self.root = root.appendingPathComponent("Teach", isDirectory: true)
         self.repo = repo
         self.allowed = allowed
         self.allApps = allApps
+        self.reviewAccess = reviewAccess
         model.onCommand = { [weak self] in self?.handle($0) }
         loadNames()
     }
@@ -229,6 +233,12 @@ final class TeachBridge {
         case .record:
             clearRecording()
             guard !apps.isEmpty else { message = "Choose apps in Settings and resume watching first."; return }
+            let missing = Permissions.recordingAccess().missingForRecording
+            guard missing.isEmpty else {
+                needsRecordingAccess = true
+                message = "To record, allow " + missing.map(\.name).joined(separator: ", ") + "."
+                return
+            }
             message = "Recording for up to two minutes. Save or cancel to stop."
             var session = TeachRecordingSession.idle
             session.isRecording = true

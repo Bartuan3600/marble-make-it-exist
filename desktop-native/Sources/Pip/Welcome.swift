@@ -16,7 +16,7 @@ struct WelcomeView: View {
     var body: some View {
         Group {
             switch step {
-            case .access: WelcomeAccess(model: model, next: walk).frame(maxWidth: 460)
+            case .access: WelcomeAccess(model: model, next: walk).frame(maxWidth: 920)
             case .walk: SetupWalkView(tour: tour) { step = tour.isPreview ? .review : .ready }
             case .review: SetupReviewView(tour: tour) { approved = $0; step = .ready }
             case .ready: SetupReadyView(model: model, tour: tour, approved: approved)
@@ -57,86 +57,88 @@ private struct WelcomeAccess: View {
             .padding(.bottom, 14)
 
             ScrollView {
-                VStack(spacing: 8) {
-                    card("What I watch") {
-                        note("Eti reads the foreground window in the apps below and skips detected password fields.")
-                        ChipFlow(spacing: 6) {
-                            ForEach(watched, id: \.self) { app in
-                                Text(app)
+                HStack(alignment: .top, spacing: 16) {
+                    checklist
+                    VStack(spacing: 10) {
+                        card("What I watch") {
+                            Toggle("Watch / record all apps", isOn: Binding(
+                                get: { model.watchAllApps }, set: { model.setWatchAllApps($0) }))
+                                .toggleStyle(.switch)
+                                .tint(Theme.honey)
+                                .font(Theme.small(.semibold))
+                            note("Eti reads foreground text and skips detected password fields. Recording a routine saves window images locally.")
+                            ChipFlow(spacing: 6) {
+                                ForEach(watched, id: \.self) { app in
+                                    Text(app)
+                                        .font(Theme.small(.semibold))
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 22)
+                                        .background(Theme.honey, in: Capsule())
+                                }
+                            }
+                            .padding(.top, 4)
+                        }
+                        card("Voice is optional") {
+                            note(Permissions.speechStaysOnMac
+                                 ? "Speech recognition runs on this Mac. The keyboard always works."
+                                 : "macOS may send audio to Apple for speech recognition. You can use the keyboard instead.")
+                            if model.access.microphone == .allowed {
+                                Toggle("Listen after offers", isOn: $model.listenAfterOffers)
+                                    .toggleStyle(.switch)
                                     .font(Theme.small(.semibold))
-                                    .padding(.horizontal, 10)
-                                    .frame(height: 22)
-                                    .background(Theme.honey, in: Capsule())
                             }
                         }
-                        .padding(.top, 4)
-                    }
-                    card("What I need") {
-                        ForEach(PermissionKind.allCases.filter { $0 != .microphone }) { kind in
-                            HStack(spacing: 8) {
-                                Text("\(Text(kind.name).fontWeight(.semibold)) \(Text(kind.purpose).foregroundStyle(Theme.quietInk))")
-                                    .font(Theme.small())
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                PermissionControl(model: model, kind: kind)
-                            }
-                            .frame(minHeight: 28)
-                            .accessibilityElement(children: .combine)
-                        }
-                        voiceRow
-                    }
-                    card("What leaves this Mac") {
-                        note(Permissions.speechStaysOnMac
-                             ? "Nothing. I think on this Mac."
-                             : "Nothing while you use the keys. If you answer by voice, macOS may send the sound to Apple to turn it into text.")
-                    }
-                    card("What I do alone") {
-                        HStack(spacing: 6) {
-                            note("Nothing at first. I ask, you say")
-                            KeyChip(label: PillKey.yes.label)
-                            note("for yes or")
-                            KeyChip(label: PillKey.waveOff.label)
-                            note("for no.")
+                        card("You approve each action") {
+                            note("Check the proposed change. Press Control-Return to approve or Escape to stop.")
                         }
                     }
+                    .frame(width: 350)
                 }
                 .padding(.horizontal, StoryView.side)
             }
-            .scrollIndicators(.never)
 
-            Button("Continue", action: next)
-                .buttonStyle(EtiButtonStyle(kind: .honey, wide: true))
-                .keyboardShortcut(.defaultAction)
-                .padding(.horizontal, StoryView.side)
-                .padding(.top, 12)
-                .padding(.bottom, 22)
+            HStack {
+                note("You can revisit permissions in Settings.")
+                Spacer()
+                Button("Continue", action: next)
+                    .buttonStyle(EtiButtonStyle(kind: model.nextPermission == nil ? .honey : .quiet))
+                    .disabled(model.permissionInProgress != nil)
+            }
+            .padding(.horizontal, StoryView.side)
+            .padding(.vertical, 16)
         }
-        .onAppear { model.refreshAccess() }
     }
 
-    /// "Answer by voice?": one quiet row. On lets macOS ask for the microphone and speech
-    /// recognition; the small words say what is true right now.
-    private var voiceRow: some View {
-        HStack(spacing: 8) {
-            Text("\(Text("Answer by voice?").fontWeight(.semibold)) \(Text(voiceState).foregroundStyle(Theme.quietInk))")
-                .font(Theme.small())
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            HoneySwitch(label: "Answer by voice",
-                        isOn: Binding(get: { model.answersByVoice }, set: { model.setAnswersByVoice($0) }))
-                .disabled(model.access.microphone == .later || model.askingForVoice)
-                .accessibilityValue(voiceState)
-        }
-        .frame(minHeight: 28)
-    }
-
-    private var voiceState: String {
-        if model.askingForVoice { return "macOS is asking…" }
-        switch model.access.microphone {
-        case .allowed: return model.listenAfterOffers ? model.voiceModel.line : "The microphone stays off."
-        case .notAsked: return "Only if you want. The keys always work."
-        case .denied: return "Off in System Settings."
-        case .later: return PermissionKind.microphone.laterNote
+    private var checklist: some View {
+        card("Set up permissions") {
+            note(model.access.recordingReady
+                 ? "All three recording permissions are on."
+                 : "The first three permissions let Teach Eti record and replay routines. The others enable additional features.")
+            ForEach(PermissionKind.allCases) { kind in
+                Divider().padding(.vertical, 2)
+                HStack(spacing: 10) {
+                    Image(systemName: kind.grant(model.access) == .allowed ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(kind.grant(model.access) == .allowed ? Theme.ink : Theme.quietInk)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(kind.name).font(Theme.body(.semibold))
+                        note(kind.detail(model.access))
+                    }
+                    Spacer(minLength: 4)
+                    PermissionControl(model: model, kind: kind)
+                }
+                .frame(minHeight: 40)
+                .accessibilityElement(children: .contain)
+            }
+            if let kind = model.nextPermission {
+                Button(kind.nextTitle(model.access)) { model.requestPermission(kind) }
+                    .buttonStyle(EtiButtonStyle(kind: .honey, wide: true))
+                    .disabled(model.permissionInProgress != nil)
+                    .padding(.top, 8)
+            }
+            if !model.access.recordingReady && !model.attemptedPermissions.isEmpty {
+                note("If a switch is on in System Settings but still missing here, quit and reopen this copy of Etc.")
+            }
         }
     }
 
@@ -168,15 +170,13 @@ private struct WelcomeAccess: View {
     }
 }
 
-/// The four things macOS decides. Shown on the first-start screen and in Settings, with their real state.
-enum PermissionKind: CaseIterable, Identifiable {
-    case accessibility, numbers, reminders, microphone
-
-    var id: Self { self }
-
+/// Labels and macOS destinations shared by setup, Settings and Connectors.
+extension PermissionKind {
     var name: String {
         switch self {
         case .accessibility: return "Accessibility"
+        case .screenRecording: return "Screen Recording"
+        case .inputMonitoring: return "Input Monitoring"
         case .numbers: return "Numbers"
         case .reminders: return "Reminders"
         case .microphone: return "Microphone"
@@ -185,19 +185,20 @@ enum PermissionKind: CaseIterable, Identifiable {
 
     var purpose: String {
         switch self {
-        case .accessibility: return "to read the window in front"
-        case .numbers: return "to read and fill your table"
-        case .reminders: return "to save a follow-up after your yes"
-        case .microphone: return "only if you want to answer by voice"
+        case .accessibility: return "Read controls and replay approved clicks"
+        case .screenRecording: return "Save window images and locate visual targets"
+        case .inputMonitoring: return "Recognize clicks and copy/paste during recording"
+        case .numbers: return "Automate tables in Numbers"
+        case .reminders: return "Save follow-ups you approve"
+        case .microphone: return "Use speech recognition for voice replies"
         }
     }
 
-    func grant(_ access: Access) -> Grant {
-        switch self {
-        case .accessibility: return access.accessibility
-        case .numbers: return access.numbers
-        case .reminders: return access.reminders
-        case .microphone: return access.microphone
+    func nextTitle(_ access: Access) -> String {
+        switch grant(access) {
+        case .later: return "Open Numbers"
+        case .denied: return "Open settings for \(name)"
+        default: return "Allow next · \(name)"
         }
     }
 
@@ -206,13 +207,12 @@ enum PermissionKind: CaseIterable, Identifiable {
         switch self {
         case .numbers: return "macOS asks when Numbers is open."
         case .microphone: return "This build cannot ask for it."
-        case .accessibility, .reminders: return ""
+        case .accessibility, .screenRecording, .inputMonitoring, .reminders: return ""
         }
     }
 
     /// The row's small line in Settings.
     func detail(_ access: Access) -> String {
-        let purpose = purpose.prefix(1).uppercased() + purpose.dropFirst()
         return grant(access) == .later ? "\(purpose). \(laterNote)" : purpose + "."
     }
 
@@ -220,6 +220,8 @@ enum PermissionKind: CaseIterable, Identifiable {
     var pane: String {
         switch self {
         case .accessibility: return "Privacy_Accessibility"
+        case .screenRecording: return "Privacy_ScreenCapture"
+        case .inputMonitoring: return "Privacy_ListenEvent"
         case .numbers: return "Privacy_Automation"
         case .reminders: return "Privacy_Reminders"
         case .microphone: return Permissions.microphonePane()
@@ -235,25 +237,41 @@ struct PermissionControl: View {
     var connects = false
 
     var body: some View {
-        switch kind.grant(model.access) {
-        case .allowed:
-            if connects { Tag("Connected", on: true) } else { state("On") }
-        case .later:
-            if connects, kind == .numbers {
-                // macOS answers for Numbers only while it runs. Coming back to Etc. reads the state again.
-                Button("Open Numbers") { Task { await TableRoutine.bringNumbersFront() } }.buttonStyle(EtiButtonStyle(kind: .honey))
+        Group {
+            if model.permissionInProgress == kind {
+                state("Waiting…")
             } else {
-                state("Later").help(kind.laterNote)
+                switch kind.grant(model.access) {
+                case .allowed:
+                    if connects { Tag("Connected", on: true) } else { state("On") }
+                case .later:
+                    if kind == .numbers, model.numbersInstalled {
+                        Button("Open Numbers") { model.requestPermission(kind) }
+                            .buttonStyle(EtiButtonStyle(kind: .honey))
+                    } else {
+                        state(kind == .numbers ? "Not installed" : "Unavailable").help(kind.laterNote)
+                    }
+                case .notAsked:
+                    if model.attemptedPermissions.contains(kind),
+                       [.accessibility, .screenRecording, .inputMonitoring].contains(kind) {
+                        settingsButton
+                    } else {
+                        Button(connects ? "Connect" : "Allow…") { model.requestPermission(kind) }
+                            .buttonStyle(EtiButtonStyle(kind: .honey))
+                            .accessibilityLabel("Allow \(kind.name)")
+                    }
+                case .denied:
+                    settingsButton
+                }
             }
-        case .notAsked:
-            Button(connects ? "Connect" : "Allow…") { ask() }
-                .buttonStyle(EtiButtonStyle(kind: .honey))
-                .accessibilityLabel("Allow \(kind.name)")
-        case .denied:
-            Button("Open settings") { model.openSettings(pane: kind.pane) }
-                .buttonStyle(EtiButtonStyle())
-                .accessibilityLabel("\(kind.name) is off. Open settings")
         }
+        .disabled(model.permissionInProgress != nil)
+    }
+
+    private var settingsButton: some View {
+        Button("Open settings") { model.openSettings(pane: kind.pane) }
+            .buttonStyle(EtiButtonStyle())
+            .accessibilityLabel("\(kind.name) is off. Open settings")
     }
 
     private func state(_ word: String) -> some View {
@@ -261,16 +279,6 @@ struct PermissionControl: View {
             .font(Theme.small(.semibold))
             .foregroundStyle(word == "On" ? Theme.ink : Theme.quietInk)
             .frame(height: 26)
-    }
-
-    /// macOS shows its own question (or, for Accessibility, its list). Nothing is switched on here.
-    private func ask() {
-        switch kind {
-        case .accessibility: model.openAccessibilitySettings()
-        case .numbers: model.askForNumbers()
-        case .reminders: model.askForReminders()
-        case .microphone: model.askForMicrophone()
-        }
     }
 }
 

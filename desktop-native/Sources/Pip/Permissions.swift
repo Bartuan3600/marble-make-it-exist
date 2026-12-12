@@ -1,27 +1,10 @@
 import AppKit
 import ApplicationServices
+import CoreGraphics
 import AVFoundation
 import PipCore
 import ServiceManagement
 import Speech
-
-/// What macOS lets Etc. do right now. Read fresh each time; reading never asks.
-enum Grant: Equatable {
-    case allowed
-    /// macOS has not asked the person yet.
-    case notAsked
-    case denied
-    /// macOS cannot tell right now (Numbers is not open, or this build has no usage text).
-    case later
-}
-
-/// The four things on the first-start screen and in Settings.
-struct Access: Equatable {
-    var accessibility = Grant.notAsked
-    var numbers = Grant.later
-    var reminders = Grant.notAsked
-    var microphone = Grant.notAsked
-}
 
 /// Reads the states, and asks only when the person pressed a button. macOS shows its own prompts;
 /// the app never answers one and never switches a permission on by itself.
@@ -29,6 +12,37 @@ enum Permissions {
     /// macOS does not tell "not asked" from "off" here.
     static func accessibility() -> Grant {
         AXIsProcessTrusted() ? .allowed : .notAsked
+    }
+
+    static func screenRecording() -> Grant {
+        CGPreflightScreenCaptureAccess() ? .allowed : .notAsked
+    }
+
+    static func inputMonitoring() -> Grant {
+        CGPreflightListenEventAccess() ? .allowed : .notAsked
+    }
+
+    static func recordingAccess() -> Access {
+        var result = Access()
+        result.accessibility = accessibility()
+        result.screenRecording = screenRecording()
+        result.inputMonitoring = inputMonitoring()
+        return result
+    }
+
+    /// Run in the app process so macOS registers the bundle the person actually opened.
+    @MainActor static func requestRecordingAccess(_ kind: PermissionKind) {
+        switch kind {
+        case .accessibility:
+            let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+            _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+        case .screenRecording:
+            if CGRequestScreenCaptureAccess() { return }
+        case .inputMonitoring:
+            if CGRequestListenEventAccess() { return }
+        default: return
+        }
+        open(pane: kind.pane)
     }
 
     /// Automation of Numbers (the table routine reads and fills through Apple Events).
