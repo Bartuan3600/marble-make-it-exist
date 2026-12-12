@@ -12,6 +12,12 @@ from backend.telemetry.langfuse_client import TelemetryClient
 MODES = ("instantAPI", "mouseAndKeys", "hybrid")
 
 
+def swift_payload(match):
+    """Swift ExecutionPath raw values differ from the engine's blueprint enum."""
+    modes = {"instantAPI": "instant_api", "mouseAndKeys": "mouse_and_keys", "hybrid": "hybrid"}
+    return {**match, "executionMode": modes[match["executionMode"]]}
+
+
 @dataclass(frozen=True)
 class Context:
     active: str
@@ -121,4 +127,4 @@ class ConfidenceMatcher:
         context = Context(str(front.localizedName()), apps, title, kind, role, label, tuple(headers), url)
         result = self.best(saved, context)
         if result and workspace.frontmostApplication().processIdentifier() == pid and mac.window(pid)[0] == title:
-            emit(*result)
+            emit(result[0], swift_payload(result[1]))

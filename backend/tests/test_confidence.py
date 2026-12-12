@@ -2,7 +2,7 @@ import json
 import unittest
 from dataclasses import replace
 
-from backend.watch.confidence import ConfidenceMatcher, Context
+from backend.watch.confidence import ConfidenceMatcher, Context, swift_payload
 
 
 class MatchTest(unittest.TestCase):
@@ -20,6 +20,12 @@ class MatchTest(unittest.TestCase):
         self.assertEqual(result["executionMode"], "hybrid")
         self.assertEqual(len(result["matchedSignals"]), 4)
         self.assertNotIn("Orders", json.dumps(self.matcher.telemetry.local_spans))
+
+    def test_swift_execution_path_preserves_engine_mode(self):
+        for mode, raw in [("instantAPI", "instant_api"), ("mouseAndKeys", "mouse_and_keys"), ("hybrid", "hybrid")]:
+            result = self.matcher.match(dict(self.plan, executionMode=mode), self.context)
+            self.assertEqual(swift_payload(result)["executionMode"], raw)
+            self.assertEqual(result["executionMode"], mode)
 
     def test_silent_without_trigger_wrong_app_or_missing_app(self):
         for changes in ({"label": "Name"}, {"kind": "copy"}, {"active": "Notes"}, {"open_apps": ("Sheet",)}):
