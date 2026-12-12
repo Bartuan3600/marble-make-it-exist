@@ -1,0 +1,101 @@
+@@ f-comm-en | commission-statements
+Willow Life Assurance
+Statement of Commissions
+Broker: Tern & Vale LLP
+Month: October 2026
+Policies paid: 14
+Total commission: EUR 320.00
+@@ f-comm-de | commission-statements
+Seeblick Versicherung
+Courtageabrechnung
+Makler: Maklerhaus Ostertag
+Abrechnungsmonat: Oktober 2026
+Policennummer: SB-40771
+Provisionsbetrag: 210,40 EUR
+@@ f-comm-en-number | commission-statements
+Quayside Mutual
+Commission Report
+Statement ID: Q-889
+Carrier: Quayside Mutual
+Statement month: October 2026
+Payout: GBP 77.10
+@@ f-comm-columns | commission-statements
+COMMISSION STATEMENT
+CARRIER
+PERIOD
+COMMISSION DUE
+HOLLIN LIFE
+10/2026
+412.00
+@@ f-inv-refund-footer | supplier-invoices
+Bramble Catering Ltd
+Invoice
+Invoice no.: BC-771
+Date: 4 December 2026
+Total due: GBP 230.00
+Refunds are possible within 14 days.
+If you do not pay on time we send a reminder and charge a fee.
+To cancel your next order, write to us before Friday.
+@@ f-inv-de | supplier-invoices
+Gärtnerei Ahornhof
+Rechnung Nr. 5512
+Rechnungsdatum 04.12.2026
+Endbetrag 96,00 EUR
+Nach 30 Tagen erhalten Sie eine Mahnung.
+@@ f-rem-en | payment-reminders
+Bramble Catering Ltd
+Final Notice
+Invoice no.: BC-702
+Invoice date: 4 October 2026
+Total due: GBP 410.00
+Pay within 5 days.
+@@ f-rem-de | payment-reminders
+Gärtnerei Ahornhof
+Letzte Zahlungsaufforderung
+Rechnungsnummer: 5377
+Rechnungsdatum: 04.10.2026
+Gesamtbetrag: 133,00 EUR
+@@ f-del-en | delivery-notes
+Delivery Note
+Delivery no.: 60021
+Purchase order: 8841
+Date: 4 December 2026
+@@ f-bank-de | bank-statements
+Sparbank Ostheim
+Kontoauszug
+Auszugsnummer: 12
+Kontonummer: 99 00 11
+Endsaldo: 1.204,00 EUR
+@@ f-no-refund | none
+Bramble Catering Ltd
+Refund confirmation
+Invoice number: BC-771
+Invoice date: 4 December 2026
+Total: GBP 30.00
+@@ f-no-cancel-de | none
+Gärtnerei Ahornhof
+Rechnungsnummer: 5512-K
+Rechnungsdatum: 08.12.2026
+Gesamtbetrag: 96,00 EUR
+Mit diesem Beleg wird die Rechnung 5512 storniert.
+@@ f-no-remit-de | none
+Zahlungsavis
+Rechnungsnummer: 5512
+Datum: 09.12.2026
+Betrag: 96,00 EUR
+Wir haben die Rechnung heute bezahlt.
+@@ f-no-comm-plan | none
+Commission plan 2027
+Carrier: all carriers in the list
+Period: January to December
+Commission: 5 % in the first year
+@@ f-no-comm-guide | none
+How to check a commission statement
+Period: is it the right month?
+Broker: is it your own agency?
+Commission: does it match your own list?
+@@ f-no-lunch | none
+Reminder
+Team lunch on Friday
+Date: 18 December 2026
+Total: 8 people
