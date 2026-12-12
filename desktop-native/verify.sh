@@ -6,6 +6,8 @@ cd "$(dirname "$0")"
 for file in Package.swift build.sh README.md Resources/Info.plist \
     Sources/PipCore/PillMachine.swift Sources/PipCore/Actions.swift Sources/PipCore/Reminders.swift \
     Sources/PipCore/NativeReminderAPI.swift Sources/PipCore/Feed.swift Sources/Pip/PipApp.swift \
+    Sources/PipCore/TableTransfer.swift Sources/PipCore/NumbersDocument.swift \
+    Tests/PipCoreTests/NumbersTests.swift Tests/TransferCheck.swift \
     Tests/PipCoreTests/NativeReminderTests.swift Tests/PipCoreTests/ReminderRulesTests.swift \
     fixtures/01-clear-promise.eml fixtures/02-already-paid.eml fixtures/03-withdrawn.eml \
     fixtures/04-quoted.eml fixtures/05-wrong-invoice.eml fixtures/06-uncertain.eml; do
@@ -20,6 +22,9 @@ sh -n build.sh
 if [ "$(uname -s)" = "Darwin" ]; then
     swift build
     swift test
+    swiftc -swift-version 6 -strict-concurrency=complete -warnings-as-errors -parse-as-library \
+        Sources/PipCore/TableTransfer.swift Tests/TransferCheck.swift -o .build/TransferCheck
+    .build/TransferCheck
 else
     echo "Mail replay passed with simulated windows and receipts. Swift build and tests require macOS."
 fi

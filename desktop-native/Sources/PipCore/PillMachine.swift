@@ -40,6 +40,8 @@ public struct PillOffer: Equatable, Sendable {
         let line = PillText.stripKeyHint(p.pillText)
         guard !offer.offerID.isEmpty, offer.revision > 0, !p.proposalID.isEmpty,
               !p.caseID.isEmpty, !line.isEmpty, p.kind == "offer", p.decision == "offer",
+              p.actionType.isEmpty || p.actionType == "schedule_followup",
+              p.workflowID.isEmpty || p.workflowID == "invoice-follow-up",
               !p.requiresSendConfirmation, p.ghostFields.count == 1, let due = p.followUpDate else { return nil }
         self.init(offerID: offer.offerID, revision: offer.revision, proposalID: p.proposalID, caseID: p.caseID,
                   routineName: p.routineName, line: PillText.oneLine(line, limit: 60),
@@ -68,23 +70,41 @@ public struct WhyCard: Equatable, Sendable {
     public var source: String
 }
 
-/// A preview of the exact cells in a reviewed Numbers batch. A preview grants no write permission.
-/// Values are ordered by the columns in this table. Missing provenance stays absent.
-public struct NumbersPreview: Equatable, Sendable {
-    public struct Row: Equatable, Sendable {
-        public let caseID: String
-        public let label: String
-        public let range: String
-        public let values: [String]
+public extension TableBatch {
+    init(table: any TableWriter, source: any TableReader, key: String) {
+        self.init(table: table, source: source, key: key, today: { DayDate(date: Date()).iso })
     }
+}
 
-    public let destination: String
-    public let rows: [Row]
-    public let learnedFrom: [String]
-    public let verifiedRunCount: Int?
-    public let verifiedCount: Int
-    public let elapsedMS: Int?
-    public var remainingCount: Int { rows.count - verifiedCount }
+public extension TableRun {
+    var face: PillFace {
+        let n = preview.rows.count
+        let count = "\(n) row" + (n == 1 ? "" : "s")
+        let canUndo: PillFace.Accessory = preview.verifiedCount > 0 ? .undo : .none
+        func face(_ text: String, _ mood: PillFace.Mood, _ accessory: PillFace.Accessory,
+                  _ why: WhyCard? = nil) -> PillFace {
+            PillFace(text: text, accessory: accessory, mood: mood, demo: false, why: why,
+                     numbers: preview, clickAccepts: phase == .review)
+        }
+        switch phase {
+        case .review:
+            let why = WhyCard(what: "Fill \(count) in \(preview.destination)",
+                              reason: "You just logged \(example) this way.",
+                              source: preview.verifiedRunCount.map { "Learned from \($0) verified runs" } ?? "")
+            return face(n == 1 ? "Same for the last one?" : "Same for the other \(n)?", .offer, .key(yes: true), why)
+        case .working(let i):
+            return face("Row \(i) of \(n)", .working, .progress(step: preview.verifiedCount, of: n))
+        case .done:
+            let elapsed = preview.elapsedMS.map { String(format: " · %.1f s", Double($0) / 1000) } ?? ""
+            return face("\(count) filled" + elapsed, .done, canUndo)
+        case .failed(let i):
+            return face("Stopped at row \(i). Couldn’t verify.", .leaving, canUndo)
+        case .stopped:
+            return face("Stopped after \(preview.verifiedCount) of \(n)", .leaving, canUndo)
+        case .dismissed:
+            return face("OK, won't ask for these today.", .leaving, .none)
+        }
+    }
 }
 
 /// What the pill shows right now. The view draws this and nothing else.
@@ -107,7 +127,7 @@ public struct PillFace: Equatable, Sendable {
     public var mood: Mood
     public var demo: Bool
     public var why: WhyCard?
-    public var numbers: NumbersPreview? = nil
+    public var numbers: TablePreview? = nil
     /// A click on the pill means yes.
     public var clickAccepts: Bool
 }

@@ -644,6 +644,11 @@ class Watcher:
         if self.outcome is not None:
             try:
                 got = self.outcome(self.config.session_id, case_id, str(body.get("proposal_id") or ""), mode)
+                if isinstance(got, tuple) and len(got) == 2:
+                    got, follow = got
+                    if (got == 200 and self.board is not None and isinstance(follow, dict)
+                            and self.board.follow_up(body, follow)):
+                        self._checked = None
                 api_status = got if type(got) is int else None
             except Exception as exc:
                 self.log(f"[feed] outcome not forwarded: {type(exc).__name__}")

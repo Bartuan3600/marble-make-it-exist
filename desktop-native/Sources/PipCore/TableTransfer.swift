@@ -1,0 +1,287 @@
+// Shared table learning and execution. This file builds on its own with the Swift
+// standard library. The host chooses the tables and provides a civil day for dismissal.
+
+/// One saved, explicitly chosen document. Data rows exclude one header row.
+public struct TableState: Codable, Equatable, Sendable {
+    public let documentID: String
+    public let sheet: String
+    public let table: String
+    public let headers: [String]
+    public var rows: [[String]]
+
+    public init(documentID: String, sheet: String, table: String, headers: [String], rows: [[String]]) {
+        self.documentID = documentID
+        self.sheet = sheet
+        self.table = table
+        self.headers = headers
+        self.rows = rows
+    }
+
+    func sameTable(as other: Self) -> Bool {
+        documentID == other.documentID && sheet == other.sheet && table == other.table
+            && headers == other.headers && rows.count == other.rows.count
+    }
+}
+
+public protocol TableReader: Sendable {
+    func read() throws -> TableState
+}
+
+public protocol TableWriter: TableReader {
+    /// Recheck the whole snapshot before replacing one physical row. Row 1 is the header.
+    func replace(row: Int, expected: TableState, with values: [String]) throws
+}
+
+/// Reconstruct an exact copy from one or more demonstrated rows. We do not guess a
+/// transformation, rank fuzzy matches or use labels to resolve identical values.
+private struct CopyPattern {
+    let example: String
+    let rows: [TablePreview.Row]
+    let first: Int
+
+    private static func safe(_ value: String) -> Bool {
+        guard let c = value.first, !"=+-@".contains(c), value.count <= 256,
+              value.first?.isWhitespace == false, value.last?.isWhitespace == false else { return false }
+        return value.unicodeScalars.allSatisfy {
+            ![.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+        }
+    }
+
+    init?(source: TableState, target: TableState, key: String) {
+        let width = target.headers.count
+        let empty = [String](repeating: "", count: width)
+        for t in [source, target] {
+            guard Self.safe(t.documentID), Self.safe(t.sheet), Self.safe(t.table),
+                  (2...26).contains(t.headers.count), t.headers.allSatisfy(Self.safe),
+                  Set(t.headers.map { $0.lowercased() }).count == t.headers.count,
+                  t.rows.allSatisfy({ $0.count == t.headers.count }) else { return nil }
+        }
+        guard source.documentID != target.documentID || source.sheet != target.sheet || source.table != target.table,
+              let keyIndex = source.headers.firstIndex(of: key),
+              let first = target.rows.firstIndex(of: empty), first > 0,
+              target.rows[first...].allSatisfy({ $0 == empty }),
+              target.rows[first - 1].allSatisfy(Self.safe) else { return nil }
+
+        // Stable IDs are the one field the selected source must identify.
+        let keys = source.rows.map { $0[keyIndex] }
+        let folded = Set(keys.map { $0.lowercased() })
+        guard keys.allSatisfy(Self.safe), folded.count == source.rows.count else { return nil }
+        let byKey = Dictionary(uniqueKeysWithValues: zip(keys, source.rows))
+        let last = target.rows[first - 1]
+        let anchors = last.indices.filter { byKey[last[$0]] != nil }
+        guard anchors.count == 1, let anchor = anchors.first else { return nil }
+
+        var used = Set<String>()
+        var candidates = Array(repeating: Set(source.headers.indices), count: width)
+        for example in target.rows.prefix(first) {
+            let id = example[anchor]
+            guard let input = byKey[id] else {
+                // Older unrelated history can stay. Never skip a source ID in a conflicting column.
+                guard !example.contains(where: { folded.contains($0.lowercased()) }) else { return nil }
+                continue
+            }
+            guard used.insert(id).inserted, example.allSatisfy(Self.safe) else { return nil }
+            for column in example.indices {
+                candidates[column] = candidates[column].filter { input[$0] == example[column] }
+            }
+        }
+        let mapping = candidates.compactMap { $0.count == 1 ? $0.first : nil }
+        guard mapping.count == width, Set(mapping).count == width, mapping[anchor] == keyIndex else { return nil }
+        for (index, label) in target.headers.enumerated() {
+            if let named = source.headers.firstIndex(where: { $0.lowercased() == label.lowercased() }),
+               named != mapping[index] { return nil }
+        }
+
+        let remaining = source.rows.filter { !used.contains($0[keyIndex]) }
+        guard !remaining.isEmpty, remaining.count <= target.rows.count - first else { return nil }
+        let end = String("ABCDEFGHIJKLMNOPQRSTUVWXYZ".prefix(width).suffix(1))
+        var rows: [TablePreview.Row] = []
+        for (i, input) in remaining.enumerated() {
+            let values = mapping.map { input[$0] }
+            guard values.allSatisfy(Self.safe) else { return nil }
+            let row = first + i + 2
+            let id = input[keyIndex]
+            rows.append(.init(caseID: id, label: id, range: "A\(row):\(end)\(row)", values: values))
+        }
+        self.first = first
+        self.example = last[anchor]
+        self.rows = rows
+    }
+}
+
+/// A preview of the exact cells in a reviewed table batch. A preview grants no write permission.
+/// Values are ordered by the columns in this table. Missing provenance stays absent.
+public struct TablePreview: Equatable, Sendable {
+    public struct Row: Equatable, Sendable {
+        public enum State: Equatable, Sendable { case pending, written, verified, failed }
+        public internal(set) var state: State = .pending
+        public let caseID: String
+        public let label: String
+        public let range: String
+        public let values: [String]
+    }
+
+    public let destination: String
+    public internal(set) var rows: [Row]
+    public let learnedFrom: [String]
+    public let verifiedRunCount: Int?
+    public var verifiedCount: Int { rows.filter { $0.state == .verified }.count }
+    public internal(set) var elapsedMS: Int?
+    public var remainingCount: Int { rows.count - verifiedCount }
+}
+
+public struct TableRun: Equatable, Sendable {
+    public enum Phase: Equatable, Sendable {
+        case review, working(Int), done, failed(Int), stopped, dismissed
+    }
+
+    /// Only the engine that issued this preview accepts its identifier.
+    public struct ID: Equatable, Sendable {
+        private let token = UInt64.random(in: UInt64.min...UInt64.max)
+        fileprivate init() {}
+    }
+
+    public let id: ID
+    public internal(set) var phase: Phase
+    public internal(set) var preview: TablePreview
+    public let example: String
+}
+
+private enum TableError: Error { case changed }
+public enum TableUndo: Equatable, Sendable { case removed, refused, unverified }
+
+/// A session is scoped to an explicitly chosen source, key column and destination.
+/// The caller forwards changes to observe(). Merely opening the table produces no offer.
+public actor TableBatch {
+    private let table: any TableWriter
+    private let source: any TableReader
+    private let key: String
+    private var original: TableState?
+    private var inputs: TableState?
+    private var first = 0
+    private var current: TableRun?
+    private var stopRequested = false
+    private var dismissedOn: String?
+    private let today: @Sendable () -> String
+
+    public init(table: any TableWriter, source: any TableReader, key: String,
+                today: @escaping @Sendable () -> String) {
+        self.today = today
+        self.table = table
+        self.source = source
+        self.key = key
+    }
+
+    public func observe() -> TableRun? { review(requireNewRow: true) }
+
+    /// Manual review of the most recently filled row, when explicitly requested.
+    public func prepare() -> TableRun? { review(requireNewRow: false) }
+
+    private func review(requireNewRow: Bool) -> TableRun? {
+        guard current == nil || current?.phase == .review else { return nil }
+        guard let base = try? table.read(), let data = try? source.read() else {
+            original = nil
+            inputs = nil
+            current = nil
+            return nil
+        }
+        let previous = original
+        let sameInput = inputs == data
+        if current != nil, previous == base, sameInput { return nil }
+        current = nil
+        original = base
+        inputs = data
+        guard dismissedOn != today(),
+              let pattern = CopyPattern(source: data, target: base, key: key) else { return nil }
+        if requireNewRow {
+            guard sameInput, let previous, previous.sameTable(as: base),
+                  previous.rows[pattern.first - 1].contains(""),
+                  base.rows.indices.allSatisfy({ $0 == pattern.first - 1 || previous.rows[$0] == base.rows[$0] })
+            else { return nil }
+        }
+        first = pattern.first
+        let destination = [base.documentID, base.sheet, base.table].joined(separator: " › ")
+        let preview = TablePreview(destination: destination, rows: pattern.rows, learnedFrom: [], verifiedRunCount: nil)
+        let run = TableRun(id: TableRun.ID(), phase: .review, preview: preview, example: pattern.example)
+        current = run
+        return run
+    }
+
+    public func dismiss(_ id: TableRun.ID) -> TableRun? {
+        guard var run = current, run.id == id, run.phase == .review else { return nil }
+        dismissedOn = today()
+        current = nil
+        original = nil
+        run.phase = .dismissed
+        return run
+    }
+
+    /// Call on user intervention or a change of source while a run is pending.
+    public func stop() {
+        stopRequested = true
+        if current?.phase == .review { current = nil; original = nil }
+    }
+
+    @discardableResult
+    public func approve(_ id: TableRun.ID, progress: @Sendable (TableRun) async -> Void = { _ in }) async -> TableRun? {
+        guard var run = current, run.id == id, run.phase == .review, var expected = original, let inputs else { return nil }
+        stopRequested = false
+        let clock = ContinuousClock.now
+        for index in run.preview.rows.indices {
+            if index > 0 && (stopRequested || Task.isCancelled) {
+                run.phase = .stopped
+                break
+            }
+            run.phase = .working(index + 1)
+            current = run
+            await progress(run)
+            if stopRequested || Task.isCancelled { run.phase = .stopped; break }
+            let target = first + index
+            let values = run.preview.rows[index].values
+            do {
+                guard try source.read() == inputs, try table.read() == expected else { throw TableError.changed }
+                if Task.isCancelled { run.phase = .stopped; break }
+                try table.replace(row: target + 2, expected: expected, with: values)
+                run.preview.rows[index].state = .written
+                await progress(run)
+                expected.rows[target] = values
+                guard try table.read() == expected else { throw TableError.changed }
+                run.preview.rows[index].state = .verified
+                await progress(run)
+            } catch {
+                run.preview.rows[index].state = .failed
+                run.phase = .failed(index + 1)
+                break
+            }
+        }
+        if run.preview.remainingCount == 0 {
+            let time = clock.duration(to: .now).components
+            run.preview.elapsedMS = Int(time.seconds * 1000 + time.attoseconds / 1_000_000_000_000_000)
+            run.phase = .done
+        }
+        current = run
+        return run
+    }
+
+    /// Compare all owned rows before removing any. Keep unrelated cells exactly as read.
+    public func undo(_ id: TableRun.ID) -> TableUndo {
+        guard let run = current, run.id == id, let base = original, run.preview.verifiedCount > 0 else { return .refused }
+        if case .working = run.phase { return .refused }
+        let empty = [String](repeating: "", count: base.headers.count)
+        let owned = run.preview.rows.indices.filter { run.preview.rows[$0].state == .verified }
+        do {
+            var live = try table.read()
+            guard base.sameTable(as: live),
+                  owned.allSatisfy({ live.rows[first + $0] == run.preview.rows[$0].values }) else { return .refused }
+            for index in owned.reversed() {
+                let target = first + index
+                try table.replace(row: target + 2, expected: live, with: empty)
+                live.rows[target] = empty
+                guard try table.read() == live else { throw TableError.changed }
+            }
+            current = nil
+            original = nil
+            return .removed
+        } catch { return .unverified }
+    }
+}

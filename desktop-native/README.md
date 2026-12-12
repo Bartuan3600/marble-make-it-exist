@@ -1,6 +1,6 @@
-# Pip on macOS
+# Etc. on macOS
 
-Open a fictional invoice reply in Apple Mail. Pip can suggest a follow-up day.
+Open a fictional invoice reply in Apple Mail. Etc. can suggest a follow-up day.
 A click or Control–Return approves one Reminder. After the item is read back, switch
 messages and use Undo. History keeps the original item ID across restarts.
 
@@ -18,6 +18,31 @@ real Reminders are needed. On macOS the script also builds the app and runs the
 Swift tests with a fake store. The full package requires Xcode 26, Swift 6.2 and
 macOS 26. The Command Line Tools alone may lack XCTest.
 
+## One example, two possible column orders
+
+The table trial runs without a spreadsheet app. Two runs use the same booking data
+and headings. Only the first completed row changes. Putting the room before the host
+predicts `R77 / Ash / Lee`. Reversing them predicts `R77 / Lee / Ash`. The test
+supplies confirmation, checks the saved rows and verifies that Undo restores the file.
+
+```sh
+cd desktop-native
+trial=$(mktemp -d)
+swiftc -swift-version 6 -strict-concurrency=complete -warnings-as-errors -parse-as-library \
+  Sources/PipCore/TableTransfer.swift Tests/TransferCheck.swift -o "$trial/check"
+"$trial/check"
+```
+
+[TableBatch](Sources/PipCore/TableTransfer.swift) needs a selected source, unique ID
+column and destination. It infers exact copies from an unambiguous example. It waits
+on conflicting values or headers. Each approval belongs to a single preview. A stop
+takes effect between rows. Undo requires unchanged verified rows.
+
+[NumbersDocument](Sources/PipCore/NumbersDocument.swift) connects to a named table in
+the selected, saved foreground document on macOS. It accepts a single header row,
+no footer or formulas, text body cells and up to 512 cells. The file trial does
+not exercise Apple Events, live user input or the app interface.
+
 ## Run on a recording Mac
 
 1. Use a test account with an empty default Reminders list and only the fictional
@@ -34,7 +59,7 @@ macOS 26. The Command Line Tools alone may lack XCTest.
 4. Approve once. If requested, grant Reminders access to the test account. Check
    exactly one all-day `Follow up INV-204` in the default list. Open the already-paid
    message, then Undo. Check only the first item disappears.
-5. Repeat with a fresh offer. Edit the Reminder title in Reminders. Restart Pip
+5. Repeat with a fresh offer. Edit the Reminder title in Reminders. Restart Etc.
    and try Undo from History. The changed item must stay. Denied access or a
    read-back mismatch must never report success.
 
@@ -48,7 +73,7 @@ the reason on a US keyboard.
 The [local protocol](../backend/watch/REMINDERS.md) reserves the exact offer and
 revision. Only the native app creates an item. It checks its ID, list, title,
 completion and date before reporting success. Lost acknowledgements retry the
-receipt only. If the item's identity is unknown, check Reminders manually. Pip
+receipt only. If the item's identity is unknown, check Reminders manually. Etc.
 does not claim ownership from matching text.
 
 Receipts are in `~/Library/Application Support/Pip/receipts.json`. The backend

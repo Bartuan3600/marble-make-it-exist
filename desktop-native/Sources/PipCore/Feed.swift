@@ -94,7 +94,19 @@ public struct GhostField: Decodable, Equatable, Sendable {
     }
 }
 
+public struct RepeatTarget: Decodable, Equatable, Sendable {
+    public let caseID: String
+    public let label: String
+    enum CodingKeys: String, CodingKey { case caseID = "case_id", label }
+}
+
 public struct Proposal: Decodable, Equatable, Sendable {
+    public private(set) var actionType = ""
+    public private(set) var workflowID = ""
+    public private(set) var learnedFrom: [String] = []
+    public private(set) var verifiedRunCount: Int?
+    public private(set) var repeatTargets: [RepeatTarget] = []
+    public var remainingCount: Int { repeatTargets.count }
     public var proposalID: String
     public var caseID: String
     public var decision: String
@@ -112,6 +124,8 @@ public struct Proposal: Decodable, Equatable, Sendable {
         case routineName = "routine_name", pillText = "pill_text", what, why
         case sourceSummary = "source_summary", requiresSendConfirmation = "requires_send_confirmation"
         case ghostFields = "ghost_fields"
+        case workflowID = "workflow_id", actionType = "action_type", learnedFrom = "learned_from"
+        case repeatTargets = "repeat_targets", remainingCount = "remaining_count", verifiedRunCount = "verified_run_count"
     }
 
     public init(proposalID: String, caseID: String, decision: String = "offer", kind: String = "offer",
@@ -144,6 +158,21 @@ public struct Proposal: Decodable, Equatable, Sendable {
         sourceSummary = try text(.sourceSummary)
         requiresSendConfirmation = try c.decodeIfPresent(Bool.self, forKey: .requiresSendConfirmation) ?? false
         ghostFields = try c.decodeIfPresent([GhostField].self, forKey: .ghostFields) ?? []
+        workflowID = try text(.workflowID)
+        actionType = try text(.actionType)
+        learnedFrom = try c.decodeIfPresent([String].self, forKey: .learnedFrom) ?? []
+        if let n = try c.decodeIfPresent(Int.self, forKey: .verifiedRunCount), n >= 0 { verifiedRunCount = n }
+        if kind == "repeat_offer" {
+            let targets = try c.decode([RepeatTarget].self, forKey: .repeatTargets)
+            guard decision == "offer", actionType == "none", ghostFields.isEmpty, !targets.isEmpty,
+                  targets.count == (try c.decode(Int.self, forKey: .remainingCount)),
+                  Set(targets.map(\.caseID)).count == targets.count,
+                  targets.allSatisfy({ !$0.caseID.isEmpty && $0.caseID != caseID }) else {
+                throw DecodingError.dataCorruptedError(forKey: .repeatTargets, in: c,
+                                                        debugDescription: "Invalid repeat suggestion")
+            }
+            repeatTargets = targets
+        }
     }
 
     /// The follow-up day the brain proposes: ghost field "followup-date" (backend/recall/engine.py).
@@ -267,6 +296,7 @@ public enum FeedAnswer: Equatable, Sendable {
 
     private struct Reply: Decodable {
         let ok, forwarded: Bool
+        let feedback_only: Bool?
         let mode, offer_id, proposal_id, case_id: String
     }
 
@@ -277,7 +307,7 @@ public enum FeedAnswer: Equatable, Sendable {
               !reply.offer_id.isEmpty, !reply.proposal_id.isEmpty, !reply.case_id.isEmpty else {
             return .unknown("unexpected reply")
         }
-        guard reply.forwarded, reply.mode == "accepted" else { return .recorded }
+        guard reply.forwarded, reply.mode == "accepted", reply.feedback_only != true else { return .recorded }
         return .accepted(offerID: reply.offer_id, proposalID: reply.proposal_id, caseID: reply.case_id)
     }
 

@@ -1,0 +1,343 @@
+import XCTest
+@testable import PipCore
+
+final class NumbersTests: XCTestCase {
+    private let columns = ["Invoice", "Vendor", "Amount", "Due"]
+    private let docs = [
+        ["AL-1042", "Alder Studio", "€1240.00", "2026-12-18"],
+        ["FP-2058", "Fern Press", "€320.00", "2026-12-21"],
+        ["OP-3071", "Ochre Paper", "€780.00", "2026-12-23"],
+        ["ST-4095", "Studio Eight", "€480.00", "2026-12-28"]
+    ]
+    private let blank = Array(repeating: "", count: 4)
+
+    private func source(_ rows: [[String]]? = nil) -> TestTable {
+        TestTable(TableState(documentID: "/tmp/Intake.numbers", sheet: "Inbox", table: "Source",
+                                    headers: columns, rows: rows ?? docs))
+    }
+
+    private func session(_ t: TestTable, _ records: TestTable? = nil) -> TableBatch {
+        TableBatch(table: t, source: records ?? source(), key: "Invoice")
+    }
+
+    private func table(_ order: [Int] = [0, 1, 2, 3]) -> TestTable {
+        TestTable(TableState(documentID: "/tmp/December.numbers", sheet: "Ledger", table: "Invoices",
+                                    headers: order.map { columns[$0] },
+                                    rows: [order.map { docs[0][$0] }, blank, blank, blank]))
+    }
+
+    func testMacAdapterRejectsOtherDocumentsAndWritesOnlyToEmptyRows() throws {
+        let path = URL(fileURLWithPath: "/tmp/December.numbers").resolvingSymlinksInPath()
+        let before = TableState(documentID: path.path, sheet: "Ledger", table: "Invoices",
+                                headers: columns, rows: [docs[0], blank])
+        let targetRow = docs[1]
+        let target = try NumbersDocument(file: path, sheet: "Ledger", table: "Invoices") { data in
+            var state = before
+            let request = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(request["path"] as? String, path.path)
+            if let row = request["row"] as? Int {
+                XCTAssertEqual(row, 3)
+                XCTAssertEqual(request["values"] as? [String], targetRow)
+                state.rows[1] = targetRow
+            }
+            return try JSONEncoder().encode(state)
+        }
+        XCTAssertEqual(try target.read(), before)
+        XCTAssertThrowsError(try target.replace(row: 1, expected: before, with: targetRow))
+        XCTAssertThrowsError(try target.replace(row: 2, expected: before, with: targetRow))
+        XCTAssertThrowsError(try target.replace(row: 3, expected: before, with: ["=bad", "1", "2", "3"]))
+        try target.replace(row: 3, expected: before, with: targetRow)
+        let other = try NumbersDocument(file: path, sheet: "Other", table: "Invoices") { _ in
+            try JSONEncoder().encode(before)
+        }
+        XCTAssertThrowsError(try other.read())
+        let unchanged = try NumbersDocument(file: path, sheet: "Ledger", table: "Invoices") { _ in
+            try JSONEncoder().encode(before)
+        }
+        XCTAssertThrowsError(try unchanged.replace(row: 3, expected: before, with: targetRow))
+    }
+
+    func testAdvisoryNeverMakesAReminderOrClaimsUserRuns() throws {
+        let json = """
+        {"proposal_id":"p","case_id":"O-3","decision":"offer","kind":"repeat_offer",
+         "workflow_id":"log-new-orders","action_type":"none","learned_from":[],
+         "repeat_targets":[{"case_id":"O-4","label":"O-4"}],"remaining_count":1}
+        """
+        let proposal = try JSONDecoder().decode(Proposal.self, from: Data(json.utf8))
+        XCTAssertEqual(proposal.remainingCount, 1)
+        XCTAssertEqual(proposal.repeatTargets.first?.caseID, "O-4")
+        XCTAssertNil(proposal.verifiedRunCount)
+        XCTAssertNil(PillOffer(feed: FeedOffer(offerID: "fresh", revision: 1, proposal: proposal)))
+        for broken in [json.replacingOccurrences(of: ":1}", with: ":2}"),
+                       json.replacingOccurrences(of: "none", with: "schedule_followup")] {
+            XCTAssertThrowsError(try JSONDecoder().decode(Proposal.self, from: Data(broken.utf8)))
+        }
+    }
+
+    func testEveryColumnOrderAndRoundTrip() async throws {
+        var count = 0
+        for a in 0..<4 {
+            for b in 0..<4 where a != b {
+                for c in 0..<4 where c != a && c != b {
+                    let order = [a, b, c, 6 - a - b - c]
+                    let t = table(order)
+                    let start = t.state
+                    let batch = session(t)
+                    let offer = await batch.prepare()
+                    let run = try XCTUnwrap(offer)
+                    XCTAssertEqual(t.writes, [])
+                    XCTAssertEqual(run.preview.rows.map(\.range), ["A3:D3", "A4:D4", "A5:D5"])
+                    XCTAssertEqual(run.preview.rows.map(\.values), docs.dropFirst().map { row in order.map { row[$0] } })
+                    XCTAssertEqual(run.preview.remainingCount, 3)
+                    XCTAssertNil(run.preview.verifiedRunCount)
+                    XCTAssertEqual(run.face.text, "Same for the other 3?")
+                    let other = await session(table(order)).prepare()
+                    let invalid = await batch.approve(try XCTUnwrap(other?.id))
+                    XCTAssertNil(invalid)
+                    XCTAssertEqual(t.writes, [])
+                    let saved = await batch.approve(run.id)
+                    XCTAssertEqual(saved?.phase, .done)
+                    XCTAssertEqual(saved?.preview.verifiedCount, 3)
+                    XCTAssertEqual(t.state.rows, docs.map { row in order.map { row[$0] } })
+                    let replay = await batch.approve(run.id)
+                    XCTAssertNil(replay)
+                    XCTAssertEqual(t.writes, [3, 4, 5])
+                    let undo = await batch.undo(run.id)
+                    XCTAssertEqual(undo, .removed)
+                    XCTAssertEqual(t.state, start)
+                    let again = await batch.undo(run.id)
+                    XCTAssertEqual(again, .refused)
+                    count += 1
+                }
+            }
+        }
+        XCTAssertEqual(count, 24)
+    }
+
+    func testAmbiguityAndDismissal() async throws {
+        for change in 0...6 {
+            let t = table()
+            var inputs = docs
+            switch change {
+            case 0: t.state.rows[0] = blank
+            case 1: t.state.rows[0].swapAt(0, 1)
+            case 2: t.state.rows[3][2] = "Existing value"
+            case 3: t.state = TableState(documentID: t.state.documentID, sheet: "Ledger", table: "Invoices",
+                                                headers: ["Invoice", "Vendor", "Vendor", "Due"], rows: t.state.rows)
+            case 4: inputs[3] = inputs[2]
+            case 5: t.state.rows[2] = t.state.rows[0]
+            default: t.state.rows[1] = ["only one cell"]
+            }
+            let run = await session(t, source(inputs)).prepare()
+            XCTAssertNil(run)
+            XCTAssertEqual(t.writes, [])
+        }
+        for vendor in ["", "=3+4", " \t=1", "-test", "@unsafe", "one\ntwo"] {
+            var rows = docs
+            rows[1][1] = vendor
+            let bad = await session(table(), source(rows)).prepare()
+            XCTAssertNil(bad)
+        }
+        let t = table()
+        let batch = session(t)
+        let offer = await batch.prepare()
+        let id = try XCTUnwrap(offer?.id)
+        _ = await batch.dismiss(id)
+        let stale = await batch.approve(id)
+        let repeated = await batch.prepare()
+        XCTAssertNil(stale)
+        XCTAssertNil(repeated)
+        XCTAssertTrue(t.writes.isEmpty)
+    }
+
+    func testPersonalizedOrderFromTheExampleAlone() async throws {
+        // Same input, same previously unseen headings. Only the user's first row changes.
+        let records = TestTable(TableState(documentID: "/tmp/Triage.numbers", sheet: "QA", table: "Queue",
+            headers: ["Request", "Desk", "Owner", "Comment"],
+            rows: [["SB-49", "Billing", "Ana", "A"], ["KD-87", "Claims", "Isa", "B"]]))
+        for swap in [false, true] {
+            let first = swap ? ["Ana", "SB-49", "Billing"] : ["Billing", "SB-49", "Ana"]
+            let target = TestTable(TableState(documentID: "/tmp/Out.numbers", sheet: "Work", table: "My list",
+                headers: ["Left", "Reference", "Right"], rows: [["Old", "ZX-8", "Item"], ["", "", ""], ["", "", ""], ["", "", ""]]))
+            let batch = TableBatch(table: target, source: records, key: "Request")
+            let idle = await batch.observe()
+            XCTAssertNil(idle)
+            target.state.rows[1] = first
+            let seen = await batch.observe()
+            let proposal = try XCTUnwrap(seen)
+            XCTAssertEqual(proposal.preview.rows.map(\.values), [swap ? ["Isa", "KD-87", "Claims"] : ["Claims", "KD-87", "Isa"]])
+            XCTAssertEqual(proposal.preview.rows[0].range, "A4:C4")
+            XCTAssertEqual(proposal.face.text, "Same for the last one?")
+            let secondTick = await batch.observe()
+            XCTAssertNil(secondTick)
+            XCTAssertTrue(target.writes.isEmpty)
+            let saved = await batch.approve(proposal.id)
+            XCTAssertEqual(saved?.phase, .done)
+            XCTAssertEqual(target.state.rows[2], proposal.preview.rows[0].values)
+            XCTAssertEqual(target.state.rows[0][1], "ZX-8")
+            XCTAssertEqual(target.state.rows[3], ["", "", ""])
+        }
+    }
+
+    func testAmbiguityRequiresAnotherExampleAndChangedInputVoidsApproval() async throws {
+        let input = source()
+        input.state.rows[0][1] = input.state.rows[0][2]
+        let t = table()
+        t.state.rows[0] = input.state.rows[0]
+        let batch = session(t, input)
+        let ambiguous = await batch.prepare()
+        XCTAssertNil(ambiguous)
+        t.state.rows[1] = docs[1]
+        let clarified = await batch.observe()
+        XCTAssertEqual(clarified?.preview.rows.count, 2)
+        input.state.rows[2][1] = "Replacement"
+        let outcome = await batch.approve(try XCTUnwrap(clarified?.id))
+        XCTAssertEqual(outcome?.phase, .failed(1))
+        XCTAssertTrue(t.writes.isEmpty)
+    }
+
+    func testUnrelatedChangesCannotStartAReview() async {
+        let t = table()
+        let batch = session(t)
+        let first = await batch.observe()
+        XCTAssertNil(first, "Opening an already populated table is not a teaching event")
+        t.state.rows[1][1] = docs[1][1]
+        let partial = await batch.observe()
+        XCTAssertNil(partial)
+        t.state.rows[1] = docs[1]
+        let complete = await batch.observe()
+        XCTAssertEqual(complete?.preview.rows.count, 2)
+        t.state.rows[1][1] = "Modified"
+        let changed = await batch.observe()
+        XCTAssertNil(changed)
+        if let id = complete?.id {
+            let invalid = await batch.approve(id)
+            XCTAssertNil(invalid)
+        }
+        XCTAssertTrue(t.writes.isEmpty)
+    }
+
+    func testNewFormatsFromTwoToNineColumns() async throws {
+        // Generate the answer before the demonstration. No invoice labels or money.
+        for seed in 0..<120 {
+            let width = 2 + seed % 8
+            let count = 2 + seed % 11
+            let keys = (0..<width).map { "s\(seed)-\($0)" }
+            let headings = (0..<width).map { "d\(seed)-\($0)" }
+            let order = (0..<width).map { (seed + width - $0) % width }
+            let raw = (0..<count).map { row in keys.map { "\($0):\(row)" } }
+            let wanted = raw.map { row in order.map { row[$0] } }
+            let input = TestTable(TableState(documentID: "/in.numbers", sheet: "A", table: "B",
+                headers: keys, rows: raw))
+            let blanks = Array(repeating: Array(repeating: "", count: width), count: count)
+            let output = TestTable(TableState(documentID: "/out.numbers", sheet: "C", table: "D",
+                headers: headings, rows: blanks))
+            let batch = TableBatch(table: output, source: input, key: keys[seed % width])
+            _ = await batch.observe()
+            output.state.rows[0] = wanted[0]
+            let original = output.state
+            let seen = await batch.observe()
+            let preview = try XCTUnwrap(seen)
+            XCTAssertTrue(output.writes.isEmpty)
+            XCTAssertEqual(preview.preview.rows.map(\.values), Array(wanted.dropFirst()))
+            let result = await batch.approve(preview.id)
+            XCTAssertEqual(result?.preview.verifiedCount, count - 1)
+            XCTAssertEqual(output.state.rows, wanted)
+            let undo = await batch.undo(preview.id)
+            XCTAssertEqual(undo, .removed)
+            XCTAssertEqual(output.state, original)
+        }
+    }
+
+    func testNewSourceAndSimultaneousChangesStayQuiet() async throws {
+        let t = table()
+        let input = source()
+        let batch = session(t, input)
+        _ = await batch.observe()
+        input.state.rows[3][2] = "€12.00"
+        t.state.rows[1] = docs[1]
+        let offer = await batch.observe()
+        XCTAssertNil(offer, "No evidence that the manual example belongs to the changed source")
+        XCTAssertTrue(t.writes.isEmpty)
+    }
+
+    func testStopBeforeWriteAndDoubleApproval() async throws {
+        let t = table()
+        let batch = session(t)
+        let offer = await batch.prepare()
+        let id = try XCTUnwrap(offer?.id)
+        let result = await batch.approve(id) { _ in
+            let second = await batch.approve(id)
+            XCTAssertNil(second)
+            await batch.stop()
+        }
+        XCTAssertEqual(result?.phase, .stopped)
+        XCTAssertTrue(t.writes.isEmpty)
+    }
+
+    func testStalePreviewStopsBeforeWrite() async throws {
+        let t = table()
+        let batch = session(t)
+        let offer = await batch.prepare()
+        t.state.rows[2][1] = "Human edit"
+        let outcome = await batch.approve(try XCTUnwrap(offer?.id))
+        XCTAssertEqual(outcome?.phase, .failed(1))
+        XCTAssertTrue(t.writes.isEmpty)
+        XCTAssertEqual(t.state.rows[2][1], "Human edit")
+    }
+
+    func testInterruptionAfterFirstRowAndUndo() async throws {
+        let t = table()
+        let batch = session(t)
+        let offer = await batch.prepare()
+        let id = try XCTUnwrap(offer?.id)
+        let result = await batch.approve(id) { progress in
+            if progress.preview.rows[0].state == .written {
+                XCTAssertEqual(progress.preview.verifiedCount, 0)
+                await batch.stop()
+            }
+        }
+        XCTAssertEqual(result?.phase, .stopped)
+        XCTAssertEqual(result?.preview.verifiedCount, 1)
+        XCTAssertEqual(t.writes, [3])
+        t.state.rows[3][2] = "Someone else's entry"
+        let undo = await batch.undo(id)
+        XCTAssertEqual(undo, .removed)
+        XCTAssertEqual(t.state.rows[1], blank)
+        XCTAssertEqual(t.state.rows[3][2], "Someone else's entry")
+        XCTAssertEqual(t.state.rows[0], docs[0])
+    }
+
+    func testFailedReadbackAndUserEditsSurvive() async throws {
+        let t = table()
+        t.corruptAt = 4
+        let batch = session(t)
+        let offer = await batch.prepare()
+        let id = try XCTUnwrap(offer?.id)
+        let result = await batch.approve(id)
+        XCTAssertEqual(result?.phase, .failed(2))
+        XCTAssertEqual(result?.preview.rows.map(\.state), [.verified, .failed, .pending])
+        XCTAssertEqual(t.writes, [3, 4])
+        t.state.rows[1][1] = "Manual correction"
+        let undo = await batch.undo(id)
+        XCTAssertEqual(undo, .refused)
+        XCTAssertEqual(t.writes, [3, 4])
+        XCTAssertEqual(t.state.rows[1][1], "Manual correction")
+        XCTAssertEqual(t.state.rows[2][1], "External change")
+    }
+}
+
+// Access is serialized by TableBatch. Changes between awaited calls simulate user edits.
+private final class TestTable: TableWriter, @unchecked Sendable {
+    var state: TableState
+    var writes: [Int] = []
+    var corruptAt: Int?
+    init(_ initial: TableState) { state = initial }
+    func read() throws -> TableState { state }
+    func replace(row: Int, expected: TableState, with values: [String]) throws {
+        guard state == expected, row >= 2 else { throw CocoaError(.fileWriteUnknown) }
+        state.rows[row - 2] = values
+        writes.append(row)
+        if row == corruptAt { state.rows[row - 2][1] = "External change" }
+    }
+}
