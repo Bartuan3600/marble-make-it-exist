@@ -57,7 +57,7 @@ final class HabitFlowTests: XCTestCase {
 
         try open(0)
         try await Task.sleep(for: .seconds(2.5))                      // the watcher has seen the empty table
-        XCTAssertEqual(routine.stage, .off, "nothing to offer before the person did anything")
+        XCTAssertNil(routine.reviewID, "nothing to offer before the person did anything")
         sheet.type(row: 0, ["DN-201", "Birch Logistics", ""])
         try await Task.sleep(for: .seconds(1.2))
         sheet.type(row: 0, ["DN-201", "Birch Logistics", "2026-11-03"])
