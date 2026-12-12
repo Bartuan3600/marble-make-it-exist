@@ -27,9 +27,8 @@ enum Theme {
     /// The white that lies on the glass of the pill and the cards (a drawn layer, like `honeyWash`).
     /// Nearly opaque, so the surface reads as white over a dark window too and ink text keeps its contrast.
     static let paperWash = LinearGradient(colors: [cream.opacity(0.96), cream.opacity(0.92)], startPoint: .top, endPoint: .bottom)
-    /// A thin bronze edge and a soft shadow: what keeps a white pill visible on a white window.
-    static let paperEdge = bronze.opacity(0.6)
-    static let paperShadow = ink.opacity(0.22)
+    /// Shadow colour that keeps a white pill visible on a white window (no outline).
+    static let paperShadow = ink.opacity(0.18)
     /// Small or waiting text. Still 5:1 on the white surface.
     static let quietInk = ink.opacity(0.72)
 

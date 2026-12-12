@@ -199,11 +199,12 @@ struct PillSurface<S: Shape>: ViewModifier {
                 .overlay(shape.stroke(Theme.ink.opacity(strong ? 1 : 0.4), lineWidth: strong ? 2 : 1))
                 .shadow(color: .black.opacity(0.22), radius: 12, y: 6)
         } else {
-            // White on real Liquid Glass. The bronze edge and the soft shadow hold it on a white window.
+            // White on real Liquid Glass. No outline (Kai, 12 Dec): a tight shadow plus a wide soft one hold it on a white window.
             content
                 .background {
-                    shape.fill(Theme.paperWash).shadow(color: Theme.paperShadow, radius: 10, y: 4)
-                    shape.stroke(Theme.paperEdge, lineWidth: 1)
+                    shape.fill(Theme.paperWash)
+                        .shadow(color: Theme.paperShadow, radius: 2, y: 1)
+                        .shadow(color: Theme.paperShadow, radius: 14, y: 6)
                 }
                 .glassEffect(Theme.glass, in: shape)
         }
@@ -550,7 +551,7 @@ struct Chip: ViewModifier {
 
     func body(content: Content) -> some View {
         content.background(Theme.honey, in: Capsule())
-            .overlay(Capsule().stroke(strong ? Theme.ink : Theme.bronze, lineWidth: 1).opacity(edged || strong ? 1 : 0))
+            .overlay(Capsule().stroke(Theme.ink, lineWidth: 1).opacity(strong ? 1 : 0))   // outline only for Increase Contrast
     }
 }
 
