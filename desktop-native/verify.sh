@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 
-for file in Package.swift build.sh README.md Resources/Info.plist \
+for file in Package.swift build.sh engine.sh release.sh check-app.sh README.md Resources/Info.plist \
     Sources/PipCore/PillMachine.swift Sources/PipCore/Actions.swift Sources/PipCore/Reminders.swift \
     Sources/PipCore/NativeReminderAPI.swift Sources/PipCore/Feed.swift Sources/Pip/PipApp.swift \
     Sources/PipCore/TableTransfer.swift Sources/PipCore/NumbersDocument.swift \
@@ -19,7 +19,8 @@ for file in Package.swift build.sh README.md Resources/Info.plist \
     fi
 done
 
-sh -n build.sh
+for script in build.sh engine.sh release.sh check-app.sh; do sh -n "$script"; done
+sh Tests/check-engine.sh
 "${PYTHON:-python3}" -B Tests/verify_mail.py
 if [ "$(uname -s)" = "Darwin" ]; then
     swift build

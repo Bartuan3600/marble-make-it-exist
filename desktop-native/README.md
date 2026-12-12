@@ -12,11 +12,30 @@ Run from the repository root with Python 3.9 or later.
 sh desktop-native/verify.sh
 ```
 
-Every platform replays six fictional messages against the local watcher and API.
+Every platform copies the engine into a temporary app folder and imports its helpers
+outside the repo with the host Python and no site packages. It also checks that a
+release cannot opt out of bundled Python. The Mac release check runs the actual bundled
+interpreter. Every platform replays six fictional messages against the local watcher and API.
 The window reader and saved-item reports are simulated. No mailbox, microphone or
 real Reminders are needed. On macOS the script also builds the app and runs the
 Swift tests with a fake store. The full package requires Xcode 26, Swift 6.2 and
 macOS 26. The Command Line Tools alone may lack XCTest.
+
+## Make a download
+
+```sh
+sh desktop-native/release.sh
+```
+
+This builds `dist/Etc-<version>-<arch>.dmg`, then starts the engine from a copy of the app
+with an empty environment and checks one answer. For a DMG that opens without a warning on
+other Macs, the Mac needs a Developer ID Application identity (paid Apple developer account)
+and a saved notary profile in `ETC_NOTARY_PROFILE`. Without both, the script says the result
+is a test build. The signed and notarized path has not been run yet.
+
+If a local helper stops on its own, Etc. starts it again up to three times in ten minutes.
+Recovery uses the current list of allowed apps, even when it changes during setup.
+The log of the run that ended stays in `logs/previous-server.log` or `previous-watcher.log`.
 
 ## First start
 
@@ -204,7 +223,13 @@ sh desktop-native/build.sh
 open -n --env PIP_TODAY=2026-12-12 desktop-native/dist/Etc.app
 ```
 
-Keep the checkout beside the app. It runs `/usr/bin/python3` from there.
+The app carries its own engine and Python. It needs no checkout, Xcode or system Python
+to run, and can be moved to Applications. The first build downloads the pinned Python
+(22 MB, checksum verified) and keeps it in `~/Library/Caches/etc-build`. Builds with
+Teach Eti also cache five checksum-pinned PyObjC wheels. The first release build
+needs network access or a populated cache. The isolated app check imports the
+Mac bridges without starting a recording or sending input. Rebuild after changing
+`backend/`, or set `PIP_REPO_ROOT` to run the engine from a checkout.
 Watching must be on. Rehearse permissions before recording. Use the regular app
 without `--demo-*` flags. The date above fixes the clock for the fictional Mail examples.
 

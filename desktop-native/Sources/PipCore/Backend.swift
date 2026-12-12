@@ -45,13 +45,26 @@ public enum RepoLocator {
             && fm.fileExists(atPath: url.appendingPathComponent("backend/watch/__main__.py").path)
     }
 
-    /// Order: the env var PIP_REPO_ROOT, the path stored in UserDefaults ("repoRoot"),
-    /// then every folder above the app bundle (dist/Pip.app sits inside the repo).
+    /// The engine build.sh puts inside the app: Contents/Resources/engine.
+    public static func bundled(in bundle: URL) -> URL? {
+        let url = bundle.appendingPathComponent("Contents/Resources/engine", isDirectory: true)
+        return isRepoRoot(url) ? url.standardizedFileURL : nil
+    }
+
+    /// The app's own Python when it ships one, else the one from Apple's developer tools.
+    public static func python(in bundle: URL) -> String {
+        let own = bundle.appendingPathComponent("Contents/Resources/python/bin/python3").path
+        return FileManager.default.isExecutableFile(atPath: own) ? own : "/usr/bin/python3"
+    }
+
+    /// Order: the env var PIP_REPO_ROOT, the path stored in UserDefaults ("repoRoot"), the engine
+    /// inside the app, then every folder above the app bundle (a build without its own engine).
     public static func find(env: [String: String], stored: String?, bundle: URL) -> URL? {
         for path in [env[envKey], stored].compactMap({ $0 }) where !path.isEmpty {
             let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
             if isRepoRoot(url) { return url.standardizedFileURL }
         }
+        if let own = bundled(in: bundle) { return own }
         var url = bundle.standardizedFileURL
         for _ in 0..<12 {
             url = url.deletingLastPathComponent()
@@ -155,6 +168,7 @@ public struct BackendPlan: Equatable, Sendable {
             "TMPDIR": NSTemporaryDirectory(),
             "PYTHONPATH": repo.path,
             "PYTHONUNBUFFERED": "1",
+            "PYTHONNOUSERSITE": "1",   // do not load packages or startup hooks from the user's Python
             "PYTHONDONTWRITEBYTECODE": "1",   // leave no files in the repo
             "MOCK_MODE": "true",
             "API_PORT": String(apiPort),
