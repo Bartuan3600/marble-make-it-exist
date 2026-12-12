@@ -368,6 +368,12 @@ struct RTFCodec: DocumentCodec {
         style.all(LineMap(try load(data).0.string), sheet: fileName).map(\.grid)
     }
 
+    /// Saving goes through Cocoa's RTF writer, which drops headers, footers, footnotes and pictures it
+    /// cannot read. Only RTF that Cocoa wrote itself (TextEdit) comes back whole, so only that is filled.
+    func canWrite(_ data: Data) -> Bool {
+        data.range(of: Data("\\cocoartf".utf8)) != nil
+    }
+
     func set(_ values: [String], row: Int, table: Int, in data: Data) throws -> Data {
         let (s, a, map, t) = try located(data, table)
         return try apply(try style.edits(setting: values, row: row, in: t, map), to: s, a)

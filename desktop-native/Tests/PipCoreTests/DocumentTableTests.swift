@@ -552,6 +552,60 @@ final class DocumentTableTests: XCTestCase {
         XCTAssertEqual(try DocumentFiles.tables(at: file("one.csv", "Only\nx\n")).count, 0, "one column is not a table")
     }
 
+    func testUndoRemovesOnlyItsOwnRowsAfterTheFileShrank() async throws {
+        let source = try DocumentFiles.tables(at: file("invoices.csv", invoicesCSV), writable: false)[0]
+        let log = try file("log.csv", "Customer,Invoice,Amount\nBirch & Co,INV-101,€120.00\nOld,INV-001,1\nOlder,INV-002,2\n")
+        let table = try DocumentFiles.tables(at: log)[0]
+        // The person deletes two rows after the adapter was made.
+        let shrunk = try file("log.csv", "Customer,Invoice,Amount\nBirch & Co,INV-101,€120.00\n")
+        let before = try Data(contentsOf: shrunk)
+        let undo = try await fill(source, table)
+        XCTAssertEqual(undo, .removed)
+        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), String(decoding: before, as: UTF8.self))
+    }
+
+    func testUndoKeepsTheBlankRowsThePersonHad() async throws {
+        let source = try DocumentFiles.tables(at: file("invoices.csv", invoicesCSV), writable: false)[0]
+        let log = try file("log.csv", "Customer,Invoice,Amount\nBirch & Co,INV-101,€120.00\n,,\n,,\n,,\n")
+        let before = try Data(contentsOf: log)
+        let undo = try await fill(source, try DocumentFiles.tables(at: log)[0])
+        XCTAssertEqual(undo, .removed)
+        XCTAssertEqual(try Data(contentsOf: log), before)
+    }
+
+    func testRTFNotWrittenByCocoaIsOnlyASource() throws {
+        let rtf = #"{\rtf1\ansi{\fonttbl\f0 Helvetica;}{\header Page 1\par}\f0 Customer\tab Invoice\tab Amount\par Birch\tab INV-101\tab 120\par}"#
+        let url = try file("log.rtf", rtf)
+        let tables = try DocumentFiles.tables(at: url)
+        XCTAssertEqual(tables.count, 1)
+        XCTAssertFalse(tables[0].isWritable)
+        XCTAssertThrowsError(try DocumentFiles.pairs(target: url.path, sources: [url.path]))
+    }
+
+    func testWordRefusesToOverwriteACellWithAPicture() throws {
+        let url = try document("log.docx")
+        var z = try ZipArchive(Data(contentsOf: url))
+        let xml = String(decoding: try z.read("word/document.xml"), as: UTF8.self)
+        let empty = #"<w:rFonts w:ascii="Avenir"/></w:rPr></w:pPr></w:p>"#
+        let range = try XCTUnwrap(xml.range(of: empty, options: .backwards))
+        let picture = xml.replacingCharacters(in: range, with: #"<w:rFonts w:ascii="Avenir"/></w:rPr></w:pPr><w:r><w:drawing/></w:r></w:p>"#)
+        try z.write("word/document.xml", Array(picture.utf8))
+        try z.data().write(to: url)
+        let before = try Data(contentsOf: url)
+        let table = try DocumentFiles.tables(at: url)[0]
+        let state = try table.read()
+        XCTAssertEqual(state.rows[1], ["", "", ""])
+        XCTAssertThrowsError(try table.replace(row: 3, expected: state, with: ["Cobalt Bakery", "INV-102", "€85.50"]))
+        XCTAssertEqual(try Data(contentsOf: url), before)
+    }
+
+    func testNamesWithAHashKeepTheWholePath() {
+        XCTAssertEqual(DocumentFiles.split("/tmp/Log #2.csv").0.path, "/tmp/Log #2.csv")
+        XCTAssertNil(DocumentFiles.split("/tmp/Log #2.csv").1)
+        XCTAssertEqual(DocumentFiles.split("/tmp/Log #2.xlsx#Log").0.path, "/tmp/Log #2.xlsx")
+        XCTAssertEqual(DocumentFiles.split("/tmp/Log #2.xlsx#Log").1, "Log")
+    }
+
     func testLineMapEditsAreExactInverses() {
         for text in ["a\nb", "a\nb\n", "a\r\nb\r\n", "a\rb"] {
             let map = LineMap(text)
