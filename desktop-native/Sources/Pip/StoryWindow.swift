@@ -89,6 +89,8 @@ struct RoutinesView: View {
             VStack(alignment: .leading, spacing: 12) {
                 RoutineSwitches(model: model, detailed: true)
                 Quiet("A routine that is off makes no offers. Eti never acts without your yes.")
+                PanelTitle("Learned from you").padding(.top, 14)
+                LearnedRoutines(model: model)
             }
             .frame(maxWidth: 560, alignment: .leading)
         } trailing: {
@@ -280,6 +282,58 @@ private struct RoutineSwitches: View {
     }
 }
 
+/// The table pairs the person taught by filling in one row and saying yes. There is no form to add
+/// one: the next example does it.
+private struct LearnedRoutines: View {
+    let model: AppModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(model.learnedRoutines) { routine in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(routine.title).font(Theme.body(.semibold)).lineLimit(1)
+                        Spacer(minLength: 8)
+                        HoneySwitch(label: routine.title,
+                                    isOn: Binding(get: { routine.isOn }, set: { model.setLearned(routine, on: $0) }))
+                    }
+                    Quiet(detail(routine))
+                    HStack {
+                        Text(state(routine)).font(Theme.small(.medium))
+                        Spacer(minLength: 8)
+                        Button("Forget") { model.forgetLearned(routine) }
+                            .buttonStyle(.plain)
+                            .font(Theme.small(.semibold))
+                            .accessibilityLabel("Forget \(routine.title)")
+                    }
+                }
+                .padding(16)
+                Rectangle().fill(Theme.line).frame(height: 1)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.learnedRoutines.isEmpty ? "Teach Eti your first one" : "Teach Eti another one").font(Theme.body(.semibold))
+                Quiet("Fill in one row in a Numbers table. Eti sees where the values came from and offers the rest. Say yes, and it’s listed here.")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+        }
+        .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line))
+    }
+
+    private func detail(_ routine: LearnedRoutine) -> String {
+        let copied = routine.columns.filter { $0.source != routine.key }.map(\.destination)
+        let day = routine.learnedAt.formatted(.dateTime.day().month(.abbreviated))
+        return "Finds \(routine.key) and copies \(copied.formatted(.list(type: .and))), in \(routine.documentName). "
+            + "Learned from your row \(routine.example), \(day)."
+    }
+
+    private func state(_ routine: LearnedRoutine) -> String {
+        if !routine.isOn { return "Off" }
+        return model.isPaused(.tableFill) ? "Waits: Fill table rows is off" : "Always asks first"
+    }
+}
+
 /// How the newest table run was read from the person's own row.
 private struct ExampleCard: View {
     let model: AppModel
@@ -300,10 +354,12 @@ private struct ExampleCard: View {
     }
 }
 
+/// The one kind of rule Eti knows, as a sentence with a blank. An open text field would promise more.
 private struct RuleCard: View {
     let model: AppModel
     @State private var draft = ""
     @State private var problem: String?
+    @State private var changing = false
     /// macOS gives a new window's first text field the keyboard. Nobody asked for that here, so the
     /// field joins a moment later, and only a click starts typing.
     @State private var ready = false
@@ -311,40 +367,49 @@ private struct RuleCard: View {
 
     var body: some View {
         Card {
-            VStack(alignment: .leading, spacing: 8) {
-                if let rule = model.rule {
+            VStack(alignment: .leading, spacing: 10) {
+                if let rule = model.rule, !changing {
                     HStack(spacing: 8) {
                         Text(rule.limit.sentence).font(Theme.body(.semibold)).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
-                        Button("Forget") { model.forgetRule(); problem = nil }.buttonStyle(EtiButtonStyle())
+                        Button("Change") { draft = rule.limit.label; changing = true; typing = true }.buttonStyle(EtiButtonStyle())
+                        Button("Forget") { model.forgetRule() }.buttonStyle(EtiButtonStyle())
                     }
                 } else {
-                    Text("Tell Eti a rule").font(Theme.body(.semibold))
+                    HStack(spacing: 8) {
+                        Text("Leave rows over").font(Theme.body(.semibold)).fixedSize()
+                        TextField("Amount", text: $draft, prompt: Text("€1,000"))
+                            .textFieldStyle(.plain)
+                            .font(Theme.body())
+                            .focused($typing)
+                            .disabled(!ready)
+                            .padding(.horizontal, 10)
+                            .frame(width: 92, height: 30)
+                            .background(Theme.cream, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(typing ? Theme.bronze : Theme.line))
+                            .onSubmit(save)
+                            .accessibilityLabel("Leave rows over this amount to me")
+                        Text("to me").font(Theme.body(.semibold)).fixedSize()
+                        Spacer(minLength: 4)
+                        Button("Save", action: save).buttonStyle(EtiButtonStyle(kind: .honey)).disabled(empty)
+                    }
                 }
-                TextField("Tell Eti a rule", text: $draft, prompt: Text(model.rule == nil ? "Leave rows over €1,000 to me" : "Change the rule…"))
-                    .textFieldStyle(.plain)
-                    .font(Theme.body())
-                    .focused($typing)
-                    .disabled(!ready)
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-                    .background(Theme.cream, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(typing ? Theme.bronze : Theme.line))
-                    .onSubmit(save)
-                    .accessibilityLabel("Tell Eti a rule")
-                Quiet(problem ?? "For table rows. You can also say it when Eti asks.")
+                Quiet(problem ?? "Eti skips those rows and names them. You can also say this when Eti asks.")
             }
         }
         .task {
             try? await Task.sleep(for: .milliseconds(600))
             ready = true
         }
+        .onChange(of: model.rule) { changing = false; draft = ""; problem = nil }   // also when it was said aloud
     }
 
+    private var empty: Bool { draft.trimmingCharacters(in: .whitespaces).isEmpty }
+
     private func save() {
-        guard !draft.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        guard !empty else { return }
         problem = model.addRule(draft)
-        if problem == nil { draft = ""; typing = false }
+        if problem == nil { draft = ""; typing = false; changing = false }
     }
 }
 

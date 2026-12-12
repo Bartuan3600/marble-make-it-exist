@@ -40,6 +40,11 @@ final class TableMemoryTests: XCTestCase {
                      "Leave invoices over 1,00,0 to me", "Leave invoices over €1,000 to me and pay the rest", "yes"] {
             XCTAssertNil(AmountLimit(phrase: text), text)
         }
+        // The window's blank: only the amount is typed.
+        for (text, unit) in [("€1,000", "€"), ("1000", nil), ("1.000 €", "€"), ("1000 euro", "€")] as [(String, String?)] {
+            XCTAssertEqual(AmountLimit(phrase: "Leave rows over \(text) to me"), AmountLimit(unit: unit, value: 1000), text)
+        }
+        for text in ["eee", "0", "-5", "10 or 20"] { XCTAssertNil(AmountLimit(phrase: "Leave rows over \(text) to me"), text) }
         XCTAssertEqual(AmountLimit(unit: "€", value: 1000).sentence, "Leave rows over €1,000 to me")
         XCTAssertEqual(AmountLimit(unit: "€", value: 1250.5).label, "€1,250.50")
     }
@@ -157,6 +162,63 @@ final class TableMemoryTests: XCTestCase {
         try Data("broken".utf8).write(to: runs)
         XCTAssertTrue(TableRunBook(url: runs).all.isEmpty)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).contains { $0.contains("unreadable") })
+    }
+
+    func testAnApprovedFillTeachesOneRoutineThatCanBeSwitchedOffAndForgotten() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("learned.json")
+        let book = RoutineBook(url: file)
+        let batch = TableBatch(table: log(), source: source(), key: "Invoice")
+        let prepared = await batch.prepare()
+        let offer = try XCTUnwrap(prepared)
+
+        XCTAssertFalse(book.learn(offer), "An offer alone teaches nothing")
+        XCTAssertFalse(book.isOff(offer), "Unknown tables are never off")
+        let approved = await batch.approve(offer.id)
+        let done = try XCTUnwrap(approved)
+        XCTAssertTrue(book.learn(done))
+        let routine = try XCTUnwrap(book.all.first)
+        XCTAssertEqual(routine.title, "Invoices → Invoice Log")
+        XCTAssertEqual(routine.documentName, "P")
+        XCTAssertEqual(routine.example, done.example)
+        XCTAssertTrue(routine.isOn)
+
+        // Off is kept over a restart, stops the same tables only, and the same tables stay one entry.
+        XCTAssertTrue(book.set(routine.id, on: false))
+        let reopened = RoutineBook(url: file)
+        XCTAssertTrue(reopened.isOff(offer))
+        XCTAssertTrue(reopened.learn(done))
+        XCTAssertEqual(reopened.all.count, 1)
+        XCTAssertTrue(reopened.isOff(offer), "A later run does not switch it on")
+        let other = Memory(TableState(documentID: "/tmp/Other.numbers", sheet: "S", table: "Invoice Log", headers: headers,
+                                      rows: [docs[0]] + Array(repeating: ["", "", ""], count: 4)))
+        let elsewhere = await TableBatch(table: other, source: source(), key: "Invoice").prepare()
+        XCTAssertFalse(reopened.isOff(try XCTUnwrap(elsewhere)))
+        let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o600)
+
+        XCTAssertTrue(reopened.forget(routine.id))
+        XCTAssertTrue(RoutineBook(url: file).all.isEmpty)
+        XCTAssertFalse(reopened.isOff(offer))
+    }
+
+    /// What the watcher does with an offer for tables that are off: end it, and wait for the next typed row.
+    func testAnEndedOfferDoesNotComeBackUntilTheNextTypedRow() async throws {
+        let target = log(); target.state.rows[0] = ["", "", ""]
+        let batch = TableBatch(table: target, source: source(), key: "Invoice")
+        _ = await batch.observe()
+        target.state.rows[0] = docs[0]
+        let first = await batch.observe()
+        await batch.stop(try XCTUnwrap(first).id)
+        for _ in 0..<3 {
+            let again = await batch.observe()
+            XCTAssertNil(again)
+        }
+        target.state.rows[1] = docs[1]
+        let next = await batch.observe()
+        XCTAssertEqual(next?.preview.rows.map(\.caseID), ["INV-206", "INV-207"])
     }
 
     func testAnswersToALessonUseTheBrainsOwnContract() async throws {

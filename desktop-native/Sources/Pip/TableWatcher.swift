@@ -55,10 +55,14 @@ final class TableWatcher {
 
     /// The person's saved limit, read by the engine at every new offer.
     private let limit: @Sendable () -> AmountLimit?
+    /// The person switched this learned routine off: no offer for its tables.
+    private let isOff: @Sendable (TableRun) -> Bool
 
-    init(source: TableSource, routine: TableRoutine, limit: @escaping @Sendable () -> AmountLimit?) {
+    init(source: TableSource, routine: TableRoutine, limit: @escaping @Sendable () -> AmountLimit?,
+         isOff: @escaping @Sendable (TableRun) -> Bool) {
         self.source = source
         self.limit = limit
+        self.isOff = isOff
         self.routine = routine
         routine.onFinished = { [weak self] batch in self?.renew(batch) }
     }
@@ -115,6 +119,10 @@ final class TableWatcher {
         }
         for watch in watches {
             if let review = await watch.batch.observe(), review.phase == .review {
+                guard !isOff(review) else {
+                    await watch.batch.stop(review.id)   // switched on later, it waits for the next typed row
+                    continue
+                }
                 Log.write("tables: review of \(review.preview.rows.count) row(s)")
                 routine.offer(review, from: watch.batch)
             }

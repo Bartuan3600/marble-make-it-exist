@@ -45,6 +45,8 @@ final class AppModel {
     var keptID = ""
     /// Table fills on this Mac, newest first.
     var tableRuns: [TableRecord] = []
+    /// The table pairs the person taught by example, newest first.
+    var learnedRoutines: [LearnedRoutine] = []
     /// The person's limit for table offers.
     var rule: RuleBook.Rule?
     /// `--demo-setup`: the first start plays its walk with made-up work, and says so.
@@ -119,6 +121,9 @@ final class AppModel {
     @ObservationIgnored private var book: ReceiptBook!
     @ObservationIgnored private var runBook = TableRunBook(url: nil)
     @ObservationIgnored private var ruleBook = RuleBook(url: nil)
+    @ObservationIgnored private var routineBook = RoutineBook(url: nil)
+    /// The run that last taught a routine. Each run teaches once, so a forgotten routine stays forgotten.
+    @ObservationIgnored private var taughtBy: String?
     @ObservationIgnored private let store = EventKitReminderStore()
     @ObservationIgnored private let pill = PillController()
     @ObservationIgnored private let hotKeys = HotKeys()
@@ -177,9 +182,11 @@ final class AppModel {
         } else {
             runBook = TableRunBook(url: paths.tableRuns)
             ruleBook = RuleBook(url: paths.rules)
+            routineBook = RoutineBook(url: paths.learnedRoutines)
         }
         tableRuns = runBook.all
         rule = ruleBook.rule
+        learnedRoutines = routineBook.all
         actions = ActionService(target: ReminderTarget(store: store), book: book)
         driver = PillDriver(actions: actions) { [weak self] action, offer in
             guard let client = await self?.feedClient else { return .unknown("no feed") }
@@ -286,10 +293,10 @@ final class AppModel {
         let input = OfferInput(voice: MacVoice())
         input.listenAfterOffers = listenAfterOffers
         tableRoutine.input = input
-        let rules = ruleBook
+        let rules = ruleBook, routines = routineBook
         tableRoutine.keepLimit = { rules.keep($0) }
         tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments) ?? NumbersSource.make(),
-                              routine: tableRoutine, limit: { rules.limit })
+                              routine: tableRoutine, limit: { rules.limit }, isOff: { routines.isOff($0) })
         syncTables()
         opensAtLogin = LoginItem.isOn
 
@@ -669,6 +676,10 @@ final class AppModel {
                 do { try runBook.put(record) } catch { Log.write("table runs: not saved, \(type(of: error))") }
                 tableRuns = runBook.all
             }
+            if taughtBy != kept.id, record.outcome != .working, !kept.undone {
+                taughtBy = kept.id
+                if routineBook.learn(kept.run) { learnedRoutines = routineBook.all }
+            }
         }
         if tableRoutine.stage == .review, let asked = tableRoutine.latest {
             let told = RunStory(table: asked.run, undoing: false, undone: false, note: nil, demo: tableDemo)
@@ -702,14 +713,32 @@ final class AppModel {
         }
     }
 
+    // MARK: Learned routines
+
+    func setLearned(_ routine: LearnedRoutine, on: Bool) {
+        guard routineBook.set(routine.id, on: on) else { return Log.write("learned routine: not saved") }
+        learnedRoutines = routineBook.all
+        Log.write("learned routine \(on ? "on" : "off")")
+        // An offer for these tables leaves the pill. Nothing was written.
+        if !on, tableRoutine.stage == .review, let asked = tableRoutine.latest?.run,
+           LearnedRoutine.id(of: asked) == routine.id { tableRoutine.withdraw() }
+    }
+
+    func forgetLearned(_ routine: LearnedRoutine) {
+        guard routineBook.forget(routine.id) else { return Log.write("learned routine: not saved") }
+        learnedRoutines = routineBook.all
+        Log.write("learned routine forgotten")
+    }
+
     // MARK: The rule and the lessons
 
     var lessons: [LearnedItem] { learned.filter { $0.status == "pending" || $0.status == "active" } }
 
     /// nil: saved. Otherwise one line that says what Eti can take.
     func addRule(_ text: String) -> String? {
-        guard let limit = AmountLimit(phrase: text) else {
-            return "Eti knows one kind of rule so far: “Leave rows over €1,000 to me.”"
+        // The window asks for the amount only; the whole sentence works too.
+        guard let limit = AmountLimit(phrase: text) ?? AmountLimit(phrase: "Leave rows over \(text) to me") else {
+            return "Type one amount, like €1,000."
         }
         guard ruleBook.keep(limit) else { return "Eti couldn’t save that rule." }
         rule = ruleBook.rule
