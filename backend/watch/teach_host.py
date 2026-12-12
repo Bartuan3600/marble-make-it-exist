@@ -11,6 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from backend.watch.teach_mac import record
+from backend.watch.teach_replay import describe, eligible, run
 
 
 def emit(**event):
@@ -58,33 +59,13 @@ def read_command():
     line = sys.stdin.readline()
     return json.loads(line) if line else {}  # parent closed the pipe
 
-
-
-def eligible(root, allowed):
-    from backend.watch.teach_kit import TARGETS
-
-    saved = {}
-    for path in root.glob("*/workflow.json"):
-        try:
-            blueprint = json.loads(path.read_text(encoding="utf-8"))
-            apps = set(blueprint["apps"])
-            cases = [key for key, targets in TARGETS.items() if apps & targets]
-            if len(cases) != 1 or not apps.issubset(allowed):
-                continue
-            saved[path.parent.name] = (blueprint, cases[0], path.with_name("name.txt").read_text(encoding="utf-8"))
-        except (OSError, KeyError, ValueError, TypeError):
-            continue
-    return saved
-
-
 def match_recording(root, apps):
     """One user-armed, 45-second match. No screenshots, clipboard contents or typed text."""
     from backend.watch.confidence import ConfidenceMatcher
-    from backend.watch.teach_kit import plan
 
     saved = eligible(root, apps)
     if not saved:
-        raise ValueError("Record a supported example and select all its apps in Settings first.")
+        raise ValueError("Select all the recorded apps in Settings first.")
     if sys.platform != "darwin" or os.getenv("MOCK_MODE", "true") != "false":
         raise RuntimeError("Live matching is off.")
     import AppKit as kit
@@ -142,12 +123,7 @@ def match_recording(root, apps):
                                      lambda key, score: results.append((key, score)), kind=kind, target=target)
                 if results:
                     key, score = results[0]
-                    _, case, name = saved[key]
-                    item = plan([], case, root)
-                    score["executionMode"] = item["confidence"]["executionMode"]
-                    score["matchedSignals"].append("Recorded routine · " + name)
-                    item["confidence"] = score
-                    emit(plan=item)
+                    emit(recording=describe(key, saved, score))
                     return
         emit(error="No unique recording matched. Try the first click or copy again.")
     finally:
@@ -159,7 +135,23 @@ def match_recording(root, apps):
 def main():
     os.umask(0o077)
     request = json.loads(sys.argv[1])
-    if request["action"] == "match":
+    if request["action"] == "prepare":
+        emit(recording=describe(request["id"], eligible(Path(request["root"]), request["apps"])))
+    elif request["action"] == "replay":
+        # New values go through the private pipe, never the command line.
+        values = json.loads(sys.stdin.readline())["values"]
+
+        def approve(title, detail):
+            token = uuid4().hex
+            emit(approval={"id": token, "title": title, "detail": detail})
+            line = sys.stdin.readline()
+            return bool(line and json.loads(line).get("approve") == token)
+
+        def stopped():
+            return read_command() is not None
+
+        emit(**run(Path(request["root"]), request["apps"], request, values, approve, emit, stopped))
+    elif request["action"] == "match":
         match_recording(Path(request["root"]), request["apps"])
     elif request["action"] == "record":
         capture(Path(request["root"]), request["apps"], read_command)
@@ -186,4 +178,4 @@ if __name__ == "__main__":
     except (ValueError, RuntimeError) as error:
         emit(error=str(error))
     except Exception:
-        emit(error="Could not process the selection. Check the original demo files and try again.")
+        emit(error="Could not complete the request. Check the workflow and destination.")

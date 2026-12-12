@@ -412,7 +412,7 @@ final class AppModel {
         let clean = BackendPlan.cleanApps(text)
         guard !clean.isEmpty, clean != watchedApps else { return }
         if teach.live && teach.session.isRecording { teach.cancelRecording() }
-        if teach.bridge?.matching == true { teach.bridge?.cancel() }
+        if teach.live { teach.waveOff(); teach.bridge?.cancel() }
         watchedApps = clean
         UserDefaults.standard.set(clean, forKey: "watchedApps")
         if watching { startBackend() }   // changing the list restarts the watcher

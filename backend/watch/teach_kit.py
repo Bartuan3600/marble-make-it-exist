@@ -18,8 +18,6 @@ from zipfile import ZipFile
 KIT = Path(__file__).resolve().parents[2] / "demo-kit"
 TYPES = {1: "INV-*.pdf", 2: "*.txt", 3: "expenses-to-enter.txt", 4: "*.eml"}
 DEST = {1: "Invoice_Log.xlsx", 2: "Client_Summary.docx", 3: "ClearLedger · Local form", 4: "Reminders · Etc Demo"}
-TARGETS = {1: {"Microsoft Excel", "Excel", "Numbers"}, 2: {"Microsoft Word", "Word", "Pages"},
-           3: {"Safari", "Google Chrome", "Chrome"}, 4: {"Reminders", "Erinnerungen"}}
 
 
 def folder(case):
@@ -69,22 +67,6 @@ def mail(path):
     return [title, f"{msg['Date'].datetime.year}-12-{day} {hour}", msg["From"].addresses[0].display_name]
 
 
-def matching_recording(root, case):
-    # A recording identifies the destination. File contents, never captured keys, supply values.
-    found = []
-    for path in root.glob("*/workflow.json"):
-        try:
-            blueprint = json.loads(path.read_text(encoding="utf-8"))
-            if blueprint["version"] != 1:
-                continue
-            if any(step["app"] in TARGETS[case] and step["kind"] in {"paste", "type", "click"}
-                   for step in blueprint["steps"]):
-                found.append(path.with_name("name.txt").read_text(encoding="utf-8"))
-        except (OSError, KeyError, ValueError, TypeError):
-            continue
-    return found[0] if len(found) == 1 else None
-
-
 def plan(files, case, root):
     selected = [Path(p) for p in files]
     if selected:
@@ -116,10 +98,7 @@ def plan(files, case, root):
         labels = [r[:2] for r in rows]
     if not rows or not all(all(r) for r in rows):
         raise ValueError("Some fields are empty. No changes made.")
-    name = matching_recording(root, case)
     signals = ["Exact example files", "All required fields present"]
-    if name:
-        signals.append("Recorded destination app · " + name)
     result = {"kind": case, "rows": rows, "items": labels, "destination": DEST[case],
               "confidence": {"percent": 100, "executionMode": "instant_api" if case != 3 else "local_form",
                              "matchedSignals": signals}}

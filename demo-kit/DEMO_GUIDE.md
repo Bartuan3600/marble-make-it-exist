@@ -16,9 +16,10 @@ den Zielablauf. Für den aktuellen Build gelten diese Unterschiede.
 - Eine Aufnahme ist optional. In den Einstellungen die beteiligten Apps auswählen,
   die Beobachtung starten, die Routine aufnehmen und vor Ablauf von zwei Minuten
   speichern. **Match recording** prüft für 45 Sekunden den ersten Klick oder
-  Kopiervorgang und bietet bei einem eindeutigen Treffer den passenden Beispielsatz an.
-  Der Prozentwert ergibt sich aus dem Treffer. Eine Korrektur wird nur in der
-  gekennzeichneten Vorschau absichtlich vorgeführt.
+  Kopiervorgang. Bei einem eindeutigen Treffer erscheinen die eigenen Schritte auf
+  der Startseite. Alternativ lässt sich die Aufnahme unter **Saved routines** direkt
+  wählen. Die neuen Werte eingeben und jeden Zielschritt mit Ctrl–Return bestätigen.
+  Escape stoppt die nächsten Schritte. Die Beispieldateien bleiben separat verfügbar.
 
 ## Drehbuch
 

@@ -31,7 +31,7 @@ struct TeachEtiCard: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .disabled(teach.ownsPill || bridge.busy)
+                    .disabled(teach.ownsPill || bridge.busy || bridge.recording != nil)
                     if teach.live { liveControls(bridge) }
                 }
                 if demo && !teach.live { previews }
@@ -58,23 +58,14 @@ struct TeachEtiCard: View {
     private func liveControls(_ bridge: TeachBridge) -> some View {
         @Bindable var bridge = bridge
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Picker("Example", selection: $bridge.example) {
-                    Text("PDF invoices → Excel").tag(1)
-                    Text("Notes → Word").tag(2)
-                    Text("Expense form").tag(3)
-                    Text("Mail → Reminders").tag(4)
-                }
-                .labelsHidden()
-                Button("Review files") { bridge.choose() }
-                    .buttonStyle(EtiButtonStyle(kind: .quiet))
-            }
-            .disabled(!teach.canStart)
-            Quiet(bridge.message.isEmpty ? "Use the bundled examples or drop demo-kit files here. Review before running." : bridge.message)
-            if !bridge.names.isEmpty {
+            if !bridge.saved.isEmpty {
                 HStack {
-                    Quiet("Recorded here · \(bridge.names.prefix(2).joined(separator: ", "))")
-                    Spacer()
+                    Menu("Saved routines") {
+                        ForEach(bridge.saved) { routine in
+                            Button(routine.name) { bridge.prepare(routine.id) }
+                        }
+                    }
+                    .disabled(!teach.canStart || bridge.apps.isEmpty)
                     if bridge.matching {
                         Button("Stop") { bridge.cancel() }
                     } else {
@@ -83,11 +74,57 @@ struct TeachEtiCard: View {
                     }
                 }
             }
+            if !bridge.message.isEmpty { Quiet(bridge.message) }
+            if let recording = bridge.recording {
+                Text(recording.name).font(Theme.body(.semibold))
+                DisclosureGroup("\(recording.steps.count) recorded steps") {
+                    ForEach(Array(recording.steps.enumerated()), id: \.offset) { index, text in
+                        Quiet("\(index + 1). \(text)" + (index == recording.trigger ? " · already performed" : ""))
+                    }
+                }
+                ForEach(recording.inputs) { field in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(field.label).font(Theme.small(.medium))
+                        TextField("Value for this run", text: Binding(
+                            get: { bridge.values[field.id] ?? "" },
+                            set: { bridge.values[field.id] = $0 }))
+                        .disabled(bridge.busy)
+                    }
+                }
+                if !recording.fileMode.isEmpty {
+                    Quiet("Choose a destination. Eti will write a new copy and leave the original intact.")
+                } else {
+                    Quiet("Switch to the requested app. Check each action, then press Control-Return to approve or Escape to stop.")
+                }
+                HStack {
+                    Button(bridge.busy ? "Stop" : "Cancel") {
+                        if teach.ownsPill { teach.waveOff() } else { bridge.cancel() }
+                    }
+                    Spacer()
+                    Button(recording.fileMode.isEmpty ? "Run routine" : "Choose file…") { bridge.replay() }
+                        .buttonStyle(EtiButtonStyle(kind: .honey))
+                        .disabled(!bridge.canReplay)
+                }
+            } else if !bridge.matching {
+                Divider()
+                HStack {
+                    Picker("Example", selection: $bridge.example) {
+                        Text("PDF invoices → Excel").tag(1)
+                        Text("Notes → Word").tag(2)
+                        Text("Expense form").tag(3)
+                        Text("Mail → Reminders").tag(4)
+                    }
+                    Button("Review files") { bridge.choose() }
+                        .buttonStyle(EtiButtonStyle(kind: .quiet))
+                }
+                .disabled(!teach.canStart)
+                Quiet("Choose a bundled example or drop demo-kit files here.")
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .dropDestination(for: URL.self) { files, _ in
-            guard teach.canStart, !files.isEmpty, files.allSatisfy(\.isFileURL) else { return false }
+            guard bridge.recording == nil, teach.canStart, !files.isEmpty, files.allSatisfy(\.isFileURL) else { return false }
             bridge.choose(files)
             return true
         }
@@ -129,7 +166,7 @@ struct TeachEtiCard: View {
                     Label(teach.live ? "Record a routine" : "Preview recording", systemImage: "record.circle")
                 }
                 .buttonStyle(EtiButtonStyle(kind: .honey))
-                .disabled(!teach.canStart || (teach.live && teach.bridge?.apps.isEmpty != false))
+                .disabled(!teach.canStart || (teach.live && (teach.bridge?.apps.isEmpty != false || teach.bridge?.recording != nil)))
                 .accessibilityHint(teach.live ? "Record until you save or cancel" : "Show simulated steps for this example")
             }
         }
