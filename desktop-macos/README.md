@@ -15,7 +15,7 @@ Run commands from the repository root with Node 24 and Python 3.9 or later (`pyt
 
 Every build checks the archive hashes. With `--offline`, missing archives fail locally and cached checksum lists are also checked when present. To populate an empty cache on a connected build machine, omit `--offline` once. The builder checks both upstream checksum lists against their pins before using the downloads. It preserves Electron, Chromium, Python and bundled library notices under `Pip.app/Contents/Resources/Licenses/`. The full Python archive supplies third-party notices that the smaller install-only archive omits.
 
-The source is the merged #35 shell, current onboarding, Insights, Routine Builder, shared controller, backend and synthetic upstream desk. Only allowlisted files enter the app. Integration changes apply to the staged copy. When #38 supplies an unpacked shell, pass `--base /path/to/Pip.app` to both build and verify. The shared UI under `Contents/Resources/app/` must match this checkout after line ending normalization. No launchers, runtimes or user data are imported from that app.
+The source is the merged #35 shell, current onboarding, Insights, Routine Builder, shared controller, backend and synthetic upstream desk. Only allowlisted files enter the app. Integration changes apply to the staged copy. To compare against the [#38 replay baseline](REPLAY.md), pass `--base /path/to/Pip.app` to both build and verify. The shared UI under `Contents/Resources/app/` must match this checkout after line ending normalization. No launchers, runtimes or user data are imported from that app.
 
 ## Offline verification and native DMG
 
