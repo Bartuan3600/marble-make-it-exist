@@ -8,10 +8,6 @@
 </p>
 
 <p align="center">
-  Download: https://etc.maxihuang.com/
-</p>
-
-<p align="center">
   <a href="#try-it">Try it</a> ·
   <a href="#why-we-built-it">Why</a> ·
   <a href="#what-makes-it-different">What makes it different</a> ·
@@ -22,6 +18,8 @@
 </p>
 
 **Film:** [Etc. – You start. Eti does the rest.](https://www.youtube.com/watch?v=rVPjPjgNtXg) (4 min) · **Langfuse:** [How evals improved our Mac agent](https://www.youtube.com/watch?v=ZYc3Q1g5V_A) (1 min) · Built at the CSEE × OpenAI Hackathon 2026 for Marble's track *Task Autocomplete*. Every example uses fictional data.
+
+Download: https://etc.maxihuang.com/
 
 ## The 20-second version
 
