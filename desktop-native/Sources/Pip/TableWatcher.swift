@@ -155,6 +155,8 @@ enum NumbersSource {
     }
 
     /// Names only: the front saved document, its active sheet and that sheet's tables. No cell is read here.
+    /// The path is always the open front document's own `file()`, never an assumed location: a
+    /// workbook saved to one folder may be open from another (for example iCloud).
     static func locate() -> TablePlace? {
         guard let data = run(script: locateScript), !data.isEmpty else { return nil }
         return try? JSONDecoder().decode(TablePlace.self, from: data)
@@ -170,6 +172,10 @@ enum NumbersSource {
                   let state = try? doc.read() else { continue }
             read.append((doc, state))
         }
+        // The adapter refuses a table it cannot verify (formulas, a cell format it does not accept,
+        // locked, too large). Say how many, never which values.
+        let tried = min(place.tables.count, 8)
+        if read.count < tried { Log.write("tables: \(tried - read.count) of \(tried) could not be read by NumbersDocument") }
         return choose(read.map { ($0.doc, $0.state) }).map { TablePair(source: $0.source, table: $0.table, key: $0.key) }
     }
 
