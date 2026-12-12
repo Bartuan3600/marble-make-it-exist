@@ -12,6 +12,7 @@ from backend.executor.controller import scripted_model
 from backend.executor.hybrid_router import ActionRequest, HybridActionRouter
 from backend.executor.mac_driver import MacOSUIDriver
 from backend.executor.review import ExpectedState
+from backend.executor.safety import SafetyGate
 from backend.watch.confidence import _pattern
 
 WRITES = {"type", "paste"}
@@ -146,6 +147,28 @@ def _target(snapshot, step):
     return hits[0]
 
 
+def _renamed(snapshot, step, steps, find):
+    """The recorded control is gone. Ask which listed control does its job now, or None.
+
+    Code decides what may be chosen: enabled controls of the same kind with a unique name, none that sends, pays
+    or deletes, and none that another recorded step already uses. The person still confirms the new name."""
+    anchor = step["anchor"]
+    if not find or not anchor["label"] or any(
+            e.role == anchor["role"] and e.name == anchor["label"] for e in snapshot.elements):
+        return None  # still there, but disabled or ambiguous: a person has to look
+    names = [e.name for e in snapshot.elements if e.role == anchor["role"]]
+    used = {s["anchor"]["label"] for s in steps}
+    gate = SafetyGate()
+    controls = [e for e in snapshot.elements if e.role == anchor["role"] and e.enabled and e.name.strip()
+                and names.count(e.name) == 1 and e.name not in used and not gate.risky_label(e.name)][:120]
+    if not controls:
+        return None
+    chosen = find({"app": step["app"], "window": snapshot.window_title, "action": step["kind"],
+                   "role": anchor["role"], "label": anchor["label"]},
+                  [{"id": e.id, "role": e.role, "name": e.name[:300]} for e in controls])
+    return next((e for e in controls if e.id == chosen), None)
+
+
 def _wait_for_app(app, window, send, stopped):
     from AppKit import NSWorkspace
     workspace = NSWorkspace.sharedWorkspace()
@@ -159,7 +182,8 @@ def _wait_for_app(app, window, send, stopped):
     raise ValueError("Stopped waiting for the recorded app.")
 
 
-def run(root, apps, request, values, approve, send, stopped, *, driver_factory=MacOSUIDriver, wait=_wait_for_app):
+def run(root, apps, request, values, approve, send, stopped, *, driver_factory=MacOSUIDriver, wait=_wait_for_app,
+        find=None):
     key, trigger = request["id"], request["trigger"]
     saved = eligible(root, apps)
     desc = describe(key, saved, {"matched": True} if trigger >= 0 else None)
@@ -191,13 +215,19 @@ def run(root, apps, request, values, approve, send, stopped, *, driver_factory=M
             require(anchor["label"] or anchor["role"] in EDITABLE, "Cannot identify an unnamed button.")
         actions.append(step)
     require(actions, "No actions remain after this trigger.")
-    fixes = 0
+    fixes = found = 0
     for i, step in enumerate(actions, 1):
         require(not stopped(), "Stopped before the next action.")
         app = step["app"]
         wait(app, step["anchor"]["window"]["title"], send, stopped)
         driver = driver_factory(app_name=app)
         snap = driver.observe()
+        recorded = step["anchor"]["label"]
+        renamed = (_renamed(snap, step, steps, find)
+                   if snap.app_name == app and _pattern(step["anchor"]["window"]["title"], snap.window_title) else None)
+        if renamed:  # from here on the step means this one control, by its exact name
+            step = {**step, "anchor": {**step["anchor"], "label": renamed.name}}
+            found += 1
         target = _target(snap, step)
         identity = getattr(driver, "identity", None)
         writing = step["kind"] in WRITES
@@ -225,6 +255,8 @@ def run(root, apps, request, values, approve, send, stopped, *, driver_factory=M
             verb = "Click" if not writing else ("Replace" if first else "Correct")
             first = False
             title = f"{i}/{len(actions)} · {verb} {target.name or target.role}"
+            if renamed:
+                title += f" (recorded as {recorded})"
             detail = f"{app} · {current.window_title}"
             if writing:
                 detail += f" → {action.text}"
@@ -240,4 +272,6 @@ def run(root, apps, request, values, approve, send, stopped, *, driver_factory=M
                 f"Stopped at step {i}. Check the target app before retrying.")
         fixes += result.corrections
         send(progress=f"Checked {i} of {len(actions)}")
-    return dict(summary=f"{len(actions)} actions checked", fixes=fixes)
+    summary = f"{len(actions)} actions checked" + (f" · {found} renamed control found" if found == 1 else
+                                                   f" · {found} renamed controls found" if found else "")
+    return dict(summary=summary, fixes=fixes)

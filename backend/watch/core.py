@@ -345,6 +345,7 @@ class HttpPoster:
     def __init__(self, base_url: str, timeout_s: float = 20.0):
         self.url = base_url.rstrip("/") + "/api/v1/notice"
         self.cancel_url = base_url.rstrip("/") + "/api/v1/cancel"
+        self.prepare_url = base_url.rstrip("/") + "/api/v1/prepare"
         self.timeout_s = timeout_s
 
     def cancel(self, proposal_id: str) -> None:
@@ -352,6 +353,13 @@ class HttpPoster:
         req = urllib.request.Request(self.cancel_url, data=json.dumps({"proposal_id": proposal_id}).encode(),
                                      headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=min(2.0, self.timeout_s)):  # noqa: S310 (loopback checked)
+            pass
+
+    def prepare(self, event: Dict[str, object]) -> None:
+        """Let the brain read ahead. The answer stays there; the notice after the pause collects it."""
+        req = urllib.request.Request(self.prepare_url, data=json.dumps(event).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=self.timeout_s):  # noqa: S310 (loopback checked)
             pass
 
     def __call__(self, event: Dict[str, object]) -> Dict[str, object]:
@@ -497,7 +505,12 @@ class Watcher:
         board=None,
         notifier: Optional[Callable[[Dict[str, object]], object]] = None,
         outcome: Optional[Callable[[str, str, str, str], object]] = None,
+        prepare: Optional[Callable[[Dict[str, object]], object]] = None,
     ):
+        self.prepare = None if config.dry_run else prepare
+        self._ahead_at: Optional[Tuple[Tuple[str, str], int]] = None  # window and input already read ahead
+        self._ahead_text: Optional[Tuple[Tuple[str, str], str]] = None
+        self._ahead_busy = threading.Lock()
         self.config = config
         self.reader = reader
         self.idle_ms = idle_ms
@@ -596,8 +609,42 @@ class Watcher:
             self.log(f"[watch] {verdict.reason} app={window.app if window else '-'} idle={idle}ms")
         self._last_reason = verdict.reason
         if not verdict.fire or window is None:
+            if verdict.reason == "waiting_for_pause" and self.prepare is not None:
+                self._read_ahead(window, idle, now - max(0, idle), case_id, focus)
             return None
         return self._notice(window, idle, case_id, focus)
+
+    def _read_ahead(self, window: WindowState, idle: int, last_input_ms: int, case_id: str,
+                    focus: Optional[Tuple[str, str]]) -> None:
+        """The hands just came to rest and the person is still reading: ask the brain now, so its answer is
+        there when the pause ends. Once per rest and once per text. It can never show anything by itself."""
+        at = self._ahead_at
+        if at and at[0] == window.key and last_input_ms <= at[1] + INPUT_JITTER_MS:
+            return
+        self._ahead_at = (window.key, last_input_ms)
+        content = self._read_content(window)
+        text = (window.key, content_fingerprint(content.text))
+        if content.stopped or not content.text.strip() or text == self._ahead_text:
+            return
+        case_id = pick_case_id(window.title, focus, content.text, self.regex) or case_id
+        if case_id in self.waved_off or not self._ahead_busy.acquire(blocking=False):
+            return
+        self._ahead_text = text
+        event = build_notice_event(self.config.session_id, window, idle, case_id, self.waved_off, None, content.text,
+                                   hint_for(self.config.hints, window.app))
+
+        def send() -> None:
+            try:
+                self.prepare(event)
+            except Exception as exc:  # the notice simply asks again
+                self.log(f"[watch] read-ahead failed: {type(exc).__name__}")
+            finally:
+                self._ahead_busy.release()
+
+        if self.async_post:
+            threading.Thread(target=send, daemon=True).start()
+        else:
+            send()
 
     # ------------------------------------------------------------ offers
     def _check_current(self, window: WindowState) -> TextResult:
@@ -730,8 +777,8 @@ class Watcher:
                     due = reminder_date(off["proposal"])
                     if not due:
                         return SourceReview(False)
-                    warning = reminder_conflict(off["case_id"], content.text, due, default_today(),
-                                                changed=not matches)
+                    warning = reminder_conflict(off["case_id"], content.text, due, default_today(), changed=not matches,
+                                                model_read=off["proposal"].get("model_read") is True)
                 if self.read_window() != (window, True):
                     return SourceReview(False)
                 return SourceReview(matches and not warning, warning)

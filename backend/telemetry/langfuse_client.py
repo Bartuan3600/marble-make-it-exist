@@ -124,7 +124,12 @@ class TelemetryClient:
             self._trace_ctx[tid] = (name, session_id)
         tname, sess = self._trace_ctx.get(tid, (None, None))
         sess = session_id or sess
-        attrs = [("langfuse.observation.type", "span")]
+        generation = (metadata or {}).get("observation_type") == "generation"
+        attrs = [("langfuse.observation.type", "generation" if generation else "span")]
+        if generation:
+            attrs += [("langfuse.observation.model.name", str(metadata.get("model") or "")),
+                      ("langfuse.observation.usage_details", json.dumps(
+                          {"input": metadata.get("tokens_in", 0), "output": metadata.get("tokens_out", 0)}))]
         if tname:
             attrs.append(("langfuse.trace.name", tname))
         if sess:

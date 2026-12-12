@@ -209,6 +209,8 @@ class OfferBoard:
             ][:4],
             # evidence_quote is left out on purpose: it quotes the window, which stays in the window.
         }
+        if proposal["kind"] == "question" and result.get("model_read") is True:
+            proposal["model_read"] = True  # "Maybe ...?": the one question a yes may answer
         if proposal["kind"] == "repeat_offer":
             targets = _repeat_targets(result)
             if not targets:
@@ -365,7 +367,8 @@ class OfferBoard:
 
     def _can_accept(self, off: dict) -> bool:
         # A regular offer can still be answered from the parked list after its first verification.
-        return (off["verified"] and "pending_until" not in off and off["proposal"]["kind"] != "question"
+        return (off["verified"] and "pending_until" not in off
+                and (off["proposal"]["kind"] != "question" or off["proposal"].get("model_read") is True)
                 and (not off["corrected"] or off["offer_id"] == self.current_id))
 
     def act(self, action: object, offer_id: object, revision: object, verify=None) -> Tuple[int, Dict[str, object]]:
