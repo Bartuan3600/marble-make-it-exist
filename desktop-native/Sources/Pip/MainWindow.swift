@@ -11,9 +11,7 @@ struct MainWindow: View {
         Group {
             if model.tab == .welcome {
                 WelcomeView(model: model)
-                    .frame(maxWidth: 460)
                     .padding(.top, 36)
-                    .frame(maxWidth: .infinity)
                     .background(Theme.cream)
             } else {
                 HStack(spacing: 8) {
