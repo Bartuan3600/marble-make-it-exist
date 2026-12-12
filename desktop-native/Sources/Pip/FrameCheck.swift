@@ -25,6 +25,18 @@ enum FrameCheck {
         var talking = looks[0]
         talking.voice?.heard = "yes, but only over 100 euros"
         looks.append(talking)
+        // 2b · The words are final: what Eti understood stands under them.
+        var final = talking
+        final.voice?.listening = false
+        final.voice?.intent = .narrow
+        final.voice?.intentSummary = "Only over €100 · 2 rows"
+        looks.append(final)
+        // 2c · A name said to the save card: the words take its small line.
+        var naming = PillLook(text: "3 rows filled · checked", accessory: .undo, dog: .done, demo: false,
+                              routine: routine(3, checked: true), voice: listening)
+        naming.saveRoutineName = "Log invoices"
+        naming.voice?.heard = "call it invoice log"
+        looks.append(naming)
         // 3 · Eti reads a rule back.
         var rule = looks[0]
         rule.pendingRule = "Round to whole euros"

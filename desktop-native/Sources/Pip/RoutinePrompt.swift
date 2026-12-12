@@ -2,38 +2,49 @@ import PipCore
 import SwiftUI
 
 /// The one small card above the pill that is not the item card. It comes only when Eti reads
-/// something back: a spoken rule, "Save as a routine?", and the name it was saved under.
+/// something back: the person's words as it hears them, a spoken rule, "Save as a routine?",
+/// and the name it was saved under.
 enum RoutinePromptLook: Equatable {
+    /// The words heard so far, and once they are final what Eti made of them
+    /// ("Yes", "Not now", "Change", "New rule"). The pill keeps Eti's own line meanwhile.
+    case heard(String, understood: String?)
     /// A rule Eti heard, and what it will hold for ("for Log invoices", "for this table").
     /// Nothing is saved before the second yes; that yes is on the pill.
-    case rule(String, scope: String)
+    /// `heard`: words said to this card; they take the small line while they are heard.
+    case rule(String, scope: String, heard: String?)
     /// After a checked finish. `canSay`: the microphone is on, so a spoken name works too.
-    case save(name: String, canSay: Bool)
+    case save(name: String, canSay: Bool, heard: String?)
     /// "Saved as “Invoice log”": one line, then the card leaves.
     case saved(String)
+
+    /// Which card it is, whatever its words are: a new kind grows in, new words only change the text.
+    var kind: Int {
+        switch self {
+        case .heard: return 0
+        case .rule: return 1
+        case .save: return 2
+        case .saved: return 3
+        }
+    }
 }
 
 extension PillLook {
-    /// Eti's guess at the words so far, as one grey chip in the pill: Yes · Not now · Change · New rule · Save.
-    var answerChip: String? {
-        guard let voice else { return nil }
-        if let words = voice.heard, voice.listening {
-            let tokens = words.lowercased().split { !$0.isLetter }
-            if tokens.contains("always") || tokens.contains("never") { return "New rule" }
-            switch tokens.first {
-            case "save", "name", "call": return "Save"
-            case "yes" where tokens.count == 1: return "Yes"
-            case "no", "stop", "not": return "Not now"
-            case nil: return nil
-            default: return "Change"
-            }
-        }
-        switch voice.intent {
+    /// The person's words as heard so far, for the small card above the pill. nil: nothing heard yet.
+    var heardWords: String? {
+        guard let heard = voice?.heard, !heard.isEmpty else { return nil }
+        return heard
+    }
+
+    /// What Eti made of the words, once they are final: Yes · Not now · Change · New rule · Save.
+    /// nil while it still listens, and when it did not catch them (the pill's line says that).
+    var understood: String? {
+        switch voice?.intent {
         case .approve: return "Yes"
         case .decline: return "Not now"
-        case .narrow: return pendingRule == nil ? "Change" : "New rule"
+        case .narrow:
+            return pendingRule != nil || voice?.intentSummary?.hasPrefix("New rule") == true ? "New rule" : "Change"
         case .addInfo: return saveRoutineName == nil ? "Change" : "Save"
-        default: return nil
+        case .unclear, nil: return nil
         }
     }
 
@@ -48,12 +59,16 @@ extension PillLook {
         if let rule = pendingRule {
             let everywhere = " everywhere"
             if rule.hasSuffix(everywhere) {
-                return .rule(String(rule.dropLast(everywhere.count)), scope: "for all Numbers routines")
+                return .rule(String(rule.dropLast(everywhere.count)), scope: "for all Numbers routines", heard: heardWords)
             }
-            return .rule(rule, scope: fromRoutine.map { "for \($0)" } ?? "for this table")
+            return .rule(rule, scope: fromRoutine.map { "for \($0)" } ?? "for this table", heard: heardWords)
         }
-        if let name = saveRoutineName { return .save(name: name, canSay: voice?.micAvailable == true) }
+        if let name = saveRoutineName {
+            return .save(name: name, canSay: voice?.micAvailable == true, heard: heardWords)
+        }
         if let savedLine { return .saved(savedLine) }
+        // A plain offer: the words stand on their own small card, in place of the item card.
+        if let heardWords { return .heard(heardWords, understood: understood) }
         return nil
     }
 
@@ -77,7 +92,17 @@ struct RoutinePrompt: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             switch prompt {
-            case .rule(let rule, let scope):
+            case .heard(let words, let understood):
+                said(words, size: 15)
+                    .frame(minHeight: 20)
+                if let understood {
+                    Text(understood)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                        .transition(.opacity)
+                        .accessibilityLabel("Understood: \(understood)")
+                }
+            case .rule(let rule, let scope, let heard):
                 HStack(alignment: .top, spacing: 8) {
                     big(rule, lines: 2)
                     Spacer(minLength: 0)
@@ -94,8 +119,8 @@ struct RoutinePrompt: View {
                     .accessibilityLabel("Send Eti away")
                     .accessibilityHint("The rule is not kept.")
                 }
-                small("New rule · \(scope)")
-            case .save(let name, let canSay):
+                if let heard { said(heard, size: 12) } else { small("New rule · \(scope)") }
+            case .save(let name, let canSay, let heard):
                 HStack(spacing: 8) {
                     big("Save as “\(name)”?", lines: 1).help(name)
                     Spacer(minLength: 0)
@@ -105,7 +130,7 @@ struct RoutinePrompt: View {
                 }
                 .frame(minHeight: 26)
                 HStack(spacing: 8) {
-                    if canSay { small("Or say a new name.") }
+                    if let heard { said(heard, size: 12) } else if canSay { small("Or say a new name.") }
                     Spacer(minLength: 0)
                     // A quiet no. The result and Undo stay on the pill.
                     Button("Not now", action: scene.onWaveOff)
@@ -139,6 +164,17 @@ struct RoutinePrompt: View {
             .lineLimit(lines)
             .truncationMode(.middle)
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The person's words: quiet, in quotes, one line, cut at the front so the newest word shows.
+    private func said(_ words: String, size: CGFloat) -> some View {
+        Text("“\(words)”")
+            .font(.system(size: size))
+            .foregroundStyle(Theme.quietInk)
+            .lineLimit(1)
+            .truncationMode(.head)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel("Heard so far: \(words)")
     }
 
     private func small(_ text: String) -> some View {

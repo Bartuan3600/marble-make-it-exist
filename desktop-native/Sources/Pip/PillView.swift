@@ -136,7 +136,7 @@ struct PillRootView: View {
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.card?.items.count)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.plan?.title)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.valuesChanged)
-        .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.prompt)
+        .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.prompt?.kind)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.pillOpen)
     }
 
@@ -223,8 +223,8 @@ struct PillRootView: View {
 
     /// A new id fades the old label out and the new one in. While rows are counted ("Row 2 of 3")
     /// the label stays the same view, so only the number rolls and Stop does not flicker.
-    /// It also stays the same view while the mic is on: the heard words come and go inside it,
-    /// and the mic chip keeps the press that holds it. What Eti understood is a new line.
+    /// It also stays the same view while the mic is on (the heard words are on the card above),
+    /// so the mic chip keeps the press that holds it. What Eti understood is a new line.
     private static func labelID(_ face: PillLook) -> String {
         if case .progress(_, _, true) = face.accessory { return "run" }
         var said = face.text
@@ -294,17 +294,6 @@ struct PillLabel: View {
                     .transition(.opacity)
             }
             line
-            if let chip = face.answerChip {
-                // What Eti makes of the words so far. Grey, not honey: it is not a key and cannot be pressed.
-                Text(chip).font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(ink)
-                    .padding(.horizontal, 9).padding(.vertical, 4)
-                    .background(ink.opacity(0.09), in: Capsule())
-                    .overlay(Capsule().stroke(ink, lineWidth: 1).opacity(strong ? 1 : 0))
-                    .fixedSize()
-                    .transition(.opacity)
-                    .accessibilityLabel("Understood so far: \(chip)")
-            }
             // No visible "Demo" tag (Kai, 12 Dec): demo runs are named in the window and the pitch instead.
             if let teach = face.teach {
                 // Teach Eti records: the apps in use and the Done chip instead of a key.
@@ -407,16 +396,11 @@ struct PillLabel: View {
         .accessibilityHint(face.confidence == nil ? PillKey.waveOff.spoken : "Escape")
     }
 
-    /// The pill's one line. Eti's words are bold ink. While the person speaks, their words stand
-    /// in the same place, quiet and in quotes, with the newest word always in view; the line's
-    /// width does not change, so the pill holds still while it listens.
+    /// The pill's one line: Eti's words in bold ink. It does not change while the person speaks;
+    /// their words stand on the small card above the pill.
     private var line: some View {
         var shown = face.text
-        var heard: String?
-        switch face.line {
-        case .eti(let words): shown = words
-        case .person(let words): heard = words
-        }
+        if case .eti(let words) = face.line { shown = words }
         return Text(shown)
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(ink)
@@ -426,26 +410,9 @@ struct PillLabel: View {
             .animation(reduceMotion ? Theme.fade : .snappy(duration: 0.35), value: shown)
             .frame(maxWidth: face.teach != nil ? 176 : (face.says != nil ? 300 : (face.voice != nil ? 210 : (face.confidence != nil ? 280 : nil))),
                    alignment: .leading)
-            .frame(minWidth: heard == nil ? nil : Self.heardMinWidth, alignment: .leading)
-            .opacity(heard == nil ? 1 : 0)
-            .overlay(alignment: .leading) {
-                if let heard {
-                    Text("“\(heard)”")
-                        .font(.system(size: 15))
-                        .foregroundStyle(Theme.quietInk)
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                        .transition(.opacity)
-                        .accessibilityLabel("Heard so far: \(heard)")
-                }
-            }
-            .animation(Theme.fade, value: heard == nil)
             .accessibilityAddTraits(face.clickAccepts ? .isButton : [])
             .accessibilityHint(face.clickAccepts ? "\(PillKey.yes.spoken) says yes." : "")
     }
-
-    /// Room for three or four heard words, also when Eti's own line is very short ("Row 2 of 3").
-    private static let heardMinWidth: CGFloat = 140
 }
 
 /// The microphone's one spot on the pill, in front of the line and next to the dog's ear.
