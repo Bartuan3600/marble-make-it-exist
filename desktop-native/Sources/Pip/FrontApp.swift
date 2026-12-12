@@ -34,6 +34,33 @@ enum FrontApp {
         return nil
     }
 
+    /// Where an app's front window is, in AppKit screen coordinates. Needs no permission.
+    static func windowFrame(of pid: pid_t) -> CGRect? {
+        guard let primary = NSScreen.screens.first,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return nil }
+        for window in windows where window[kCGWindowOwnerPID as String] as? pid_t == pid
+            && window[kCGWindowLayer as String] as? Int == 0 {
+            guard let dict = window[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: dict), bounds.width > 300, bounds.height > 200 else { continue }
+            return flipped(bounds, primary: primary)
+        }
+        return nil
+    }
+
+    /// nil without Accessibility, or when the app does not answer in time.
+    static func focusedWindowTitle(of pid: pid_t) -> String? {
+        guard canReadFocus else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        var window: CFTypeRef?, title: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &window) == .success,
+              let window, CFGetTypeID(window) == AXUIElementGetTypeID(),
+              AXUIElementCopyAttributeValue(unsafeDowncast(window, to: AXUIElement.self), kAXTitleAttribute as CFString,
+                                            &title) == .success else { return nil }
+        return title as? String
+    }
+
     /// True when macOS lets this app use Accessibility. Never prompts.
     static var canReadFocus: Bool { AXIsProcessTrusted() }
 
