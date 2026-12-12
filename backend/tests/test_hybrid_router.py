@@ -155,7 +155,8 @@ class Tier1DocumentRoutingTests(unittest.TestCase):
         undone = self.router.undo(trace.undo_token)
         self.assertEqual(undone.status, "undone")
         self.assertEqual(xlsx.read_bytes(), original_bytes)
-        self.assertEqual([e.phase for e in undone.timeline], ["notice", "recall", "ask", "verify", "undo"])
+        self.assertEqual([e.phase for e in undone.timeline],
+                         ["notice", "recall", "ask", "verify", "review", "review", "undo"])
         json.dumps(undone.to_dict())
 
     def test_docx_tier1_table_and_field_write_verify_and_undo(self):
@@ -317,7 +318,7 @@ class Tier2FallbackAndSafetyTests(unittest.TestCase):
         self.assertTrue(any(sc["name"] == "action_verified" and sc["value"] == 1.0 for sc in telemetry.local_scores))
         json.dumps(approved.to_dict())
 
-    def test_macos_stub_driver_degrades_gracefully_without_crashing(self):
+    def test_macos_driver_without_explicit_target_is_unavailable(self):
         router = HybridActionRouter(
             driver=MacOSUIDriver(),
             model_fn=scripted_model([("ui_done", {"success": True, "message": "done"})]),

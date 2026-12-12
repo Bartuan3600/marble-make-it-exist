@@ -33,4 +33,4 @@ Set `PIP_REPLAY_VERIFIED=1` to try replay in a single session. After a successfu
 
 ## LLM UI click executor
 
-Generic Observe → Plan → Gate → Act → Verify loop for LLM-driven clicks/typing (Mock, Windows, macOS stub): see [UI_CLICK_EXECUTOR.md](UI_CLICK_EXECUTOR.md).
+For the gated UI loop and Mac post-completion review, see [UI_CLICK_EXECUTOR.md](UI_CLICK_EXECUTOR.md).

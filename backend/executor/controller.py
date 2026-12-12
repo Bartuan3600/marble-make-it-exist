@@ -177,6 +177,8 @@ class LLMClickController:
 
             # 3. GATE: bounds, target, focus, risk
             decision = self.gate.check(action, snap, index - 1, current_title=self.driver.foreground_title())
+            if decision.risk is RiskLevel.SAFE and getattr(self.driver, "requires_approval", False):
+                decision = GateDecision(RiskLevel.REVIEW, "Live Mac input requires approval", decision.coords)
             step.risk, step.gate_reason, step.resolved_coords = decision.risk.value, decision.reason, decision.coords
             if decision.risk is RiskLevel.BLOCKED:
                 if decision.reason.startswith("focus changed"):
@@ -204,9 +206,20 @@ class LLMClickController:
                 continue
 
             # 4. ACT
+            if getattr(self.driver, "requires_approval", False):
+                fresh = self.driver.observe()
+                if fresh.state_hash() != snap.state_hash():
+                    trace.status, trace.final_message = "blocked", "Target changed during approval"
+                    return trace
+                self.driver.before = self.driver.screenshot()
             result = self._execute(action, snap, decision)
             # 5. VERIFY: re-observe, compare state hashes, give the model the new screen
             snap = self.driver.observe()
+            if getattr(self.driver, "requires_approval", False):
+                self.driver.after = self.driver.screenshot()
+                if not result.ok:
+                    trace.status, trace.final_message = "blocked", result.message
+                    return trace
             result.after_hash = snap.state_hash()
             result.changed = result.after_hash != result.before_hash
             if result.ok and action.kind in POINTER_KINDS + ("type",) and not result.changed:
@@ -231,6 +244,8 @@ class LLMClickController:
             elif action.kind == "type":
                 if coords is not None:  # focus the target field first
                     self.driver.click(coords[0], coords[1], "left", False)
+                if hasattr(self.driver, "verify_focus"):
+                    self.driver.verify_focus(action)
                 self.driver.type_text(action.text or "", action.clear_first, action.submit)
                 res.message = f"typed {len(action.text or '')} chars"
             elif action.kind == "hotkey":
