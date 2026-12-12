@@ -187,7 +187,7 @@ function bindBridge() {
 }
 
 async function start() {
-  const { connectBackend } = await import("./backend.mjs");
+  const { connectBackend } = await import(app.isPackaged ? "./backend.mjs" : "./local-backend.mjs");
   const { serve } = await import("./service.mjs");
   backend = await connectBackend(app.isPackaged || process.argv.includes("--replay"));
   service = await serve(backend);
@@ -200,7 +200,7 @@ async function start() {
   Menu.setApplicationMenu(null);
   desk = makeWindow("desk", {
     width: 1130, height: 840, minWidth: 800, minHeight: 575, icon: icon(),
-    backgroundColor: "#fbf7ec", title: "Pip · Invoice practice · MOCK_MODE=true",
+    backgroundColor: "#fbf7ec", title: "Pip · Invoice practice",
   }, ses);
   desk.on("page-title-updated", e => e.preventDefault());
   overlay = makeWindow("overlay", {
@@ -229,7 +229,7 @@ async function start() {
     desk.webContents.send("pip:action", "off");
   });
   tray = new Tray(icon());
-  tray.setToolTip("Pip · Practice desk · MOCK_MODE=true");
+  tray.setToolTip(app.isPackaged ? "Pip · Practice desk · MOCK_MODE=true" : "Pip · Practice desk");
   const menu = Menu.buildFromTemplate([
     { label: "Show practice desk", click: show },
     { label: "Hide and turn watch off", click: hide },

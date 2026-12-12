@@ -44,7 +44,8 @@ export async function connectBackend(replay) {
   });
   function waitFor(key) {
     if (closed) return Promise.reject(new Error("Pip backend unavailable"));
-    const timer = setTimeout(close, 6000);
+    // Allow a cold interpreter to start without extending any action timeout.
+    const timer = setTimeout(close, key === 0 ? 30000 : 6000);
     return new Promise((resolve, reject) => pending.set(key, { resolve, reject }))
       .finally(() => clearTimeout(timer));
   }
