@@ -18,6 +18,17 @@ real Reminders are needed. On macOS the script also builds the app and runs the
 Swift tests with a fake store. The full package requires Xcode 26, Swift 6.2 and
 macOS 26. The Command Line Tools alone may lack XCTest.
 
+## First start
+
+The setup has the window to itself: what Eti watches and needs, a short walk past the work
+apps installed on this Mac, then where Eti can start. The walk checks only which apps are
+installed. It opens and reads none of them. Apps without a connection say "Not yet".
+Settings › First start shows it again.
+
+For the film, `open desktop-native/dist/Etc.app --args --demo-setup` plays the walk through
+Outlook, SAP, Teams and Salesforce with made-up work. It's labelled as a preview, switches
+nothing on, and Eti has no connection to those four apps.
+
 ## Try the real Numbers connection
 
 On a Mac with Numbers and Swift 6, open [NumbersCheck.command](NumbersCheck.command)
@@ -244,13 +255,23 @@ the reason on a US keyboard.
 
 ## The window
 
-The left side lists what Etc. did. Table runs are kept in `table-runs.json` and
+The sidebar has Home, What Eti knows, Activity, Routines and Settings. Home sums up
+today; its counts come from the list below them.
+
+Activity lists what Etc. did. Table runs are kept in `table-runs.json` and
 reminders in `receipts.json`, both private files in `~/Library/Application Support/Pip`.
 `table-runs.json` contains the proposed cell values. Undo for a table run needs the
 engine that wrote it, so only the last run since Etc. started has the button.
 Reminders can be undone after a restart.
 
-The right side shows how the last example row was read, one rule, and any lesson
+Routines has a switch for each kind of work and lists the table pairs you taught Eti:
+fill in one row, say yes, and the pair appears. Its switch stops offers for those
+two tables. **Forget** removes it from the list; Eti can learn it again from your
+next example. The list is in `learned-routines.json`, with table and column names and
+the example row's ID, but no amounts. A listed routine never fills anything by itself: each fill still needs a
+typed row and your yes.
+
+What Eti knows shows how the last example row was read, one rule, and any lesson
 the local API noticed in mail. A pending lesson does nothing until you press
 **Keep this**. The rule is one sentence, “Leave rows over €1,000 to me”, saved in
 `rules.json`. Plain code compares the amount in the source table. A row without a

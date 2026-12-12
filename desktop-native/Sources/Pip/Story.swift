@@ -179,6 +179,15 @@ struct RunStory: Equatable {
         items.map { $0.key.isEmpty ? $0.name : $0.key }.joined(separator: ", ")
     }
 
+    /// One line instead of the rows: the IDs and how they ended, then what still matters.
+    var foldedLines: [String] {
+        let allChecked = phase == .finished && verifiedCount == items.count
+        var parts = [keysLine + (allChecked ? " · all checked" : "")]
+        if !allChecked { return parts + lines }
+        if demo { parts[0] += " · demo" }
+        return parts + [leftOut, note].compactMap { $0 }
+    }
+
     /// The column a person looks at first: the amount, else the last one.
     static func valueColumn(_ headers: [String]) -> Int? {
         let names = ["amount", "total", "price", "cost", "sum", "betrag"]

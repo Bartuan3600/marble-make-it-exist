@@ -1,7 +1,7 @@
 import Foundation
 
-// What Eti keeps about table fills between starts: the person's one limit, and the list of past runs.
-// Both are small private JSON files on this Mac, like the reminder receipts.
+// What Eti keeps about table fills between starts: the person's one limit, the list of past runs,
+// and the routines learned from them. All are small private JSON files on this Mac, like the reminder receipts.
 
 // MARK: The limit, in words
 
@@ -221,6 +221,100 @@ public final class TableRunBook: @unchecked Sendable {
             next = Array(next.prefix(Self.keeps))
             items = next          // the window shows it even if the disk is full
             try file.save(next)
+        }
+    }
+}
+
+// MARK: Routines the person taught
+
+/// A pair of tables the person showed Eti with one row and then said yes to. It lists what was learned
+/// and can be switched off. It never approves anything: every fill still starts with a typed row and a yes.
+public struct LearnedRoutine: Codable, Equatable, Identifiable, Sendable {
+    /// The document, sheet and table that is filled, and the table it is filled from.
+    public let id: String
+    public let document: String
+    public let table: String
+    public let sourceTable: String
+    public let key: String
+    public let columns: [TablePreview.Column]
+    /// The row the person typed, newest approved fill.
+    public let example: String
+    public let learnedAt: Date
+    public var isOn: Bool
+
+    public static func id(of run: TableRun) -> String { run.preview.destination + " ‹ " + run.preview.sourceTable }
+
+    init(run: TableRun, learnedAt: Date, isOn: Bool) {
+        let record = TableRecord(startedAt: learnedAt, run: run)
+        id = Self.id(of: run)
+        document = record.document
+        table = record.table
+        sourceTable = record.sourceTable
+        key = record.key
+        columns = record.columns
+        example = record.example
+        self.learnedAt = learnedAt
+        self.isOn = isOn
+    }
+
+    /// "Invoices → Invoice Log"
+    public var title: String { "\(sourceTable) → \(table)" }
+    /// "Payables"
+    public var documentName: String { URL(fileURLWithPath: document).deletingPathExtension().lastPathComponent }
+}
+
+public final class RoutineBook: @unchecked Sendable {
+    public static let keeps = 50
+    private let lock = NSLock()
+    private let file: PrivateFile<[LearnedRoutine]>
+    private var items: [LearnedRoutine]
+
+    /// `url == nil` keeps the routines in memory only (tests, demos).
+    public init(url: URL?) {
+        file = PrivateFile(url: url)
+        items = file.load() ?? []
+    }
+
+    /// Newest first.
+    public var all: [LearnedRoutine] { lock.withLock { items } }
+
+    /// The person switched this pair of tables off. An unknown pair is never off.
+    public func isOff(_ run: TableRun) -> Bool {
+        let id = LearnedRoutine.id(of: run)
+        return lock.withLock { items.contains { $0.id == id && !$0.isOn } }
+    }
+
+    /// Only a fill with a verified row teaches a routine. The same tables again update the one entry.
+    @discardableResult
+    public func learn(_ run: TableRun, at now: Date = Date()) -> Bool {
+        guard run.preview.verifiedCount > 0, !run.preview.columns.isEmpty else { return false }
+        let id = LearnedRoutine.id(of: run)
+        return change { items in
+            let old = items.first { $0.id == id }
+            items.removeAll { $0.id == id }
+            items.insert(LearnedRoutine(run: run, learnedAt: now, isOn: old?.isOn ?? true), at: 0)
+            items = Array(items.prefix(Self.keeps))
+        }
+    }
+
+    @discardableResult
+    public func set(_ id: String, on: Bool) -> Bool {
+        change { items in
+            if let index = items.firstIndex(where: { $0.id == id }) { items[index].isOn = on }
+        }
+    }
+
+    @discardableResult
+    public func forget(_ id: String) -> Bool { change { $0.removeAll { $0.id == id } } }
+
+    /// false: the file could not be written; the old list then stays.
+    private func change(_ edit: (inout [LearnedRoutine]) -> Void) -> Bool {
+        lock.withLock {
+            var next = items
+            edit(&next)
+            guard (try? file.save(next)) != nil else { return false }
+            items = next
+            return true
         }
     }
 }

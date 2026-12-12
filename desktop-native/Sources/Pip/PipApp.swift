@@ -48,13 +48,13 @@ struct PipApp: App {
     }
 
     var body: some Scene {
-        Window("Etc.", id: "main") {
+        Window("Etc.", id: "home") {
             MainWindow(model: AppModel.shared)
                 .tint(Theme.honey)               // the window's accent colour
                 .preferredColorScheme(.light)    // the surface is always cream with ink text
         }
-        .defaultSize(width: 760, height: 600)
-        .windowResizability(.contentSize)        // 720 to 960 wide; a narrower frame from an older build grows
+        .defaultSize(width: 1080, height: 720)
+        .windowResizability(.contentSize)        // the new id also drops the size an older build saved
         .windowStyle(.hiddenTitleBar)
 
         MenuBarExtra {
@@ -110,7 +110,7 @@ struct MenuBarMenu: View {
 
     private func show(_ tab: Tab? = nil) {
         if let tab { model.tab = tab }
-        openWindow(id: "main")
+        openWindow(id: "home")
         NSApp.activate()
     }
 }

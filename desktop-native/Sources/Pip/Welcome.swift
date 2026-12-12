@@ -1,11 +1,43 @@
+import AppKit
 import PipCore
 import SwiftUI
 
-/// First start, one screen: what Eti watches, what it needs, what leaves this Mac, what it does
-/// alone. Shown once (UserDefaults "welcomed"); Eti watches nothing until "Start watching".
-/// Settings opens it again.
+/// First start, with the window to itself: what Eti watches and needs, the walk past the work apps
+/// on this Mac, and where it can start (SetupWalk.swift). Shown once (UserDefaults "welcomed");
+/// Eti watches nothing until "Start watching". Settings opens it again.
 struct WelcomeView: View {
+    private enum Step: Equatable { case access, walk, review, ready }
+
     @Bindable var model: AppModel
+    @State private var step = Step.access
+    @State private var tour = SetupTour.empty
+    @State private var approved = 0
+
+    var body: some View {
+        Group {
+            switch step {
+            case .access: WelcomeAccess(model: model, next: walk).frame(maxWidth: 460)
+            case .walk: SetupWalkView(tour: tour) { step = tour.isPreview ? .review : .ready }
+            case .review: SetupReviewView(tour: tour) { approved = $0; step = .ready }
+            case .ready: SetupReadyView(model: model, tour: tour, approved: approved)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { if model.setupDemo { walk() } }   // `--demo-setup` starts with the walk
+    }
+
+    private func walk() {
+        tour = model.setupDemo ? .preview : .thisMac(watched: model.watchedApps) {
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil
+        }
+        step = tour.stops.isEmpty ? .ready : .walk
+    }
+}
+
+/// The first screen: what Eti watches, what it needs, what leaves this Mac, what it does alone.
+private struct WelcomeAccess: View {
+    @Bindable var model: AppModel
+    var next: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -72,7 +104,7 @@ struct WelcomeView: View {
             }
             .scrollIndicators(.never)
 
-            Button(model.welcomed ? "Done" : "Start watching") { model.finishWelcome() }
+            Button("Continue", action: next)
                 .buttonStyle(EtiButtonStyle(kind: .honey, wide: true))
                 .keyboardShortcut(.defaultAction)
                 .padding(.horizontal, StoryView.side)
