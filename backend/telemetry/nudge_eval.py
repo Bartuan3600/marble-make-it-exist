@@ -244,7 +244,7 @@ def publish(data: dict, engines: list) -> list:
                                         metadata={"revision": engine.revision, "model": str(engine.model).lower()})
         if len(result.item_results) != len(data["cases"]):
             raise SystemExit(f"{engine.name}: only {len(result.item_results)} of {len(data['cases'])} replies ran")
-        links.append((engine.name, getattr(result, "dataset_run_url", None)))
+        links.append((engine.name, result.experiment_url))
     lf.flush()
     return links
 
