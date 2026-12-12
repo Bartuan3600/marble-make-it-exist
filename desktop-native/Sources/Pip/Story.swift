@@ -220,7 +220,7 @@ extension RunStory {
         stopped = run.phase == .stopped
         noticed = run.example
         place = spot.name
-        app = "Numbers"
+        app = spot.app
         document = spot.file
         line = face.text
         let headers = run.preview.headers
@@ -277,8 +277,8 @@ extension RunStory {
         stopped = record.outcome == .stopped
         noticed = record.example
         place = record.table
-        app = "Numbers"
         document = record.document.hasPrefix("/") ? URL(fileURLWithPath: record.document) : nil
+        app = TableSpot.app(for: document)
         line = ""
         leftOut = record.leftOutLine
         let headers = record.columns.map(\.destination)

@@ -85,6 +85,10 @@ struct MenuBarMenu: View {
         }
         if model.welcomed {
             Button(model.watching ? "Pause Eti" : "Resume Eti") { model.watching.toggle() }
+            if let files = model.documentFiles {
+                Button("Stop Using \(files.name)") { model.stopUsingDocumentFiles() }
+            }
+            Button(model.documentFiles == nil ? "Use Files…" : "Use Other Files…") { model.chooseDocumentFiles() }
         }
         Divider()
         Button("Open Etc.") { show() }

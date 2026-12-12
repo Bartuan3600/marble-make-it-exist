@@ -1,0 +1,5 @@
+Invoice,Customer,Amount,Due
+INV-101,Birch & Co,€120.00,2026-12-20
+INV-102,Cobalt Bakery,€85.50,2026-12-21
+INV-103,"Dune Studio, Ltd",€240.00,2026-12-22
+INV-104,Elm Repairs,€60.00,2026-12-23
