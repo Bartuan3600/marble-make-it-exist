@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 330" width="940" height="330" role="img" aria-label="Promises caught out of 46 and false nudges out of 58, for five versions. Values are in the table below." font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" fill="#3A2B08">
+<rect width="940" height="330" rx="18" fill="#FFFCF3"/>
+<text x="28" y="38" font-size="18" font-weight="700">Helping without nagging: both mistakes on one page</text>
+<text x="28" y="60" font-size="13" fill="#6F6346">104 fictional replies. A good version is long on the left and empty on the right.</text>
+<text x="280" y="96" font-size="13" font-weight="600">Promises caught, of 46</text><text x="640" y="96" font-size="13" font-weight="600">False nudges, of 58</text>
+<text x="28" y="128" font-size="13.5" font-weight="400">Before the fix</text>
+<path d="M280 114h189.7a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-189.7z" fill="#CDBB8E"><title>Before the fix: 33 of 46</title></path>
+<text x="481.7" y="129" font-size="13.5" font-weight="400">33</text>
+<path d="M640 114h45.3a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-45.3z" fill="#CDBB8E"><title>Before the fix: 13 of 58</title></path>
+<text x="697.3" y="129" font-size="13.5" font-weight="400">13</text>
+<text x="28" y="168" font-size="13.5" font-weight="400">After our first fix</text>
+<path d="M280 154h78.2a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-78.2z" fill="#CDBB8E"><title>After our first fix: 14 of 46</title></path>
+<text x="370.2" y="169" font-size="13.5" font-weight="400">14</text>
+<text x="648.0" y="169" font-size="13.5" font-weight="400">0</text>
+<text x="28" y="208" font-size="13.5" font-weight="700">Today, rules only (default)</text>
+<path d="M280 194h207.3a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-207.3z" fill="#A86A00"><title>Today, rules only (default): 36 of 46</title></path>
+<text x="499.3" y="209" font-size="13.5" font-weight="700">36</text>
+<text x="648.0" y="209" font-size="13.5" font-weight="700">0</text>
+<text x="28" y="248" font-size="13.5" font-weight="700">Today, rules + gpt-6-luna</text>
+<path d="M280 234h230.8a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-230.8z" fill="#A86A00"><title>Today, rules + gpt-6-luna: 40 of 46</title></path>
+<text x="522.8" y="249" font-size="13.5" font-weight="700">40</text>
+<text x="648.0" y="249" font-size="13.5" font-weight="700">0</text>
+<text x="28" y="288" font-size="13.5" font-weight="400">Today, rules + local 1.5B model</text>
+<path d="M280 274h242.5a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-242.5z" fill="#CDBB8E"><title>Today, rules + local 1.5B model: 42 of 46</title></path>
+<text x="534.5" y="289" font-size="13.5" font-weight="400">42</text>
+<path d="M640 274h49.1a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-49.1z" fill="#CDBB8E"><title>Today, rules + local 1.5B model: 14 of 58</title></path>
+<text x="701.1" y="289" font-size="13.5" font-weight="400">14</text>
+<path d="M280 108v200" stroke="#B9AB84" stroke-width="1"/>
+<path d="M640 108v200" stroke="#B9AB84" stroke-width="1"/>
+</svg>
