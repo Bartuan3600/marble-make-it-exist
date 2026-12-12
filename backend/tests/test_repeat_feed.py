@@ -81,7 +81,8 @@ class RepeatFeedTests(unittest.TestCase):
         self.assertIsNone(self.board.snapshot()["current"])
         desk.show("Orders", app="Numbers")
         desk.text = visible
-        watcher._guard_offer(watcher.read_window()[0], 0, 2000)
+        desk.idle = 2000
+        watcher.tick()
         cur = self.board.snapshot()["current"]
         self.assertIsNotNone(cur)
         repeat = cur["state"]["proposal"]
