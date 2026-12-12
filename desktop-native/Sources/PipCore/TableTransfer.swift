@@ -425,6 +425,11 @@ public struct TablePreview: Equatable, Sendable {
     public struct Column: Codable, Equatable, Sendable {
         public let source: String
         public let destination: String
+
+        public init(source: String, destination: String) {
+            self.source = source
+            self.destination = destination
+        }
     }
 
     /// A row the person's own limit keeps out of the offer. `unclear`: its amount could not be compared.
