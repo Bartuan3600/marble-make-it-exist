@@ -42,6 +42,19 @@ final class TableRoutine {
     /// Counts up whenever a new step begins; a sleeping older timer then does nothing.
     private var token = 0
 
+    /// PipCore's voice input for the review on the pill (`OfferInput` on `MacVoice`). It never
+    /// asks for permission: without microphone and speech access it reports no mic, and the pill
+    /// shows no mic chip. A spoken yes only asks for the key or a click; it never approves.
+    var input: OfferInput? {
+        didSet {
+            input?.onStatus = { [weak self] status in self?.heard(status) }
+            input?.onInstruction = { [weak self] note in self?.instructed(note) }
+        }
+    }
+    private var voice: VoiceFace?
+    /// What Eti made of the last words, shown until the mic opens again.
+    private var understood: (intent: VoiceFace.Intent, line: String?)?
+
     static let resultSeconds = PillMachine.doneSeconds
     static let noteSeconds = PillMachine.shortSeconds
 
@@ -51,7 +64,15 @@ final class TableRoutine {
     /// The review on the pill, if one is.
     var reviewID: TableRun.ID? { stage == .review ? run?.id : nil }
     /// Yes, why and wave-off while the review is up; wave-off is Stop while rows are written.
-    var keys: [PillKey] { stage == .review || stage == .working ? PillKey.basic : [] }
+    var keys: [PillKey] {
+        switch stage {
+        case .review: return voice?.micAvailable == true ? PillKey.basic + [.speak] : PillKey.basic
+        case .working: return PillKey.basic
+        default: return []
+        }
+    }
+    /// The talk key or the chip is held: the wave-off key then forgets the words instead.
+    var isTalking: Bool { voice?.listening == true && voice?.listenEndsAt == nil }
 
     // MARK: From the watcher
 
@@ -63,7 +84,12 @@ final class TableRoutine {
         whyPinned = false
         stage = .review
         step()
+        understood = nil
+        voice = nil
         publish()
+        guard let input else { return }
+        input.show(.table(review.id), cue: .rows(review.preview.rows.count))
+        heard(input.status)          // an unchanged status sends no update, but this pill needs it
     }
 
     /// The engine no longer holds the review on the pill (the table changed, or Numbers left the
@@ -83,6 +109,8 @@ final class TableRoutine {
         whyPinned = false
         nodNext = true
         step()
+        input?.show(nil)
+        voice = nil
         let id = review.id
         Task {
             let result = await batch.approve(id) { [weak self] progress in
@@ -163,6 +191,64 @@ final class TableRoutine {
         }
     }
 
+    // MARK: Voice
+
+    /// The talk chip or the talk key.
+    func talk(_ event: TalkEvent) {
+        guard stage == .review, let input else { return }
+        switch event {
+        case .press: input.press()
+        case .release: input.release()
+        case .cancel: input.cancel()
+        }
+    }
+
+    private func heard(_ status: OfferInput.Status) {
+        guard stage == .review, status.micAvailable || status.state != .idle else {
+            if voice != nil { voice = nil; publish() }
+            return
+        }
+        if status.listening { understood = nil }
+        var face = VoiceFace(listening: status.listening, level: status.level, listenEndsAt: status.listenEndsAt,
+                             heard: status.heard, heardFinal: status.heardFinal, micAvailable: status.micAvailable)
+        if let understood {
+            face.intent = understood.intent
+            face.intentSummary = understood.line
+        } else if status.state == .unavailable {
+            face.intent = .unclear       // heard nothing usable: the keys still work
+        }
+        voice = face
+        publish()
+    }
+
+    /// PipCore answers the words for this exact review. Only a key or a click can approve.
+    private func instructed(_ note: Instruction) {
+        guard stage == .review, let batch, let shown = run else { return }
+        Task {
+            let reply = await batch.respond(to: note, today: DayDate(date: Date()))
+            guard self.stage == .review, self.run?.id == shown.id else { return }
+            switch reply {
+            case .explanation:
+                self.understood = nil
+                self.whyPinned = true                     // the why lines say it
+            case .confirmManually:
+                self.understood = (.unclear, "Press \(PillKey.yes.label) to confirm")
+            case .review(let revised):
+                // A new review with a new id. The old approval is gone; the values open so the
+                // change can be read before the key or a click.
+                self.run = revised
+                self.understood = revised.needsClarification ? (.unclear, nil) : nil
+                self.whyPinned = true
+                self.input?.show(.table(revised.id))
+            case .stopped:
+                return self.leave(finished: false)       // the engine dropped the review
+            case .pending, .stale, .unavailable:
+                self.understood = (.unclear, nil)
+            }
+            if let status = self.input?.status { self.heard(status) } else { self.publish() }
+        }
+    }
+
     // MARK: The run
 
     private func progressed(_ progress: TableRun) {
@@ -210,6 +296,9 @@ final class TableRoutine {
         run = nil
         note = nil
         batch = nil
+        input?.show(nil)
+        voice = nil
+        understood = nil
         hovering = false
         whyPinned = false
         wavedOff = false
@@ -243,6 +332,7 @@ final class TableRoutine {
             var look = PillLook(run.face)
             // The engine always carries the why lines; the pill opens them on hover or the why key.
             if stage != .review || !(whyPinned || hovering) { look.why = nil }
+            if stage == .review { look.voice = voice }
             return look
         }
     }

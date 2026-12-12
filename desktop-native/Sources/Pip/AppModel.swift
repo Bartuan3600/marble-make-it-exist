@@ -61,6 +61,7 @@ final class AppModel {
         didSet {
             guard listenAfterOffers != oldValue else { return }
             UserDefaults.standard.set(listenAfterOffers, forKey: VoiceSetting.listenAfterOffersKey)
+            tableRoutine.input?.listenAfterOffers = listenAfterOffers
         }
     }
 
@@ -152,13 +153,24 @@ final class AppModel {
         }
         // PREVIEW: only the voice demo answers the talk chip and the talk key. The real pill has
         // no mic chip until PipCore carries the voice fields; then this goes to the driver.
-        pill.scene.onTalk = { [weak self] event in self?.routineOnScreen?.talk(event) }
+        pill.scene.onTalk = { [weak self] event in
+            guard let self else { return }
+            switch self.owner {
+            case .demo(let demo): demo.talk(event)
+            case .table: self.tableRoutine.talk(event)
+            case .machine: break
+            }
+        }
         hotKeys.onKey = { [weak self] key, pressed in
             guard let self else { return }
             if key == .speak {
                 // The one key that is held: down starts listening, up ends it.
                 Log.write("key speak \(pressed ? "down" : "up")")
-                self.routineOnScreen?.talk(pressed ? .press : .release)
+                switch self.owner {
+                case .demo(let demo): demo.talk(pressed ? .press : .release)
+                case .table: self.tableRoutine.talk(pressed ? .press : .release)
+                case .machine: break
+                }
                 return
             }
             guard pressed else { return }
@@ -175,7 +187,8 @@ final class AppModel {
             case .table:
                 switch key {
                 case .yes: self.tableRoutine.accept()
-                case .waveOff: self.tableRoutine.waveOff()
+                case .waveOff:
+                    if self.tableRoutine.isTalking { self.tableRoutine.talk(.cancel) } else { self.tableRoutine.waveOff() }
                 case .why: self.tableRoutine.toggleWhy()
                 case .speak: break
                 }
@@ -194,6 +207,11 @@ final class AppModel {
         routineDemo?.listensAfterOffers = { [weak self] in self?.listenAfterOffers ?? true }
         tableRoutine.onChange = { [weak self] look, nod in self?.tableChanged(look, nod: nod) }
         tableRoutine.mayShow = { [weak self] in self?.routineOnScreen == nil }
+        // PipCore's voice input. MacVoice asks for nothing: without granted microphone and speech
+        // access it is unavailable and the table pill has no mic chip.
+        let input = OfferInput(voice: MacVoice())
+        input.listenAfterOffers = listenAfterOffers
+        tableRoutine.input = input
         tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments) ?? NumbersSource.make(),
                               routine: tableRoutine)
         if watching { tables?.start() }
