@@ -34,6 +34,10 @@ struct PillLook: Equatable {
     var confidence: BlueprintConfidence? = nil
     /// The look at the result after a run: checking, fixing with mouse and keys, checked.
     var review: CompletionReviewState? = nil
+    /// Teach Eti: the click-to-talk mic for spoken improvements. nil: no such mic on this pill.
+    var teachVoice: TeachVoiceLook? = nil
+    /// Teach Eti: spoken improvements saved for this routine, as note chips on the card.
+    var refinements: [String] = []
 
     init(text: String, accessory: Accessory, dog: DogState, demo: Bool, why: WhyLook? = nil,
          clickAccepts: Bool = false, routine: RoutineLook? = nil, voice: VoiceFace? = nil) {

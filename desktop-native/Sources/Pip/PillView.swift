@@ -27,6 +27,8 @@ final class PillScene {
     var onTalk: (TalkEvent) -> Void = { _ in }
     /// The Done chip on the recording pill (Teach Eti).
     var onTeachDone: () -> Void = {}
+    /// The click-to-talk mic on a Teach Eti pill: click to listen, click again to stop and save.
+    var onTeachMic: () -> Void = {}
     /// The mouse holds the talk chip down. The panel keeps the mouse until it lets go, so the
     /// release is never lost when the pointer leaves the pill.
     var pressing = false
@@ -84,7 +86,8 @@ struct PillRootView: View {
                             RoutineCardView(routine: routine, why: face.why, proposes: face.proposes, runs: face.runs,
                                             changed: face.valuesChanged, answered: face.answered,
                                             solid: solid, strong: contrast == .increased,
-                                            confidence: face.confidence, review: face.review)
+                                            confidence: face.confidence, review: face.review,
+                                            refinements: face.refinements)
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scene.cardFrame = $0 }
                                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
                         } else if let why = face.why {
@@ -230,6 +233,11 @@ struct PillLabel: View {
                     .padding(.trailing, -2)
                     .transition(.opacity)
             }
+            if let teachVoice = face.teachVoice {
+                TeachMicButton(voice: teachVoice, strong: strong, onClick: scene.onTeachMic)
+                    .padding(.trailing, -2)
+                    .transition(.opacity)
+            }
             line
             // No visible "Demo" tag (Kai, 12 Dec): demo runs are named in the window and the pitch instead.
             if let teach = face.teach {
@@ -304,7 +312,7 @@ struct PillLabel: View {
             }
             }   // if let teach
         }
-        .padding(.leading, face.mic == .none ? 18 : 9)
+        .padding(.leading, face.mic == .none && face.teachVoice == nil ? 9 + 9 : 9)
         .padding(.trailing, 8)
         .frame(height: PillMetrics.pillHeight)
         .animation(Theme.fade, value: face.mic == .none)

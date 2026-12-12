@@ -24,6 +24,8 @@ struct RoutineCardView: View {
     var confidence: BlueprintConfidence? = nil
     /// Teach Eti: the look at the result after the run, as the card's last line.
     var review: CompletionReviewState? = nil
+    /// Teach Eti: spoken improvements ("skip rows under €100"), as warm note chips at the bottom.
+    var refinements: [String] = []
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -58,6 +60,10 @@ struct RoutineCardView: View {
                 ReviewLine(state: review, strong: strong)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
             }
+            if !refinements.isEmpty {
+                RefinementNotes(notes: refinements)
+                    .transition(.opacity)
+            }
         }
         .foregroundStyle(Theme.ink)
         .padding(.horizontal, 16)
@@ -67,6 +73,7 @@ struct RoutineCardView: View {
         .animation(Theme.fade, value: routine.items.map(\.state))
         .animation(Theme.fade, value: runs)
         .animation(Theme.fade, value: review)
+        .animation(Theme.fade, value: refinements)
     }
 
     // MARK: Items on screen

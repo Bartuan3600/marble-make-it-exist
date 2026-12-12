@@ -243,6 +243,16 @@ extension CompletionReviewState: Codable {
     }
 }
 
+/// The click-to-talk mic on a Teach Eti offer or review pill. Voice never starts by itself.
+struct TeachVoiceLook: Equatable, Sendable {
+    /// The mic is on: the chip shows a live wave. A second click stops it and saves what was said.
+    var listening: Bool
+    /// Stopped, waiting for the last words.
+    var settling: Bool
+    /// How loud the voice is, 0 to 1.
+    var level: Double
+}
+
 /// What the floating pill shows while Eti records: the steps so far and the apps in use.
 struct TeachPillLook: Equatable, Sendable {
     var steps: Int
@@ -392,6 +402,16 @@ final class TeachEtiModel {
     var whyOpen = false
     /// The pill belongs to Teach Eti right now: its clicks come here, not to the mail or table routine.
     private(set) var ownsPill = false
+    /// Spoken improvements and corrections for this routine, oldest first ("skip rows under €100").
+    /// Shown as note chips on the card; kept when the pill leaves, cleared by a new recording.
+    var refinements: [String] = []
+    /// The mic is on because the person clicked it.
+    private(set) var voiceListening = false
+    /// Stopped, waiting for the recognizer's last words.
+    private(set) var voiceSettling = false
+    /// The words heard so far in this click-to-talk.
+    private(set) var voiceHeard = ""
+    private(set) var voiceLevel = 0.0
 
     /// Draws a look on the pill (nil: hide it). Second value: the dog nods once. Set by AppModel.
     @ObservationIgnored var onPill: (PillLook?, Bool) -> Void = { _, _ in }
@@ -399,17 +419,134 @@ final class TeachEtiModel {
     @ObservationIgnored var live = false
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var script: Task<Void, Never>?
+    /// Counts up for every click-to-talk; a late result of an older one is dropped.
+    @ObservationIgnored private var voiceRun = 0
+    /// The pill look Teach Eti drew last, so a voice change can draw it again.
+    @ObservationIgnored private var lastLook: PillLook?
+    /// PipCore's on-device speech (MacVoice). Made on the first mic click only; never listens by itself.
+    @ObservationIgnored private var speech: (any LocalVoice)?
+
+    /// A spoken improvement was saved. Maxi's backend reads it here and updates the blueprint.
+    @ObservationIgnored var onVoiceImprovement: ((String) -> Void)?
+    /// Another routine holds the microphone right now (mail offer, table review): the click does nothing.
+    @ObservationIgnored var micBusy: () -> Bool = { false }
 
     init() {}
+
+    // MARK: Click-to-talk improvements (never automatic)
+
+    /// The mic chip is on the pill: a Teach Eti offer, or a review after the run.
+    var voiceOffered: Bool {
+        guard ownsPill, !session.isRecording, confidence != nil else { return false }
+        if review == .idle { return script == nil }
+        return true
+    }
+
+    /// The mic button on the Teach Eti pill: first click listens, second click stops and saves the improvement.
+    func toggleVoice() {
+        if voiceListening { stopVoice() } else if !voiceSettling { startVoice() }
+    }
+
+    private func startVoice() {
+        guard voiceOffered, !micBusy() else { return }
+        if speech == nil { speech = MacVoice() }
+        guard let speech else { return }
+        guard speech.isAvailable else {
+            // Not allowed (yet): ask once through macOS's own prompts. Listening starts only on the next click.
+            if speech.canAskForAccess { speech.askForAccess {} }
+            return
+        }
+        voiceRun += 1
+        let run = voiceRun
+        speech.onPreview = { [weak self] preview in
+            guard let self, self.voiceRun == run, self.voiceListening || self.voiceSettling else { return }
+            switch preview {
+            case .level(let level): self.voiceLevel = level
+            case .partial(let words): self.voiceHeard = words
+            }
+            self.redraw()
+        }
+        let started = speech.begin { [weak self] words in
+            guard let self, self.voiceRun == run else { return }
+            self.finishVoice(words)
+        }
+        guard started else { return }
+        voiceListening = true
+        voiceSettling = false
+        voiceHeard = ""
+        voiceLevel = 0
+        redraw()
+    }
+
+    private func stopVoice() {
+        guard voiceListening else { return }
+        voiceListening = false
+        voiceSettling = true
+        redraw()
+        speech?.end()
+    }
+
+    /// Throws away what is being said (the pill leaves, another answer comes).
+    func cancelVoice() {
+        guard voiceListening || voiceSettling else { return }
+        voiceRun += 1
+        speech?.cancel()
+        voiceListening = false
+        voiceSettling = false
+        voiceHeard = ""
+        redraw()
+    }
+
+    private func finishVoice(_ words: String?) {
+        let text = (words ?? voiceHeard).trimmingCharacters(in: .whitespacesAndNewlines)
+        voiceListening = false
+        voiceSettling = false
+        voiceHeard = ""
+        voiceLevel = 0
+        if !text.isEmpty {
+            refinements.append(text)
+            onVoiceImprovement?(text)
+        }
+        redraw()
+    }
+
+    /// Draws the current Teach Eti pill again (after a voice change).
+    private func redraw() {
+        guard ownsPill, var look = lastLook else { return }
+        look = decorate(look)
+        lastLook = look
+        onPill(look, false)
+    }
+
+    /// Adds the mic chip, the heard words and nothing else to a Teach Eti look.
+    private func decorate(_ look: PillLook) -> PillLook {
+        var look = look
+        look.refinements = refinements
+        guard voiceOffered else { look.teachVoice = nil; return look }
+        look.teachVoice = TeachVoiceLook(listening: voiceListening, settling: voiceSettling, level: voiceLevel)
+        if (voiceListening || voiceSettling), !voiceHeard.isEmpty {
+            // The existing heard-words line: quiet, in quotes. micAvailable stays false, so the
+            // hold-to-talk chip of the mail and table offers never appears here.
+            look.voice = VoiceFace(listening: false, level: voiceLevel, listenEndsAt: nil,
+                                   heard: voiceHeard.isEmpty ? nil : voiceHeard, heardFinal: voiceSettling,
+                                   micAvailable: false)
+        } else {
+            look.voice = nil
+        }
+        return look
+    }
+
 
     // MARK: Recording
 
     func startRecording(_ scenario: TeachEtiDemoFixtures.Scenario? = nil) {
         guard !session.isRecording else { return }
+        cancelVoice()
         if let scenario { self.scenario = scenario }
         stopScript()
         review = .idle
         confidence = nil
+        refinements = []
         session = TeachRecordingSession(isRecording: true, elapsedSeconds: 0,
                                         activeApps: TeachEtiDemoFixtures.apps(self.scenario), capturedSteps: [],
                                         blueprintName: self.scenario.title)
@@ -448,7 +585,7 @@ final class TeachEtiModel {
         let look = PillLook(text: "Saved · \(session.stepsLine.replacingOccurrences(of: "Recording · ", with: ""))",
                             accessory: .none, dog: .done, demo: true)
         ownsPill = true
-        onPill(look, true)
+        present(look, nod: true)
         later(1.6) { [weak self] in self?.hidePill() }
     }
 
@@ -484,6 +621,7 @@ final class TeachEtiModel {
 
     /// Yes on the offer (click or ⌃⏎).
     func accept() {
+        cancelVoice()
         guard confidence != nil, let start = routine, review == .idle, script == nil else { return }
         let scenario = self.scenario
         whyOpen = false
@@ -516,6 +654,7 @@ final class TeachEtiModel {
 
     /// No, × or Stop.
     func waveOff() {
+        cancelVoice()
         stopScript()
         review = .idle
         confidence = nil
@@ -524,9 +663,10 @@ final class TeachEtiModel {
     }
 
     func undo() {
+        cancelVoice()
         stopScript()
         review = .idle
-        onPill(PillLook(text: "Taken back", accessory: .none, dog: .leaving, demo: true), false)
+        present(PillLook(text: "Taken back", accessory: .none, dog: .leaving, demo: true), nod: false)
         later(1.2) { [weak self] in self?.waveOff() }
     }
 
@@ -575,13 +715,13 @@ final class TeachEtiModel {
 
     private func showRecordingPill() {
         ownsPill = true
-        onPill(Self.recordingLook(session), false)
+        present(Self.recordingLook(session), nod: false)
     }
 
     private func showOffer() {
         guard let confidence, let routine else { return hidePill() }
         ownsPill = true
-        onPill(Self.offerLook(confidence, routine: routine, why: whyOpen), false)
+        present(Self.offerLook(confidence, routine: routine, why: whyOpen), nod: false)
     }
 
     private func showRun(step: Int, of count: Int, nod: Bool) {
@@ -590,18 +730,28 @@ final class TeachEtiModel {
         var look = PillLook(text: "Row \(step) of \(count)", accessory: .progress(step: step, of: count, stop: false),
                             dog: .working, demo: true, routine: routine)
         look.confidence = confidence
-        onPill(look, nod)
+        present(look, nod: nod)
     }
 
     private func showReview() {
         ownsPill = true
-        onPill(Self.reviewLook(review, routine: routine, confidence: confidence), false)
+        present(Self.reviewLook(review, routine: routine, confidence: confidence), nod: false)
     }
 
     private func hidePill() {
         guard ownsPill else { return }
+        cancelVoice()
         ownsPill = false
+        lastLook = nil
         onPill(nil, false)
+    }
+
+    /// Draws a Teach Eti look, with the click-to-talk mic where it belongs.
+    private func present(_ look: PillLook?, nod: Bool) {
+        guard let look else { lastLook = nil; return onPill(nil, nod) }
+        let shown = decorate(look)
+        lastLook = shown
+        onPill(shown, nod)
     }
 
     private func stopScript() {
