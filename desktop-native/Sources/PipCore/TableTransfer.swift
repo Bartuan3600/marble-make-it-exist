@@ -112,13 +112,22 @@ private struct CopyPattern {
 /// A preview of the exact cells in a reviewed table batch. A preview grants no write permission.
 /// Values are ordered by the columns in this table. Missing provenance stays absent.
 public struct TablePreview: Equatable, Sendable {
-    public struct Row: Equatable, Sendable {
+    public struct Row: Equatable, Identifiable, Sendable {
         public enum State: Equatable, Sendable { case pending, written, verified, failed }
         public internal(set) var state: State = .pending
         public let caseID: String
         public let label: String
         public let range: String
         public let values: [String]
+        public var id: String { caseID + " " + range }
+
+        public init(caseID: String, label: String, range: String, values: [String], state: State = .pending) {
+            self.caseID = caseID
+            self.label = label
+            self.range = range
+            self.values = values
+            self.state = state
+        }
     }
 
     public let destination: String
@@ -128,6 +137,15 @@ public struct TablePreview: Equatable, Sendable {
     public var verifiedCount: Int { rows.filter { $0.state == .verified }.count }
     public internal(set) var elapsedMS: Int?
     public var remainingCount: Int { rows.count - verifiedCount }
+
+    public init(destination: String, rows: [Row], learnedFrom: [String] = [],
+                verifiedRunCount: Int? = nil, elapsedMS: Int? = nil) {
+        self.destination = destination
+        self.rows = rows
+        self.learnedFrom = learnedFrom
+        self.verifiedRunCount = verifiedRunCount
+        self.elapsedMS = elapsedMS
+    }
 }
 
 public struct TableRun: Equatable, Sendable {
@@ -217,6 +235,12 @@ public actor TableBatch {
         original = nil
         run.phase = .dismissed
         return run
+    }
+
+    /// Keep a delayed key or button event attached to the run the person saw.
+    public func stop(_ id: TableRun.ID) {
+        guard current?.id == id else { return }
+        stop()
     }
 
     /// Call on user intervention or a change of source while a run is pending.
