@@ -310,7 +310,7 @@ private struct CopyPattern {
             case .unclear: left.append(.init(caseID: id, unclear: true))
             }
         }
-        guard !remaining.isEmpty, remaining.count <= room else { return nil }
+        guard !remaining.isEmpty || !left.isEmpty, remaining.count <= room else { return nil }
         var rows: [TablePreview.Row] = []
         for (i, input) in remaining.enumerated() {
             let values = mapping.map { input[$0] }
@@ -572,7 +572,14 @@ public actor TableBatch {
     private var mapping: [TablePreview.Column]? { matched?.saved?.columns ?? fallbackMapping }
     private var beforeRule: TablePreview?
     /// The tables of a known offer the person stopped or undid. They are not offered again as they are.
-    private var quiet: (table: TableState, source: TableState)?
+    private var quiet = TableQuietSnapshot()
+    private var once: AmountLimit?
+    /// A non-actionable receipt for the most recent request. Never an empty offer.
+    public private(set) var nothingLeftSummary: String?
+
+    public func inheritQuiet(from previous: TableBatch) async {
+        quiet = await previous.quiet
+    }
     private var original: TableState?
     private var inputs: TableState?
     private var first = 0
@@ -626,6 +633,7 @@ public actor TableBatch {
     public func prepare() -> TableRun? { review(requireNewRow: false) }
 
     private func review(requireNewRow: Bool) -> TableRun? {
+        nothingLeftSummary = nil
         guard current == nil || current?.phase == .review else { return nil }
         guard let base = try? table.read(), let data = try? source.read() else {
             original = nil
@@ -641,13 +649,14 @@ public actor TableBatch {
         if current != nil, previous == base, sameInput, matched == match { return nil }
         matched = match
         beforeRule = nil
+        once = nil
         current = nil
         original = base
         inputs = data
         guard dismissedOn != today(), let filters = filters(),
               let pattern = pattern(data, base, limit: filters.limit, names: filters.names) else { return nil }
         if mapping != nil {
-            if requireNewRow, let quiet, quiet == (base, data) { return nil }
+            if requireNewRow, quiet.matches(base, data) { return nil }
         } else if requireNewRow {
             // The row the person just finished (a table) or just started (a form) is the only change.
             let typed = pattern.completing ? pattern.first : pattern.first - 1
@@ -666,6 +675,11 @@ public actor TableBatch {
         preview.limit = filters.limit
         preview.routineTables = tables
         preview.fromRoutine = matched?.saved?.name
+        guard !preview.rows.isEmpty else {
+            nothingLeftSummary = preview.skippedSummary
+            quiet.remember(base, data)
+            return nil
+        }
         let run = TableRun(id: TableRun.ID(), phase: .review, preview: preview, example: pattern.example, isKnown: mapping != nil)
         current = run
         return run
@@ -674,6 +688,12 @@ public actor TableBatch {
     /// Intersect saved exclusions with the app's original guardrails. Never convert currencies.
     private func filters(adding text: String? = nil) -> (limit: AmountLimit?, names: [String])? {
         var bound = limit()
+        if let once {
+            if let old = bound {
+                if let a = old.unit, let b = once.unit, a != b { return nil }
+                bound = AmountLimit(unit: old.unit ?? once.unit, value: min(old.value, once.value))
+            } else { bound = once }
+        }
         var exclusions = names()
         for rule in (matched?.rules ?? []) + [text].compactMap({ $0 }) {
             let exclusion = SavedRoutineBook.exclusion(rule)
@@ -754,10 +774,23 @@ public actor TableBatch {
         return updated
     }
 
+    /// A one-off spoken exclusion applies to the current review only. Never persist it
+    /// or let a subsequent saved rule widen the review beyond this bound.
+    public func applyOnce(_ amount: AmountLimit, for id: TableRun.ID) -> TableRun? {
+        nothingLeftSummary = nil
+        guard pendingReviewID == id, beforeRule == nil else { return nil }
+        if let old = once {
+            if let a = old.unit, let b = amount.unit, a != b { stop(); return nil }
+            once = AmountLimit(unit: old.unit ?? amount.unit, value: min(old.value, amount.value))
+        } else { once = amount }
+        return applyLimit(id)
+    }
+
     /// Apply the saved limit (or its removal) to the offer on screen, and consume the old approval ID.
     /// Rows the person already took out by voice stay out. nil: no row is left to offer, and the
     /// review has ended. Recheck both tables before refreshing and again before every write.
     public func applyLimit(_ id: TableRun.ID) -> TableRun? {
+        nothingLeftSummary = nil
         guard let run = current, run.id == id, run.phase == .review, let original, let inputs else { return nil }
         let prior = beforeRule ?? run.preview
         beforeRule = nil
@@ -780,7 +813,11 @@ public actor TableBatch {
                                       range: TablePreview.range(first + preview.rows.count, width: preview.headers.count),
                                       values: shown[row.caseID]?.values ?? row.values))
         }
-        guard !preview.rows.isEmpty else { stop(); return nil }
+        guard !preview.rows.isEmpty else {
+            nothingLeftSummary = preview.skippedSummary
+            stop()
+            return nil
+        }
         let updated = TableRun(id: .init(), phase: .review, preview: preview, example: run.example, isKnown: run.isKnown)
         current = updated
         return updated
@@ -805,7 +842,7 @@ public actor TableBatch {
     public func stop() {
         stopRequested = true
         if current?.phase == .review {
-            if let original, let inputs { quiet = (original, inputs) }
+            if let original, let inputs { quiet.remember(original, inputs) }
             current = nil
             original = nil
         }
@@ -854,6 +891,7 @@ public actor TableBatch {
             run.preview.elapsedMS = Int(time.seconds * 1000 + time.attoseconds / 1_000_000_000_000_000)
             run.phase = .done
         }
+        quiet.remember(expected, inputs)
         current = run
         return run
     }
@@ -877,7 +915,7 @@ public actor TableBatch {
                 if live.numbers?.isEmpty == true { live.numbers = nil }
                 guard after == live else { throw TableError.changed }
             }
-            if let inputs { quiet = (live, inputs) }
+            if let inputs { quiet.remember(live, inputs) }
             current = nil
             original = nil
             return .removed
