@@ -11,6 +11,7 @@ work=$(mktemp -d /private/tmp/Etc-Numbers.XXXXXXXX)
 echo "Compiling the table check in $work"
 xcrun swiftc -parse-as-library -swift-version 6 -strict-concurrency=complete \
     -module-cache-path "$work/cache" Sources/PipCore/TableTransfer.swift \
+    Sources/PipCore/TableMemory.swift Sources/PipCore/TableChange.swift \
     Sources/PipCore/NumbersDocument.swift Tests/NumbersCheck.swift -o "$work/check"
 
 echo "This creates one fictional workbook. No Mail, Reminders or microphone."

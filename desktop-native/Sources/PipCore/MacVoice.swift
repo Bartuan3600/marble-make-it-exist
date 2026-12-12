@@ -9,6 +9,44 @@ import Speech
 /// (on-device, volatile and final results), when the US English model is installed on this Mac.
 /// Otherwise `SFSpeechRecognizer` with partial results, on-device when the Mac supports it.
 @MainActor public final class MacVoice: NSObject, LocalVoice, AVSpeechSynthesizerDelegate {
+    // A previous macOS grant is not consent to use voice in this app. This also covers
+    // push-to-talk, teaching and any new capture sites outside the listening pill.
+    private nonisolated static let consentKey = "etiVoiceConsent"
+    private static let instances = NSHashTable<MacVoice>.weakObjects()
+    public static var microphoneEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: consentKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: consentKey)
+            if !newValue { instances.allObjects.forEach { $0.cancel() } }
+        }
+    }
+
+    public enum ModelResult: String, Sendable {
+        case ready, consentOff, unsupported, localeUnavailable, installUnavailable, installFailed, formatUnavailable
+    }
+
+    /// The app logs only a closed reason and numeric OS code, never NSError details or audio.
+    public static var onDiagnostic: ((OfferInput.Diagnostic, Int?) -> Void)?
+    private static var prepared: (locale: Locale, format: AVAudioFormat)?
+    private static var preparation: Task<ModelResult, Never>?
+    public static var modelReady: Bool { prepared != nil }
+
+    /// Called only from an explicit voice setup action. No capture starts here.
+    public static func prepareModel() async -> ModelResult {
+        guard microphoneEnabled else { return .consentOff }
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) {
+            if let preparation { return await preparation.value }
+            let work = Task { @MainActor in await installModel() }
+            preparation = work
+            let result = await work.value
+            preparation = nil
+            return result
+        }
+        #endif
+        return .unsupported
+    }
+
     private nonisolated static let language = Locale(identifier: "en-US")
     private let speaker = AVSpeechSynthesizer()
     private var spoken: (AVSpeechUtterance, @MainActor @Sendable () -> Void)?
@@ -30,7 +68,7 @@ import Speech
     public var engineName: String { analyzerSetup == nil ? "SFSpeechRecognizer" : "SpeechAnalyzer" }
 
     private var permitted: Bool {
-        AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        Self.microphoneEnabled && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
             && SFSpeechRecognizer.authorizationStatus() == .authorized
     }
 
@@ -40,6 +78,22 @@ import Speech
     }
 
     public var isAvailable: Bool { permitted && (analyzerSetup != nil || permittedRecognizer != nil) }
+    public private(set) var lastCaptureFailure: OfferInput.Diagnostic?
+
+    public var unavailableReason: OfferInput.Diagnostic {
+        guard Self.microphoneEnabled else { return .consentOff }
+        guard Self.usageTextsPresent else { return .usageTextMissing }
+        let mic = AVCaptureDevice.authorizationStatus(for: .audio)
+        let speech = SFSpeechRecognizer.authorizationStatus()
+        if mic == .denied { return .micDenied }
+        if speech == .denied { return .speechDenied }
+        if mic == .restricted { return .micRestricted }
+        if speech == .restricted { return .speechRestricted }
+        if mic == .notDetermined { return .micNotAsked }
+        if speech == .notDetermined { return .speechNotAsked }
+        guard SFSpeechRecognizer(locale: Self.language) != nil else { return .localeUnavailable }
+        return .recognizerUnavailable
+    }
 
     #if compiler(>=6.2)
     @available(macOS 26, *)
@@ -48,17 +102,59 @@ import Speech
                           attributeOptions: [.transcriptionConfidence])
     }
 
-    /// Looks for an installed on-device model. Asks nothing and downloads nothing.
+    @available(macOS 26, *)
+    private static func installModel() async -> ModelResult {
+        guard SpeechTranscriber.isAvailable else { return .unsupported }
+        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: language) else {
+            return .localeUnavailable
+        }
+        let module = transcriber(locale)
+        if !(await installed(locale)) {
+            do {
+                guard microphoneEnabled else { return .consentOff }
+                if let request = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
+                    guard microphoneEnabled else { return .consentOff }
+                    onDiagnostic?(.installingVoiceModel, nil)
+                    try await request.downloadAndInstall()
+                }
+            } catch {
+                onDiagnostic?(.modelInstallFailed, (error as NSError).code)
+                return .installFailed
+            }
+            guard await installed(locale) else { return .installUnavailable }
+        }
+        guard microphoneEnabled else { return .consentOff }
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]) else {
+            return .formatUnavailable
+        }
+        guard microphoneEnabled else { return .consentOff }
+        publish(locale, format)
+        onDiagnostic?(.modelReady, nil)
+        return .ready
+    }
+
+    @available(macOS 26, *)
+    private static func installed(_ locale: Locale) async -> Bool {
+        let locales = await SpeechTranscriber.installedLocales
+        return locales.contains { $0.identifier(.bcp47) == locale.identifier(.bcp47) }
+    }
+
+    private static func publish(_ locale: Locale, _ format: AVAudioFormat) {
+        prepared = (locale, format)
+        for instance in instances.allObjects { instance.analyzerSetup = prepared }
+    }
+
+    /// Startup is a read-only check. Only prepareModel() may request an asset.
     @available(macOS 26, *)
     private func lookForAnalyzer() {
-        Task { [weak self] in
+        if let setup = Self.prepared { analyzerSetup = setup; return }
+        Task {
             guard SpeechTranscriber.isAvailable,
-                  let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Self.language) else { return }
-            let installed = await SpeechTranscriber.installedLocales
-            guard installed.contains(where: { $0.identifier(.bcp47) == locale.identifier(.bcp47) }),
+                  let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Self.language),
+                  await Self.installed(locale),
                   let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [Self.transcriber(locale)])
             else { return }
-            self?.analyzerSetup = (locale, format)
+            Self.publish(locale, format)
         }
     }
 
@@ -72,7 +168,7 @@ import Speech
 
     /// Both answers are still open, or one is yes and the other open. A no or a restriction: never again.
     public var canAskForAccess: Bool {
-        guard Self.usageTextsPresent else { return false }   // without them macOS ends the app
+        guard Self.microphoneEnabled, Self.usageTextsPresent else { return false }   // without them macOS ends the app
         let speech = SFSpeechRecognizer.authorizationStatus()
         let mic = AVCaptureDevice.authorizationStatus(for: .audio)
         guard [.authorized, .notDetermined].contains(speech), [.authorized, .notDetermined].contains(mic) else { return false }
@@ -83,6 +179,7 @@ import Speech
     private static var waiting: [@MainActor @Sendable () -> Void] = []
 
     public func askForAccess(_ done: @escaping @MainActor @Sendable () -> Void) {
+        guard Self.microphoneEnabled else { done(); return }
         Self.waiting.append(done)
         guard Self.waiting.count == 1 else { return }
         Task { @MainActor in
@@ -95,6 +192,7 @@ import Speech
 
     public override init() {
         super.init()
+        Self.instances.add(self)
         speaker.delegate = self
         #if compiler(>=6.2)
         if #available(macOS 26, *) { lookForAnalyzer() }
@@ -105,14 +203,14 @@ import Speech
     /// The first capture after a grant is a new one, so audio never starts on a permission reply.
     /// Nonisolated: macOS answers on its own queue.
     public nonisolated static func requestAccess() async -> Bool {
-        guard usageTextsPresent, SFSpeechRecognizer(locale: language) != nil else { return false }
+        guard UserDefaults.standard.bool(forKey: consentKey), usageTextsPresent, SFSpeechRecognizer(locale: language) != nil else { return false }
         var speech = SFSpeechRecognizer.authorizationStatus()
         if speech == .notDetermined {
             speech = await withCheckedContinuation { continuation in
                 SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
             }
         }
-        guard speech == .authorized else { return false }
+        guard speech == .authorized, UserDefaults.standard.bool(forKey: consentKey) else { return false }
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: return true
         case .notDetermined: return await AVCaptureDevice.requestAccess(for: .audio)
@@ -145,11 +243,15 @@ import Speech
 
     public func begin(_ result: @escaping @MainActor @Sendable (String?) -> Void) -> Bool {
         cancel()
-        guard permitted else { return false }
+        lastCaptureFailure = nil
+        guard permitted else { lastCaptureFailure = unavailableReason; return false }
         let engine = AVAudioEngine()
         let node = engine.inputNode
         let format = node.outputFormat(forBus: 0)
-        guard format.channelCount > 0, format.sampleRate > 0 else { return false }
+        guard format.channelCount > 0, format.sampleRate > 0 else {
+            lastCaptureFailure = .inputUnavailable
+            return false
+        }
         let id = UUID()
         capture = id
         var selected: (@Sendable (AVAudioPCMBuffer) -> Void)?
@@ -164,6 +266,7 @@ import Speech
             sink = startRecognizer(id, recognizer, result)
         } else {
             capture = nil
+            lastCaptureFailure = unavailableReason
             return false
         }
         do {
@@ -173,8 +276,11 @@ import Speech
             }
             self.engine = engine
             try engine.start()
+            Self.onDiagnostic?(selected == nil ? .usingRecognizer : .usingAnalyzer, nil)
             return true
         } catch {
+            lastCaptureFailure = .engineStartFailed
+            Self.onDiagnostic?(.engineStartFailed, (error as NSError).code)
             cancel()
             return false
         }
@@ -198,7 +304,8 @@ import Speech
             Task { await analyzer.cancelAndFinishNow() }
         }
         results = Task { [weak self] in
-            var settled = "", live = "", sure = [Double](), failed = false
+            var settled = "", live = "", sure = [Double]()
+            var failureCode: Int?
             do {
                 try await analyzer.start(inputSequence: stream)
                 for try await part in transcriber.results {
@@ -215,12 +322,22 @@ import Speech
                     if !shown.isEmpty { self.onPreview?(.partial(shown)) }
                 }
             } catch {
-                failed = true
+                failureCode = (error as NSError).code
             }
             guard let self, self.capture == id else { return }
             let text = settled.trimmingCharacters(in: .whitespaces)
+            if let failureCode {
+                Self.onDiagnostic?(.analyzerFailed, failureCode)
+                self.lastCaptureFailure = .analyzerFailed
+                // Avoid repeating a failed analyzer session on the next bounded retry.
+                self.analyzerSetup = nil
+            } else if text.isEmpty {
+                Self.onDiagnostic?(.analyzerEndedEmpty, nil)
+            } else if !TranscriptCheck.accepts(sure) {
+                Self.onDiagnostic?(.analyzerUncertain, nil)
+            }
             self.cancel()
-            result(!failed && !text.isEmpty && TranscriptCheck.accepts(sure) ? text : nil)
+            result(failureCode == nil && !text.isEmpty && TranscriptCheck.accepts(sure) ? text : nil)
         }
         return { buffer in
             if let converted = Self.convert(buffer, with: converter, to: target) { input.yield(AnalyzerInput(buffer: converted)) }
@@ -249,9 +366,16 @@ import Speech
             }
             let segments = transcript?.segments ?? []
             let good = !segments.isEmpty && TranscriptCheck.accepts(segments.map { Double($0.confidence) })
-            let value = error == nil && good ? transcript?.formattedString : nil
+            let failureCode = error.map { ($0 as NSError).code }
+            let value = failureCode == nil && good ? transcript?.formattedString : nil
             Task { @MainActor in
                 guard let self, self.capture == id else { return }
+                if let failureCode {
+                    Self.onDiagnostic?(.recognizerFailed, failureCode)
+                    self.lastCaptureFailure = .recognizerFailed
+                } else if value?.isEmpty != false {
+                    Self.onDiagnostic?(.recognizerEndedEmpty, nil)
+                }
                 self.cancel()
                 result(value)
             }

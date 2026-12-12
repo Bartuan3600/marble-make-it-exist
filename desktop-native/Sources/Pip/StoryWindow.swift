@@ -93,7 +93,7 @@ struct RoutinesView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     PanelTitle("Eti can do now")
                     RoutineSwitches(model: model, detailed: true)
-                    Quiet("What is off makes no offers. Eti never acts without your yes.")
+                    Quiet("Saved Numbers routines can run automatically after 3 verified runs. You can turn this off below.")
                     HStack {
                         PanelTitle("Learned from you")
                         Spacer(minLength: 8)
@@ -115,6 +115,7 @@ struct RoutinesView: View {
                         .accessibilityLabel("Add a routine by showing Eti")
                     }
                     .padding(.top, 14)
+                    SavedNumbersList(model: model)
                     LearnedRoutines(model: model)
                     HabitList(model: model).padding(.top, 14)
                 }
@@ -343,7 +344,7 @@ private struct RoutineSwitches: View {
                             .buttonStyle(.plain)
                             .font(Theme.small(.semibold))
                     } else {
-                        Text(model.isPaused(kind) ? "Off" : "Always asks first").font(Theme.small(.medium))
+                        Text(model.isPaused(kind) ? "Off" : (kind == .tableFill ? "See each saved routine below" : "Always asks first")).font(Theme.small(.medium))
                     }
                 }
                 .padding(16)
@@ -492,8 +493,8 @@ private struct LearnedRoutines: View {
                 Rectangle().fill(Theme.line).frame(height: 1)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(model.learnedRoutines.isEmpty ? "Teach Eti your first one" : "Teach Eti another one").font(Theme.body(.semibold))
-                Quiet("Do the first one yourself, for example one row in Numbers. Eti sees how and offers the rest. Say yes, and it’s listed here.")
+                Text(model.learnedRoutines.isEmpty && model.savedNumbers.isEmpty ? "Teach Eti your first one" : "Teach Eti another one").font(Theme.body(.semibold))
+                Quiet("Fill one row in Numbers. After Eti finishes the rest, choose Save to list the routine here.")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)

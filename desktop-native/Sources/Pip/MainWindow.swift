@@ -209,6 +209,18 @@ struct SetupLines: View {
                 }
             }
 
+            if !model.savedNumbers.isEmpty {
+                SectionLabel("Offers in matching workbooks")
+                ForEach(model.savedNumbers) { item in
+                    Line(label: item.name, detail: "Offer on a blank log with matching tables and columns. Always ask first.") {
+                        HoneySwitch(label: item.name, isOn: Binding(
+                            get: { item.allowsCopies },
+                            set: { model.setRoutineCopies(item.id, allowed: $0) }))
+                    }
+                }
+                if let error = model.routineError { Quiet(error) }
+            }
+
             SectionLabel("When the rules are not enough")
             ModelLines(model: model)
 
@@ -318,10 +330,13 @@ struct SettingsView: View {
                 Line(PillKey.why.meaning, value: "\(PillKey.why.label) or hover")
                 Line(PillKey.waveOff.meaning, value: "\(PillKey.waveOff.label) or ×")
                 Line(label: "Listen after offers", detail: listenDetail) {
-                    Toggle("Listen after offers", isOn: $model.listenAfterOffers)
+                    Toggle("Listen after offers", isOn: Binding(get: { model.listenAfterOffers }, set: { model.setAnswersByVoice($0) }))
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .tint(Theme.honey)
+                }
+                if model.voicePreparationNote != nil, model.listenAfterOffers {
+                    Button("Retry English voice setup") { model.prepareVoiceIfNeeded(retry: true) }
                 }
                 Line(label: "Talk key", detail: "Hold it in any app, say what to do, let go. The microphone is on only while you hold it."
                      + (Permissions.speechStaysOnMac ? "" : " Apple turns the speech into text.")) {
@@ -361,11 +376,11 @@ struct SettingsView: View {
         .onAppear { apps = model.watchedApps }
     }
 
-    /// What the switch does. While `VoiceSetting.previewOnly` is set, also that nothing listens yet.
     private var listenDetail: String {
-        let does = "When an offer appears, Eti listens for a few seconds so you can answer by voice. "
-            + "The pill shows a wave for as long as the microphone is on. Off: only the talk key turns the microphone on."
-        return VoiceSetting.previewOnly ? does + " Not connected yet: only the voice demo uses it." : does
+        guard model.listenAfterOffers else { return "The microphone is off. Only the talk key turns it on." }
+        if model.access.microphone != .allowed { return "Allow Microphone and Speech Recognition in macOS to answer by voice." }
+        let status = model.voicePreparationNote ?? model.voiceModel.line
+        return status + " While an offer is on screen, Eti listens. A honey mic dot on the pill shows it. Click the dot to stop."
     }
 }
 

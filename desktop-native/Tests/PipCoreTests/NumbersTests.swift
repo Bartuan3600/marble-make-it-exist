@@ -128,7 +128,9 @@ final class NumbersTests: XCTestCase {
         for (display, raw, expected) in [
             ("€1,840.00", nil, true), ("1.840,00\u{a0}€", 1840.0, true), ("1.840,00 €", nil, true),
             ("1.840,00 €", 1840.001, false), ("1.840,01 €", nil, false), ("1.840,00 $", nil, false),
-            ("1.840,00", nil, false), ("€1,840", nil, false)
+            ("1.840,00", nil, false), ("€1,840", nil, false),
+            ("1840", nil, true), ("1840", 1840.0, true), ("1.840,00", 1840.0, true),
+            ("1840", 1840.001, false), ("01840", nil, false), ("1841", 1841.0, false)
         ] {
             let empty = Array(repeating: ["", "", ""], count: 4)
             let log = TestTable(TableState(documentID: "Payables", sheet: "Payables", table: "Invoice Log",
@@ -141,6 +143,11 @@ final class NumbersTests: XCTestCase {
             log.state.rows[0][2] = display
             if let raw { log.state.numbers = [0: [nil, nil, raw]] }
             let manual = log.state
+            let known = TableBatch(table: log, source: data, key: headers[0],
+                                   mapping: headers.map { .init(source: $0, destination: $0) })
+            let knownOffer = await known.observe()
+            XCTAssertEqual(knownOffer?.preview.rows.map(\.values), Array(rows.dropFirst()), display)
+            XCTAssertEqual(knownOffer?.preview.leftOut.isEmpty, expected, display)
             let offer = await batch.observe()
             XCTAssertEqual(offer != nil, expected, display)
             XCTAssertTrue(log.writes.isEmpty)
@@ -358,6 +365,9 @@ final class NumbersTests: XCTestCase {
             if text == "Why?" {
                 guard case .explanation(let why) = answer else { return XCTFail() }
                 XCTAssertFalse(why.isEmpty)
+            } else if text == "Save it" {
+                XCTAssertEqual(note.intent, .save)
+                XCTAssertEqual(answer, .unavailable, "Saving a routine must never approve spreadsheet writes")
             } else {
                 XCTAssertEqual(answer, .approve)
             }

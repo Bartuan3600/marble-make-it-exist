@@ -216,7 +216,7 @@ extension RunStory {
         }
         source = .table
         words = .table
-        leftOut = run.preview.leftOutLine
+        leftOut = ended ? (run.skippedSummary ?? run.preview.leftOutLine) : run.preview.leftOutLine
         stopped = run.phase == .stopped
         noticed = run.example
         place = spot.name
@@ -280,7 +280,7 @@ extension RunStory {
         document = record.document.hasPrefix("/") ? URL(fileURLWithPath: record.document) : nil
         app = TableSpot.app(for: document)
         line = ""
-        leftOut = record.leftOutLine
+        leftOut = record.skippedSummary ?? record.leftOutLine
         let headers = record.columns.map(\.destination)
         let column = Self.valueColumn(headers)
         items = record.rows.map { row in

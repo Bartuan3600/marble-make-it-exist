@@ -12,6 +12,8 @@ final class HotKeys {
     private(set) var isActive = false
 
     private var refs: [PillKey: EventHotKeyRef] = [:]
+    /// Control-Escape beside plain Escape, so the usual wave-off key keeps working.
+    private var extraRefs: [EventHotKeyRef] = []
     private var wanted: [PillKey] = []
     private var plainEscape = false
     private var handler: EventHandlerRef?
@@ -60,6 +62,13 @@ final class HotKeys {
             } else {
                 failures[key] = status
             }
+            if plainEscape, key == .waveOff {
+                var extra: EventHotKeyRef?
+                if RegisterEventHotKey(key.keyCode, key.modifiers, id, GetApplicationEventTarget(), 0, &extra) == noErr,
+                   let extra {
+                    extraRefs.append(extra)
+                }
+            }
         }
         return failures
     }
@@ -69,7 +78,9 @@ final class HotKeys {
         isActive = false
         wanted = []
         for ref in refs.values { UnregisterEventHotKey(ref) }
+        for ref in extraRefs { UnregisterEventHotKey(ref) }
         refs = [:]
+        extraRefs = []
     }
 
     deinit {

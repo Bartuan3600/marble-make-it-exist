@@ -30,7 +30,9 @@ public struct TableState: Codable, Hashable, Sendable {
     }
 
     func verifies(_ values: [String], at index: Int, replacing old: Self) -> Bool {
-        guard sameTable(as: old), rows.indices.contains(index), rows[index].count == values.count,
+        let appended = index == old.rows.count && rows.count == index + 1 &&
+            documentID == old.documentID && sheet == old.sheet && table == old.table && headers == old.headers
+        guard (appended || sameTable(as: old)), rows.indices.contains(index), rows[index].count == values.count,
               rows.indices.allSatisfy({ $0 == index || sameRow($0, as: old) }) else { return false }
         return values.indices.allSatisfy { c in
             CellAmount.matches(values[c], nil, rows[index][c], numbers?[index]?[c])
@@ -132,11 +134,19 @@ public struct AmountLimit: Codable, Hashable, Sendable {
     }
 }
 
+/// Only the adapter knows whether a write started. A generic timeout, partial write
+/// or unknown Apple Event failure must never be treated as safe to retry.
+public enum TableFocusLoss: Error, Sendable { case beforeWrite, afterWrite, partial(Int) }
+
 public protocol TableReader: Sendable {
     func read() throws -> TableState
 }
 
 public protocol TableWriter: TableReader {
+    var canAppendRows: Bool { get }
+    func removeLastRow(expected: TableState) throws -> TableState
+    func resumeAndRead(row: Int, expected: TableState, with values: [String],
+                       checking source: (reader: any TableReader, state: TableState), after columns: Int) throws -> TableState
     /// Opt in only for reversible row fills with checked read-back and Undo.
     var allowsVoiceApproval: Bool { get }
     /// A form: one record whose empty fields may be completed from the source row its ID names,
@@ -151,6 +161,12 @@ public protocol TableWriter: TableReader {
 }
 
 public extension TableWriter {
+    var canAppendRows: Bool { false }
+    func removeLastRow(expected: TableState) throws -> TableState { throw TableError.changed }
+    func resumeAndRead(row: Int, expected: TableState, with values: [String],
+                       checking source: (reader: any TableReader, state: TableState), after columns: Int) throws -> TableState {
+        throw TableError.changed
+    }
     var allowsVoiceApproval: Bool { false }
     var completesRows: Bool { false }
 
@@ -161,7 +177,8 @@ public extension TableWriter {
             try Task.checkCancellation()
         }
         try replace(row: row, expected: expected, with: values)
-        return try read()
+        do { return try read() }
+        catch is TableFocusLoss { throw TableFocusLoss.afterWrite }
     }
 }
 
@@ -197,11 +214,12 @@ private struct CopyPattern {
         return source.headers.firstIndex(of: key)
     }
 
-    init?(source: TableState, target: TableState, key: String, selected: String? = nil, limit: AmountLimit? = nil, names: [String] = []) {
+    init?(source: TableState, target: TableState, key: String, selected: String? = nil, limit: AmountLimit? = nil, names: [String] = [], tailOnly: Bool = false) {
         let width = target.headers.count
         let empty = [String](repeating: "", count: width)
+        let start = tailOnly ? target.rows.lastIndex(where: { $0 != empty }).map { $0 + 1 } : target.rows.firstIndex(of: empty)
         guard let keyIndex = Self.keyColumn(source, target, key),
-              let first = target.rows.firstIndex(of: empty), first > 0,
+              let first = start, first > 0,
               target.rows[first...].allSatisfy({ $0 == empty }),
               target.rows[first - 1].allSatisfy(Self.safe) else { return nil }
 
@@ -214,6 +232,7 @@ private struct CopyPattern {
         let anchors = last.indices.filter { byKey[last[$0]] != nil }
         guard anchors.count == 1, let anchor = anchors.first else { return nil }
 
+        let currencies = Self.moneyColumns(source, excluding: keyIndex)
         var used = Set<String>()
         var candidates = Array(repeating: Set(source.headers.indices), count: width)
         for (row, example) in target.rows.prefix(first).enumerated() {
@@ -228,8 +247,7 @@ private struct CopyPattern {
                 candidates[column] = candidates[column].filter { c in
                     let value = source.rows[input][c]
                     if c == keyIndex || column == anchor { return value == example[column] }
-                    return CellAmount.matchesExample(value, source.numbers?[input]?[c],
-                                                     example[column], target.numbers?[row]?[column])
+                    return Self.exampleMatches(source, input, c, target, row, column, currencies)
                 }
             }
         }
@@ -249,11 +267,42 @@ private struct CopyPattern {
         self.rows = fill.rows
     }
 
+    private static func moneyColumns(_ source: TableState, excluding keyIndex: Int) -> Set<Int> {
+        // A person may type 1840 for €1,840.00 in a Total cell. This concession is
+        // only for matching existing money cells, never IDs or read-back.
+        // Require the same explicit monetary heading and one unambiguous source unit.
+        let money = ["total", "amount", "price", "cost", "sum", "betrag"]
+        var currencies = Set<Int>()
+        for c in source.headers.indices where c != keyIndex && money.contains(source.headers[c].lowercased()) {
+            guard let firstValue = source.rows.first?[c],
+                  let unit = CellAmount(firstValue, raw: source.numbers?[0]?[c])?.unit,
+                  source.rows.indices.allSatisfy({ i in
+                      CellAmount(source.rows[i][c], raw: source.numbers?[i]?[c])?.unit == unit
+                  }) else { continue }
+            currencies.insert(c)
+        }
+        return currencies
+    }
+
+    private static func exampleMatches(_ source: TableState, _ input: Int, _ c: Int,
+                                       _ target: TableState, _ row: Int, _ column: Int,
+                                       _ currencies: Set<Int>) -> Bool {
+        let value = source.rows[input][c]
+        let typed = target.rows[row][column], raw = target.numbers?[row]?[column]
+        if CellAmount.matchesExample(value, source.numbers?[input]?[c], typed, raw) { return true }
+        guard currencies.contains(c),
+              source.headers[c].lowercased() == target.headers[column].lowercased(),
+              raw != nil || typed.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let entered = CellAmount(typed, raw: raw), entered.unit == nil,
+              let amount = CellAmount(value, raw: source.numbers?[input]?[c]) else { return false }
+        return entered.value == amount.value
+    }
+
     /// A known process: the columns are given, so no row has to show them. Every row already there
     /// is complete. A row that names a source ID with other values is the person's: it is never
     /// written, and it is named in `leftOut`.
     init?(known mapping: [TablePreview.Column], source: TableState, target: TableState, key: String,
-          limit: AmountLimit?, names: [String]) {
+          limit: AmountLimit?, names: [String], tailOnly: Bool = false) {
         guard let keyIndex = Self.keyColumn(source, target, key), mapping.count == target.headers.count else { return nil }
         let ordered = target.headers.compactMap { header in mapping.first { $0.destination == header } }
         let from = ordered.compactMap { source.headers.firstIndex(of: $0.source) }
@@ -265,12 +314,14 @@ private struct CopyPattern {
 
         let empty = [String](repeating: "", count: target.headers.count)
         var used = Set<String>()
+        let currencies = Self.moneyColumns(source, excluding: keyIndex)
         var conflicts: [TablePreview.LeftOut] = []
         for (r, row) in target.rows.enumerated() where row != empty {
             guard !row.contains(where: Self.blank) else { return nil }   // the person is still typing
             func agrees(_ input: Int, _ c: Int) -> Bool {
                 let value = source.rows[input][from[c]], x = source.numbers?[input]?[from[c]], y = target.numbers?[r]?[c]
-                return c == anchor ? CellAmount.matches(value, x, row[c], y) : CellAmount.matchesExample(value, x, row[c], y)
+                return c == anchor ? CellAmount.matches(value, x, row[c], y)
+                    : Self.exampleMatches(source, input, from[c], target, r, c, currencies)
             }
             guard let input = keys.indices.first(where: { agrees($0, anchor) }) else {
                 // Never add a source ID again that is there in another column or another spelling.
@@ -283,7 +334,8 @@ private struct CopyPattern {
             }
             used.insert(id)
         }
-        guard let first = target.rows.firstIndex(of: empty),
+        let start = tailOnly ? (target.rows.lastIndex(where: { $0 != empty }).map { $0 + 1 } ?? 0) : target.rows.firstIndex(of: empty)
+        guard let first = start,
               let fill = Self.fill(source, keyIndex, from, skipping: used, at: first,
                                    room: target.rows[first...].prefix { $0 == empty }.count, limit: limit, names: names)
         else { return nil }
@@ -310,7 +362,7 @@ private struct CopyPattern {
             case .unclear: left.append(.init(caseID: id, unclear: true))
             }
         }
-        guard !remaining.isEmpty, remaining.count <= room else { return nil }
+        guard !remaining.isEmpty || !left.isEmpty, remaining.count <= room else { return nil }
         var rows: [TablePreview.Row] = []
         for (i, input) in remaining.enumerated() {
             let values = mapping.map { input[$0] }
@@ -501,6 +553,11 @@ public struct TablePreview: Equatable, Sendable {
         return "A\(index + 2):\(end)\(index + 2)"
     }
 
+    var routineTables: RoutineTables?
+    var routineSourceHeaders: [String]?
+    var routineCopy = false
+    var manuallySkipped = 0
+    public internal(set) var fromRoutine: String?
     public let destination: String
     public let headers: [String]
     public internal(set) var rows: [Row]
@@ -544,9 +601,13 @@ public struct TableRun: Equatable, Sendable {
     public internal(set) var preview: TablePreview
     /// The ID in the row the person typed. Empty for a known process.
     public let example: String
-    /// The columns came from a known process, not from a row the person typed.
+    public var fromRoutine: String? { preview.fromRoutine }
+    public var isRoutineCopy: Bool { preview.routineCopy }
+    /// The columns came from a known process or saved routine.
     public internal(set) var isKnown = false
     public internal(set) var needsClarification = false
+    public internal(set) var waitingForNumbers = false
+    public internal(set) var automaticEligible = false
 }
 
 private enum TableError: Error { case changed }
@@ -558,11 +619,32 @@ public enum TableUndo: Equatable, Sendable { case removed, refused, unverified }
 public actor TableBatch {
     private let table: any TableWriter
     private let source: any TableReader
-    private let key: String
+    private let requestedKey: String
+    private let discoverSavedKey: Bool
+    private var key: String { matched?.saved?.key ?? requestedKey }
     /// The columns of a known process. nil: learn them from a typed row.
-    private let mapping: [TablePreview.Column]?
+    private let fallbackMapping: [TablePreview.Column]?
+    private let savedRoutines: SavedRoutineBook?
+    private var matched: SavedRoutineBook.Match?
+    private var mapping: [TablePreview.Column]? { matched?.saved?.columns ?? fallbackMapping }
+    private var beforeRule: TablePreview?
+    /// Steering creates a fresh ID. Only the original unchanged offer can build trust.
+    private var cleanOffer: TableRun.ID?
+    private var cleanFilters: (limit: AmountLimit?, names: [String])?
+
+    private func unchangedFilters() -> Bool {
+        guard let cleanFilters, let active = filters() else { return false }
+        return active.limit == cleanFilters.limit && active.names == cleanFilters.names
+    }
     /// The tables of a known offer the person stopped or undid. They are not offered again as they are.
-    private var quiet: (table: TableState, source: TableState)?
+    private var quiet = TableQuietSnapshot()
+    private var once: AmountLimit?
+    /// A non-actionable receipt for the most recent request. Never an empty offer.
+    public private(set) var nothingLeftSummary: String?
+
+    public func inheritQuiet(from previous: TableBatch) async {
+        quiet = await previous.quiet
+    }
     private var original: TableState?
     private var inputs: TableState?
     private var first = 0
@@ -580,7 +662,8 @@ public actor TableBatch {
     private let names: @Sendable () -> [String]
 
     public init(table: any TableWriter, source: any TableReader, key: String,
-                mapping: [TablePreview.Column]? = nil,
+                mapping: [TablePreview.Column]? = nil, savedRoutines: SavedRoutineBook? = nil,
+                discoverSavedKey: Bool = false,
                 limit: @escaping @Sendable () -> AmountLimit? = { nil },
                 names: @escaping @Sendable () -> [String] = { [] },
                 today: @escaping @Sendable () -> String) {
@@ -589,11 +672,14 @@ public actor TableBatch {
         self.names = names
         self.table = table
         self.source = source
-        self.key = key
-        self.mapping = mapping
+        self.requestedKey = key
+        self.discoverSavedKey = discoverSavedKey
+        self.fallbackMapping = mapping
+        self.savedRoutines = savedRoutines
     }
 
     /// A reminder can only refer to the current unapproved review.
+    public var visibleReviewID: TableRun.ID? { current?.phase == .review ? current?.id : nil }
     public var pendingReviewID: TableRun.ID? { current?.phase == .review && current?.needsClarification == false ? current?.id : nil }
 
     func canApproveByVoice(_ id: TableRun.ID) -> Bool {
@@ -613,26 +699,50 @@ public actor TableBatch {
     public func prepare() -> TableRun? { review(requireNewRow: false) }
 
     private func review(requireNewRow: Bool) -> TableRun? {
+        nothingLeftSummary = nil
         guard current == nil || current?.phase == .review else { return nil }
-        guard let base = try? table.read(), let data = try? source.read() else {
+        let base: TableState, data: TableState
+        do {
+            base = try table.read()
+            data = try source.read()
+        } catch is TableFocusLoss {
+            return nil
+        } catch {
             original = nil
             inputs = nil
             current = nil
             return nil
         }
         let previous = original
+        let replacingReview = current != nil
         let sameInput = inputs == data
-        if current != nil, previous == base, sameInput { return nil }
+        let match = savedRoutines?.match(source: data, target: base, key: requestedKey, discover: discoverSavedKey)
+        let tables = match?.saved?.tables ?? RoutineTables(data, base, key: requestedKey)
+        let unchanged = previous == base && sameInput && matched == match
+        if current != nil, unchanged { return nil }
+        matched = match
+        beforeRule = nil
+        once = nil
         current = nil
         original = base
         inputs = data
-        guard dismissedOn != today(), let pattern = pattern(data, base, limit: limit(), names: names()) else { return nil }
+        if match?.ambiguous == true {
+            if !unchanged { nothingLeftSummary = "Several routines match. Show me one row." }
+            return nil
+        }
+        guard dismissedOn != today(), let filters = filters(),
+              let pattern = pattern(data, base, limit: filters.limit, names: filters.names) else { return nil }
         if mapping != nil {
-            if requireNewRow, let quiet, quiet == (base, data) { return nil }
+            if requireNewRow, quiet.matches(base, data) { return nil }
         } else if requireNewRow {
             // The row the person just finished (a table) or just started (a form) is the only change.
             let typed = pattern.completing ? pattern.first : pattern.first - 1
-            guard sameInput, let previous, previous.sameTable(as: base),
+            guard sameInput, var previous else { return nil }
+            if table.canAppendRows, !pattern.completing, typed == previous.rows.count,
+               base.rows.count == typed + 1 {
+                previous.rows.append(Array(repeating: "", count: base.headers.count))
+            }
+            guard previous.sameTable(as: base),
                   pattern.completing ? !previous.sameRow(typed, as: base) : previous.rows[typed].contains(""),
                   base.rows.indices.allSatisfy({ $0 == typed || previous.sameRow($0, as: base) })
             else { return nil }
@@ -644,19 +754,78 @@ public actor TableBatch {
         preview.columns = pattern.columns
         preview.sourceTable = data.table
         preview.key = key
-        preview.limit = limit()
-        let run = TableRun(id: TableRun.ID(), phase: .review, preview: preview, example: pattern.example, isKnown: mapping != nil)
+        preview.limit = filters.limit
+        preview.routineTables = tables
+        preview.routineSourceHeaders = data.headers
+        preview.routineCopy = matched?.isCopy == true
+        preview.fromRoutine = matched?.saved?.name
+        guard !preview.rows.isEmpty else {
+            nothingLeftSummary = preview.skippedSummary
+            quiet.remember(base, data)
+            return nil
+        }
+        var run = TableRun(id: TableRun.ID(), phase: .review, preview: preview, example: pattern.example, isKnown: mapping != nil)
+        if let saved = match?.saved, !run.isRoutineCopy, match?.ambiguous == false,
+           saved.document.lowercased().hasSuffix(".numbers"), saved.sourceDocument == saved.document,
+           saved.originalHeaders == data.headers, saved.columns.map(\.destination) == base.headers,
+           preview.leftOut.isEmpty, preview.manuallySkipped == 0, fallbackMapping == nil {
+            cleanFilters = filters
+            cleanOffer = run.id
+            run.automaticEligible = saved.automatic && saved.verifiedRuns >= 3 && table.allowsVoiceApproval &&
+                !replacingReview && requireNewRow
+        }
         current = run
         return run
     }
 
-    private func pattern(_ data: TableState, _ base: TableState, limit: AmountLimit?, names: [String]) -> CopyPattern? {
+    /// Intersect saved exclusions with the app's original guardrails. Never convert currencies.
+    private func filters(adding text: String? = nil) -> (limit: AmountLimit?, names: [String])? {
+        var bound = limit()
+        if let once {
+            if let old = bound {
+                if let a = old.unit, let b = once.unit, a != b { return nil }
+                bound = AmountLimit(unit: old.unit ?? once.unit, value: min(old.value, once.value))
+            } else { bound = once }
+        }
+        var exclusions = names()
+        for rule in (matched?.rules ?? []) + [text].compactMap({ $0 }) {
+            let exclusion = SavedRoutineBook.exclusion(rule)
+            if let amount = exclusion.limit {
+                if let old = bound {
+                    if let a = old.unit, let b = amount.unit, a != b { return nil }
+                    bound = AmountLimit(unit: old.unit ?? amount.unit, value: min(old.value, amount.value))
+                } else { bound = amount }
+            } else if let name = exclusion.name {
+                exclusions.append(name)
+            }
+        }
+        return (bound, exclusions)
+    }
+
+    /// Plan only against the reversible tail. The adapter checks the real snapshot again
+    /// on each write. Never create physical rows just to display a preview.
+    private static func withRoom(_ base: TableState, for source: TableState) -> TableState {
+        guard (2...26).contains(base.headers.count) else { return base }
+        let count = min(source.rows.count, 512 / base.headers.count - 1 - base.rows.count)
+        guard count > 0 else { return base }
+        var result = base
+        result.rows += Array(repeating: Array(repeating: "", count: base.headers.count), count: count)
+        return result
+    }
+
+    public static func canLearn(source: TableState, target: TableState, key: String) -> Bool {
+        guard let demo = CopyPattern(source: source, target: withRoom(target, for: source), key: key, tailOnly: true) else { return false }
+        return !demo.rows.isEmpty
+    }
+
+    private func pattern(_ data: TableState, _ originalTarget: TableState, limit: AmountLimit?, names: [String]) -> CopyPattern? {
+        let base = table.canAppendRows && !table.completesRows ? Self.withRoom(originalTarget, for: data) : originalTarget
         if let mapping {
             if table.completesRows { return nil }   // a form has no empty rows to fill
-            return CopyPattern(known: mapping, source: data, target: base, key: key, limit: limit, names: names)
+            return CopyPattern(known: mapping, source: data, target: base, key: key, limit: limit, names: names, tailOnly: table.canAppendRows)
         }
         if table.completesRows { return CopyPattern(completing: data, target: base, key: key, limit: limit, names: names) }
-        return CopyPattern(source: data, target: base, key: key, limit: limit, names: names)
+        return CopyPattern(source: data, target: base, key: key, limit: limit, names: names, tailOnly: table.canAppendRows)
     }
 
     func reviewForInput(_ id: TableRun.ID) -> TableRun? {
@@ -677,42 +846,88 @@ public actor TableBatch {
     /// An edit consumes the old approval ID, including when the edit is unclear.
     /// The public steering path can only remove the last row or change a date.
     func revise(_ id: TableRun.ID, _ edit: @Sendable (TablePreview) -> TablePreview?) -> TableRun? {
-        guard let run = current, run.id == id, run.phase == .review else { return nil }
+        guard let run = current, run.id == id, run.phase == .review, beforeRule == nil else { return nil }
         guard matchesReview() else {
             stop()
             return nil
         }
         let next = edit(run.preview)
-        let updated = TableRun(id: .init(), phase: .review, preview: next ?? run.preview,
+        var preview = next ?? run.preview
+        preview.manuallySkipped += run.preview.rows.count - preview.rows.count
+        let updated = TableRun(id: .init(), phase: .review, preview: preview,
                                example: run.example, isKnown: run.isKnown, needsClarification: next == nil)
         current = updated
         return updated
     }
 
+    /// Show only the rows that survive the proposed rule. No write or approval until
+    /// applyLimit() refreshes the review from the confirmed rules (or cancels the draft).
+    public func previewRule(_ text: String, for id: TableRun.ID) -> TableRun? {
+        guard let run = current, run.id == id, run.phase == .review, !run.needsClarification,
+              beforeRule == nil, matchesReview(), let original, let inputs,
+              let filters = filters(adding: text),
+              let now = pattern(inputs, original, limit: filters.limit, names: filters.names) else { return nil }
+        let allowed = Set(now.rows.map(\.caseID))
+        var preview = run.preview
+        preview.limit = filters.limit
+        let known = Set(preview.rows.map(\.caseID)).union(preview.leftOut.map(\.caseID))
+        preview.leftOut = now.leftOut.filter { known.contains($0.caseID) }
+        preview.rows = []
+        for row in run.preview.rows where allowed.contains(row.caseID) {
+            preview.rows.append(.init(caseID: row.caseID, label: row.label,
+                range: TablePreview.range(first + preview.rows.count, width: preview.headers.count), values: row.values))
+        }
+        guard !preview.rows.isEmpty else { return nil }
+        beforeRule = run.preview
+        let updated = TableRun(id: .init(), phase: .review, preview: preview, example: run.example, isKnown: run.isKnown)
+        current = updated
+        return updated
+    }
+
+    /// A one-off spoken exclusion applies to the current review only. Never persist it
+    /// or let a subsequent saved rule widen the review beyond this bound.
+    public func applyOnce(_ amount: AmountLimit, for id: TableRun.ID) -> TableRun? {
+        nothingLeftSummary = nil
+        guard pendingReviewID == id, beforeRule == nil else { return nil }
+        if let old = once {
+            if let a = old.unit, let b = amount.unit, a != b { stop(); return nil }
+            once = AmountLimit(unit: old.unit ?? amount.unit, value: min(old.value, amount.value))
+        } else { once = amount }
+        return applyLimit(id)
+    }
+
     /// Apply the saved limit (or its removal) to the offer on screen, and consume the old approval ID.
     /// Rows the person already took out by voice stay out. nil: no row is left to offer, and the
-    /// review has ended. Nothing is read or written here: approve() checks both tables before every row.
+    /// review has ended. Recheck both tables before refreshing and again before every write.
     public func applyLimit(_ id: TableRun.ID) -> TableRun? {
+        nothingLeftSummary = nil
         guard let run = current, run.id == id, run.phase == .review, let original, let inputs else { return nil }
-        let limit = limit()
-        guard let before = pattern(inputs, original, limit: nil, names: []),
-              let now = pattern(inputs, original, limit: limit, names: names()) else {
+        let prior = beforeRule ?? run.preview
+        beforeRule = nil
+        let match = savedRoutines?.match(source: inputs, target: original, key: requestedKey, discover: discoverSavedKey)
+        guard match?.saved?.id == matched?.saved?.id, matchesReview() else { stop(); return nil }
+        matched = match
+        guard let filters = filters(),
+              let now = pattern(inputs, original, limit: filters.limit, names: filters.names) else {
             stop()
             return nil
         }
-        let shown = Dictionary(uniqueKeysWithValues: run.preview.rows.map { ($0.caseID, $0) })
-        let known = Set(shown.keys).union(run.preview.leftOut.map(\.caseID))
-        let dropped = Set(before.rows.map(\.caseID)).subtracting(known)
-        var preview = run.preview
-        preview.limit = limit
-        preview.leftOut = now.leftOut.filter { !dropped.contains($0.caseID) }
+        let shown = Dictionary(uniqueKeysWithValues: prior.rows.map { ($0.caseID, $0) })
+        let known = Set(shown.keys).union(prior.leftOut.map(\.caseID))
+        var preview = prior
+        preview.limit = filters.limit
+        preview.leftOut = now.leftOut.filter { known.contains($0.caseID) }
         preview.rows = []
-        for row in now.rows where !dropped.contains(row.caseID) {
+        for row in now.rows where known.contains(row.caseID) {
             preview.rows.append(.init(caseID: row.caseID, label: row.label,
                                       range: TablePreview.range(first + preview.rows.count, width: preview.headers.count),
                                       values: shown[row.caseID]?.values ?? row.values))
         }
-        guard !preview.rows.isEmpty else { stop(); return nil }
+        guard !preview.rows.isEmpty else {
+            nothingLeftSummary = preview.skippedSummary
+            stop()
+            return nil
+        }
         let updated = TableRun(id: .init(), phase: .review, preview: preview, example: run.example, isKnown: run.isKnown)
         current = updated
         return updated
@@ -737,7 +952,7 @@ public actor TableBatch {
     public func stop() {
         stopRequested = true
         if current?.phase == .review {
-            if let original, let inputs { quiet = (original, inputs) }
+            if let original, let inputs { quiet.remember(original, inputs) }
             current = nil
             original = nil
         }
@@ -745,8 +960,31 @@ public actor TableBatch {
 
     @discardableResult
     public func approve(_ id: TableRun.ID, progress: @Sendable (TableRun) async -> Void = { _ in }) async -> TableRun? {
+        await execute(id, automatic: false, progress: progress)
+    }
+
+    @discardableResult
+    public func approveAutomatically(_ id: TableRun.ID, progress: @Sendable (TableRun) async -> Void = { _ in }) async -> TableRun? {
+        await execute(id, automatic: true, progress: progress)
+    }
+
+    private func execute(_ id: TableRun.ID, automatic: Bool, progress: @Sendable (TableRun) async -> Void) async -> TableRun? {
         guard var run = current, run.id == id, run.phase == .review, !run.needsClarification, changing != id,
-              var expected = original, let inputs else { return nil }
+              beforeRule == nil, var expected = original, let inputs else { return nil }
+        let base = expected
+        let saved = run.isRoutineCopy ? nil : matched?.saved
+        func authorized() -> Bool {
+            matched == savedRoutines?.match(source: inputs, target: base, key: requestedKey, discover: discoverSavedKey)
+        }
+        guard authorized() else { return nil }
+        if automatic {
+            guard run.automaticEligible, cleanOffer == id, table.allowsVoiceApproval,
+                  saved?.automatic == true, (saved?.verifiedRuns ?? 0) >= 3 else { return nil }
+            guard matchesReview(), unchangedFilters() else {
+                if let saved { savedRoutines?.resetTrust(saved.id) }
+                return nil
+            }
+        }
         stopRequested = false
         before = run.preview.rows.indices.map { expected.rows.indices.contains(first + $0) ? expected.rows[first + $0] : [] }
         let clock = ContinuousClock.now
@@ -762,8 +1000,61 @@ public actor TableBatch {
             let target = first + index
             let values = run.preview.rows[index].values
             do {
-                let live = try table.replaceAndRead(row: target + 2, expected: expected, with: values,
-                                                    checking: (source, inputs))
+                let live: TableState
+                var prefix: Int?
+                while true {
+                    do {
+                        if run.waitingForNumbers {
+                            // Stay interruptible, without activating Numbers or opening a file.
+                            try await Task.sleep(for: .milliseconds(350))
+                            guard !stopRequested else { throw CancellationError() }
+                            guard try source.read() == inputs else { throw TableError.changed }
+                            if let completed = prefix {
+                                if automatic && (!authorized() || !unchangedFilters()) { throw CancellationError() }
+                                live = try table.resumeAndRead(row: target + 2, expected: expected, with: values,
+                                                              checking: (source, inputs), after: completed)
+                                break
+                            }
+                            let restored = try table.read()
+                            if run.preview.rows[index].state == .written {
+                                // The write already happened. Only read back, never submit it again.
+                                live = restored
+                                break
+                            }
+                            guard restored == expected else { throw TableError.changed }
+                            run.waitingForNumbers = false
+                            current = run
+                            await progress(run)
+                            guard !stopRequested, !Task.isCancelled else { throw CancellationError() }
+                        }
+                        // A Stop, toggle or Undo may arrive during the progress callback.
+                        if automatic {
+                            guard authorized(), unchangedFilters() else { throw CancellationError() }
+                        }
+                        live = try table.replaceAndRead(row: target + 2, expected: expected, with: values,
+                                                        checking: (source, inputs))
+                        break
+                    } catch let loss as TableFocusLoss {
+                        switch loss {
+                        case .beforeWrite:
+                            if automatic { throw CancellationError() }
+                        case .afterWrite:
+                            prefix = nil
+                            run.preview.rows[index].state = .written
+                        case .partial(let n):
+                            guard n >= (prefix ?? 0), n < values.count else { throw TableError.changed }
+                            prefix = n
+                            run.preview.rows[index].state = .written
+                        }
+                        if !run.waitingForNumbers {
+                            run.waitingForNumbers = true
+                            current = run
+                            await progress(run)
+                        }
+                        guard !stopRequested, !Task.isCancelled else { throw CancellationError() }
+                    }
+                }
+                run.waitingForNumbers = false
                 run.preview.rows[index].state = .written
                 await progress(run)
                 guard live.verifies(values, at: target, replacing: expected) else { throw TableError.changed }
@@ -772,9 +1063,11 @@ public actor TableBatch {
                 run.preview.rows[index].state = .verified
                 await progress(run)
             } catch is CancellationError {
+                run.waitingForNumbers = false
                 run.phase = .stopped
                 break
             } catch {
+                run.waitingForNumbers = false
                 run.preview.rows[index].state = .failed
                 run.phase = .failed(index + 1)
                 break
@@ -785,6 +1078,18 @@ public actor TableBatch {
             run.preview.elapsedMS = Int(time.seconds * 1000 + time.attoseconds / 1_000_000_000_000_000)
             run.phase = .done
         }
+        if let saved {
+            if run.phase != .done || stopRequested || Task.isCancelled || !authorized() {
+                savedRoutines?.resetTrust(saved.id)
+            } else if cleanOffer == id {
+                if (try? table.read()) == expected, (try? source.read()) == inputs, unchangedFilters() {
+                    savedRoutines?.recordVerified(saved.id, runID: String(describing: id))
+                } else {
+                    savedRoutines?.resetTrust(saved.id)
+                }
+            }
+        }
+        quiet.remember(expected, inputs)
         current = run
         return run
     }
@@ -793,14 +1098,30 @@ public actor TableBatch {
     public func undo(_ id: TableRun.ID) -> TableUndo {
         guard let run = current, run.id == id, let base = original, run.preview.verifiedCount > 0 else { return .refused }
         if case .working = run.phase { return .refused }
+        // An older receipt can be undone after several newer runs were verified.
+        if !run.isRoutineCopy, let tables = run.preview.routineTables,
+           let saved = savedRoutines?.all.first(where: { $0.tables == tables }) {
+            savedRoutines?.resetTrust(saved.id)
+        }
         let empty = [String](repeating: "", count: base.headers.count)
         let owned = run.preview.rows.indices.filter { run.preview.rows[$0].state == .verified }
         do {
             var live = try table.read()
             guard base.sameTable(as: live),
                   owned.allSatisfy({ live.sameRow(first + $0, as: base) }) else { return .refused }
+            // Appended rows must still form the exact tail, before making any change.
+            if let last = owned.last, before[last].isEmpty, first + last != live.rows.count - 1 { return .refused }
             for index in owned.reversed() {
                 let target = first + index
+                if before[index].isEmpty {
+                    guard table.canAppendRows, target == live.rows.count - 1 else { return .refused }
+                    let after = try table.removeLastRow(expected: live)
+                    live.rows.removeLast()
+                    live.numbers?[target] = nil
+                    if live.numbers?.isEmpty == true { live.numbers = nil }
+                    guard after == live else { throw TableError.changed }
+                    continue
+                }
                 let restore = before.indices.contains(index) && before[index].count == empty.count ? before[index] : empty
                 let after = try table.replaceAndRead(row: target + 2, expected: live, with: restore, checking: nil)
                 live.rows[target] = restore
@@ -808,7 +1129,7 @@ public actor TableBatch {
                 if live.numbers?.isEmpty == true { live.numbers = nil }
                 guard after == live else { throw TableError.changed }
             }
-            if let inputs { quiet = (live, inputs) }
+            if let inputs { quiet.remember(live, inputs) }
             current = nil
             original = nil
             return .removed

@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS) && canImport(FoundationModels)
+import FoundationModels
+#endif
 
 /// Capture when editing begins. A note may only address that exact review.
 public enum ReviewTarget: Equatable, Sendable {
@@ -22,6 +25,7 @@ public enum ReviewTarget: Equatable, Sendable {
 public struct Instruction: Sendable, Equatable {
     public enum Intent: Equatable, Sendable {
         case why, stop, approve, edit(String)
+        case rule(String, RuleScope), save, name(String)
     }
     public let target: ReviewTarget
     public let intent: Intent
@@ -31,13 +35,27 @@ public struct Instruction: Sendable, Equatable {
         "yes", "yes please", "yes do it", "yes go ahead", "yes all", "yes all of them",
         "confirm", "approve", "save", "save it", "do it", "go ahead"
     ]
+    // Only the visible Numbers flow opts into the additional exact spoken replies.
+    static let tableApprovals = handsFreeApprovals.union(["yeah", "yep", "ja", "okay", "go"])
     static let approvals = handsFreeApprovals.union(["okay", "ok", "sure", "yep", "yeah"])
+    static func canAnswerHandsFree(_ text: String, for target: ReviewTarget) -> Bool {
+        if case .table = target { return tableApprovals.contains(answer(text)) }
+        return handsFreeApprovals.contains(answer(text))
+    }
     static func answer(_ text: String) -> String {
         text.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".! "))
             .split(whereSeparator: { $0 == " " || $0 == "," }).joined(separator: " ")
     }
     static let declines: Set<String> = ["no", "no thanks", "not now", "no not now", "nope", "stop", "cancel",
                                         "stop now", "cancel this", "skip it", "skip this"]
+
+    private static let correctionPrefix = #"^(?:yes|ok|okay)[ ,.!—]+but[ ,.!—]+"#
+
+    public static func requestsRunWithRule(_ words: String) -> Bool {
+        let line = words.trimmingCharacters(in: .whitespaces)
+        return line.lowercased().hasPrefix("yes") &&
+            line.range(of: correctionPrefix, options: [.regularExpression, .caseInsensitive]) != nil
+    }
 
     public init?(_ text: String, for target: ReviewTarget) {
         guard text.unicodeScalars.count <= 280,
@@ -54,15 +72,100 @@ public struct Instruction: Sendable, Equatable {
             intent = .stop
             return
         }
-        if Self.approvals.contains(plain) {
+        // “Save” approves a reminder, but must never write a row in Numbers.
+        if case .table = target, let routine = Self.routineIntent(line) {
+            intent = routine
+            return
+        }
+        if Self.approvals.contains(plain) || Self.canAnswerHandsFree(line, for: target) {
             intent = .approve
             return
         }
-        if let prefix = line.range(of: #"^(?:yes|ok|okay)[ ,]+but[ ,]+"#, options: [.regularExpression, .caseInsensitive]) {
+        if let prefix = line.range(of: Self.correctionPrefix, options: [.regularExpression, .caseInsensitive]) {
             line.removeSubrange(prefix)
+            if case .table = target, let routine = Self.routineIntent(line) {
+                intent = routine
+                return
+            }
         }
         guard !line.isEmpty else { return nil }
         intent = .edit(line)
+    }
+
+    /// Keep the person's spelling. Only an explicit “everywhere” broadens a rule.
+    /// No intent here can approve rows. The host checks the current prompt before saving.
+    static func routineIntent(_ text: String) -> Intent? {
+        let line = text.trimmingCharacters(in: CharacterSet(charactersIn: " .!,"))
+        guard !line.isEmpty, !line.contains("?") else { return nil }
+        let plain = answer(line)
+        if ["save", "save it", "save this", "save routine", "save as routine", "save as a routine",
+            "save this routine", "save this as a routine", "save it as a routine"].contains(plain) {
+            return .save
+        }
+        if let match = line.range(of: #"^(?:save(?: (?:this routine|it|this))? as|(?:name|call)(?: (?:this routine|it|this|the routine))?|(?:save )?(?:this )?routine (?:called|named)) +"#,
+                                  options: [.regularExpression, .caseInsensitive]) {
+            let name = line[match.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: " .!,\"“”"))
+            guard !name.isEmpty, name.count <= 80 else { return nil }
+            return .name(name)
+        }
+        var rule = line
+        var scope = RuleScope.routine
+        if let global = rule.range(of: #"^everywhere[ ,]+|[ ,]+everywhere$"#,
+                                   options: [.regularExpression, .caseInsensitive]) {
+            rule.removeSubrange(global)
+            scope = .everywhere
+        }
+        guard rule.range(of: #"^(?:always|never) +\S"#, options: [.regularExpression, .caseInsensitive]) != nil
+        else { return nil }
+        return .rule(rule, scope)
+    }
+}
+
+/// On supported Macs, classify less direct requests after the deterministic grammar misses.
+/// The model only sees the person's phrase, never the sheet. No generated text can approve,
+/// save, select a wider scope or supply a value the person did not say.
+public extension Instruction {
+    static func mightDescribeRoutine(_ text: String, naming: Bool) -> Bool {
+        guard !text.isEmpty, text.unicodeScalars.count <= 280,
+              !text.unicodeScalars.contains(where: {
+                  [.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+              }), !text.contains("?"), routineIntent(text) == nil,
+              !approvals.contains(answer(text)), !declines.contains(answer(text)) else { return false }
+        let line = text.lowercased()
+        if naming { return true }
+        return line.range(of: #"\b(?:from now on|every time|each time|in future|in the future|remember to|as a rule|make a rule|going forward|always|never)\b"#,
+                          options: .regularExpression) != nil
+    }
+
+    static func suggestRoutine(_ text: String, naming: Bool) async -> Intent? {
+        guard mightDescribeRoutine(text, naming: naming), !Task.isCancelled else { return nil }
+        #if os(macOS) && canImport(FoundationModels)
+        if #available(macOS 26.0, *), case .available = SystemLanguageModel.default.availability {
+            let instruction = naming
+                ? "Extract the exact routine name requested by the speaker. Return only that verbatim substring, or NONE if unclear."
+                : "If the speaker asks to always exclude a named company or person, return only the exact company or person name copied verbatim. Otherwise return NONE."
+            let session = LanguageModelSession(instructions: instruction)
+            guard let reply = try? await session.respond(to: text), !Task.isCancelled else { return nil }
+            return checkedSuggestion(reply.content, in: text, naming: naming)
+        }
+        #endif
+        return nil
+    }
+
+    internal static func checkedSuggestion(_ result: String, in text: String, naming: Bool) -> Intent? {
+        let value = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard mightDescribeRoutine(text, naming: naming), !value.isEmpty, value.count <= 80,
+              value.uppercased() != "NONE", !approvals.contains(answer(value)), !declines.contains(answer(value)),
+              let match = text.range(of: value, options: .caseInsensitive),
+              text[..<match.lowerBound].last?.isLetter != true,
+              text[match.upperBound...].first?.isLetter != true else { return nil }
+        let original = String(text[match])
+        if naming { return .name(original) }
+        let rule = "Always skip " + original
+        guard text.range(of: #"(?i)\b(?:skip|omit|exclude|ignore|leave out|leave|avoid)\b"#,
+                         options: .regularExpression) != nil,
+              OwnRule.name(in: rule) == original else { return nil }
+        return .rule(rule, .routine)
     }
 }
 
@@ -89,6 +192,7 @@ public extension TableBatch {
         case .why: return .explanation("The completed row for \(run.example) matched one source row and column order.")
         case .approve: return canApproveByVoice(id) ? .approve : .unavailable
         case .stop: return .stale
+        case .rule, .save, .name: return .unavailable // Only the visible routine prompt can handle these.
         case .edit(let text):
             if let limit = AmountLimit(phrase: text) {
                 guard keep(limit) else { return .unavailable }

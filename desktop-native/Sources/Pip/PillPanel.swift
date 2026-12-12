@@ -41,6 +41,29 @@ final class PillController {
     private var generation = 0
     private var lastHover = false
     var onHover: (Bool) -> Void = { _ in }
+    /// Until when the last treat plays. The pill does not leave in the middle of it.
+    private var treatEnds = Date.distantPast
+    private var leavesAfterTreat = false
+    /// Counts the results shown, so an older "step back" timer does nothing.
+    private var restRun = 0
+    private var lastInside = Date.distantPast
+    /// How long a result's item card stays before it steps back, and the grace when the pointer leaves.
+    static let cardRestSeconds = 1.5
+    static let hoverGrace = 0.4
+    /// "Save as …?" waits this long for an answer. Then it is a Not now: the rows stay, nothing is
+    /// saved, and the question no longer holds the keys. The pointer on the pill pauses it; a name
+    /// being said starts it again.
+    static let saveSeconds = 10.0
+    private var saveAsked: String?
+    /// The result stands alone this long before the pill asks to save it.
+    static let saveQuestionWait = 2.5
+    private var saveRun = 0
+    /// Heard words leave this long after the last word (or after what Eti made of them came).
+    static let heardSeconds = 1.5
+    private var heardKey: String?
+    private var heardRun = 0
+    private var saveLeft = saveSeconds
+    private var saveTick = Date()
 
     init() {
         let host = FirstClickHostingView(rootView: PillRootView(scene: scene))
@@ -51,6 +74,46 @@ final class PillController {
     /// Draw this look (nil: nothing on screen). `nod`: the dog nods once (on yes).
     func show(_ face: PillLook?, nod: Bool) {
         if let face {
+            leavesAfterTreat = false
+            if face.dismissable != (scene.face?.dismissable ?? false) {
+                // A result just came (or went): its item card stays a moment, then only the pill is left.
+                restRun += 1
+                scene.resultRested = false
+                if face.dismissable {
+                    let run = restRun
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Self.cardRestSeconds) { [weak self] in
+                        guard let self, run == self.restRun, self.scene.face?.dismissable == true else { return }
+                        self.scene.resultRested = true
+                    }
+                }
+            }
+            if (face.saveRoutineName != nil) != (scene.face?.saveRoutineName != nil) {
+                // A run with something to save just finished (or the question was answered). The
+                // result stands alone first; then the same pill asks. One question at a time.
+                saveRun += 1
+                scene.saveQuestionDue = false
+                if face.saveRoutineName != nil {
+                    let run = saveRun
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Self.saveQuestionWait) { [weak self] in
+                        guard let self, run == self.saveRun, self.scene.face?.saveRoutineName != nil else { return }
+                        self.scene.saveQuestionDue = true
+                    }
+                }
+            }
+            var said: String?
+            if case .heard(let words, let understood) = face.prompt { said = words + "\n" + (understood ?? "") }
+            if said != heardKey {
+                heardKey = said
+                heardRun += 1
+                scene.heardFaded = false
+                if said != nil {
+                    let run = heardRun
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Self.heardSeconds) { [weak self] in
+                        guard let self, run == self.heardRun else { return }
+                        self.scene.heardFaded = true
+                    }
+                }
+            }
             scene.face = face
             scene.dog = face.dog
             if nod { scene.nods += 1 }
@@ -61,6 +124,19 @@ final class PillController {
             after(0.22, run) { [self] in scene.pillOpen = true }
         } else {
             guard showing else { return }
+            let wait = treatEnds.timeIntervalSinceNow
+            if wait > 0 {
+                // Eti is still chewing: leave as usual right after.
+                guard !leavesAfterTreat else { return }
+                leavesAfterTreat = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                    guard let self, self.leavesAfterTreat else { return }
+                    self.leavesAfterTreat = false
+                    self.show(nil, nod: false)
+                }
+                return
+            }
+            leavesAfterTreat = false
             showing = false
             generation += 1
             scene.pillOpen = false               // the pill shrinks back, then the dog sinks
@@ -68,6 +144,16 @@ final class PillController {
             after(0.25, generation) { [self] in scene.dogUp = false }
             after(0.85, generation) { [self] in takeDown() }
         }
+    }
+
+    /// The person throws Eti a treat while a finished routine is on the pill. Only the dog moves.
+    /// false: there is no finished routine on the pill, or Eti is still chewing the last one.
+    @discardableResult
+    func reward() -> Bool {
+        guard showing, scene.canReward, treatEnds.timeIntervalSinceNow <= 0 else { return false }
+        treatEnds = Date().addingTimeInterval(Double(Treat.seconds) + 0.1)
+        scene.treats += 1
+        return true
     }
 
     /// Watching was turned on: the dog jumps up with a flip, looks, and goes down again.
@@ -108,6 +194,14 @@ final class PillController {
         stopMouseTracking()
         panel.orderOut(nil)                      // watching: nothing of Eti is on screen
         scene.face = nil
+        scene.hovering = false
+        scene.resultRested = false
+        scene.saveQuestionDue = false
+        scene.heardFaded = false
+        heardKey = nil
+        heardRun += 1
+        saveRun += 1
+        restRun += 1
         scene.slowSink = false
     }
 
@@ -175,17 +269,58 @@ final class PillController {
         }
     }
 
+    /// Runs with the mouse poll. An unanswered "Save as …?" becomes a Not now.
+    private func countSaveQuestion() {
+        let now = Date()
+        defer { saveTick = now }
+        guard scene.pillOpen, scene.asksSave, let name = scene.face?.saveRoutineName else {
+            saveAsked = nil
+            return
+        }
+        let asked = name + "\n" + (scene.face?.heardWords ?? "")
+        if asked != saveAsked {
+            // A new question, or the words of a name are coming in: the full time again.
+            saveAsked = asked
+            saveLeft = Self.saveSeconds
+        } else if !scene.hovering, !scene.pressing {
+            saveLeft -= now.timeIntervalSince(saveTick)
+            if saveLeft <= 0 {
+                saveAsked = nil
+                scene.onWaveOff()   // on the save card this is "Not now" (AppModel: declineSave)
+            }
+        }
+    }
+
     private func trackMouse() {
         let mouse = NSEvent.mouseLocation
-        let inside = scene.pillOpen && [scene.pillFrame, scene.cardFrame].contains { frame in
+        // The head takes a click only while a finished routine is on the pill (a treat). The part of
+        // the dog's box above the edge: the box is pushed down by `dogRest`.
+        let dog = scene.dogFrame
+        let head = scene.canReward && !dog.isEmpty
+            ? CGRect(x: dog.minX + 6, y: dog.minY + PillMetrics.dogRest, width: dog.width - 12,
+                     height: dog.height - PillMetrics.dogRest)
+            : .zero
+        let inside = scene.pillOpen && [scene.pillFrame, scene.cardFrame, scene.routineFrame, head].contains { frame in
             guard !frame.isEmpty else { return false }
             // SwiftUI frames have a top-left origin inside the panel.
             let onScreen = CGRect(x: panel.frame.minX + frame.minX, y: panel.frame.maxY - frame.maxY,
                                   width: frame.width, height: frame.height)
             return onScreen.insetBy(dx: -3, dy: -3).contains(mouse)
         }
-        if scene.face?.why == nil, scene.face?.card == nil, scene.face?.plan == nil { scene.cardFrame = .zero }
+        if inside {
+            lastInside = Date()
+            if !scene.hovering { scene.hovering = true }
+        } else if scene.hovering, Date().timeIntervalSince(lastInside) > Self.hoverGrace {
+            scene.hovering = false
+        }
+        // No item card on screen (none at all, the small prompt card stands in its place, or a
+        // result's card has stepped back).
+        if scene.shownPrompt != nil || scene.hidesItemCard
+            || (scene.face?.why == nil && scene.face?.card == nil && scene.face?.plan == nil) {
+            scene.cardFrame = .zero
+        }
         panel.ignoresMouseEvents = !(inside || scene.pressing)   // a held talk chip keeps the mouse until it lets go
+        countSaveQuestion()
         if inside != lastHover {
             lastHover = inside
             onHover(inside)

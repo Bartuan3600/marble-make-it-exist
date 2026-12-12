@@ -2,6 +2,287 @@ import XCTest
 @testable import PipCore
 
 final class OfferInputTests: XCTestCase {
+    func testModelMayOnlySuggestSpokenNamesAndLocalExclusions() async {
+        let request = "From now on please leave out Acme."
+        XCTAssertEqual(Instruction.checkedSuggestion("acme", in: request, naming: false),
+                       .rule("Always skip Acme", .routine))
+        for response in ["NONE", "Ac", "Fern Press", "Yes", "Acme everywhere"] {
+            XCTAssertNil(Instruction.checkedSuggestion(response, in: request, naming: false))
+        }
+        XCTAssertEqual(Instruction.checkedSuggestion("weekly invoices", in: "Maybe Weekly Invoices", naming: true),
+                       .name("Weekly Invoices"))
+        XCTAssertNil(Instruction.checkedSuggestion("Other", in: "Maybe Weekly Invoices", naming: true))
+        let direct = await Instruction.suggestRoutine("Always skip Acme", naming: false)
+        XCTAssertNil(direct, "Deterministic instructions must skip the model")
+        XCTAssertFalse(Instruction.mightDescribeRoutine("Only the first two", naming: false))
+        XCTAssertFalse(Instruction.mightDescribeRoutine("Yes", naming: true))
+    }
+
+    func testInterruptedSpeechCannotSaveOrConfirmAnything() {
+        var words = UtteranceEnd()
+        words.interrupted = true
+        for intent in [Instruction.Intent.approve, .save, .name("Weekly"), .rule("Always skip Acme", .routine)] {
+            XCTAssertFalse(words.accepts(intent))
+        }
+        XCTAssertTrue(words.accepts(.stop))
+        XCTAssertTrue(words.accepts(.edit("skip one")))
+    }
+
+    @MainActor func testLateSpeechExtendsOnlyToTwelveSeconds() async throws {
+        let target = try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.current)))
+        for cutoff in [false, true] {
+            let mic = FakeVoice()
+            let input = OfferInput(voice: mic)
+            var clock = ContinuousClock.now
+            input.now = { clock }
+            input.listenAfterOffers = true
+            input.onStatus = { _ in }
+            var notes: [Instruction] = []
+            input.onInstruction = { notes.append($0) }
+            input.show(target, cue: .followUp)
+            let preview = try XCTUnwrap(mic.onPreview)
+            clock += .milliseconds(4700)
+            preview(.partial("Yes, but"))
+            XCTAssertEqual(try XCTUnwrap(input.status.listenEndsAt).timeIntervalSinceNow, 2, accuracy: 0.3)
+            clock += .milliseconds(900)
+            preview(.partial("Yes, but skip one"))
+            if cutoff {
+                for _ in 0..<7 {
+                    clock += .seconds(1)
+                    preview(.level(0.002))
+                    preview(.level(0.12))
+                }
+            }
+            mic.completion?("Yes, but skip one")
+            XCTAssertEqual(notes.map(\.intent), cutoff ? [] : [.edit("skip one")])
+        }
+    }
+
+    @MainActor func testRuleThenSaveUsesFreshCaptureOnSameTable() async throws {
+        struct Rows: TableWriter {
+            let name: String
+            let rows: [[String]]
+            func read() throws -> TableState {
+                TableState(documentID: "/tmp/Test.numbers", sheet: "Ledger", table: name,
+                           headers: ["Invoice", "Vendor"], rows: rows)
+            }
+            func replace(row: Int, expected: TableState, with values: [String]) throws {
+                XCTFail("No writes from a routine instruction")
+            }
+        }
+        let example = ["INV-101", "Fern"]
+        let batch = TableBatch(table: Rows(name: "Paid", rows: [example, ["", ""], ["", ""]]),
+                               source: Rows(name: "Inbox", rows: [example, ["INV-102", "Acme"], ["INV-103", "Oak"]]),
+                               key: "Invoice")
+        let run = await batch.prepare()
+        let target = ReviewTarget.table(try XCTUnwrap(run?.id))
+        try await checkVisiblePromptRecovery(target)
+        try checkModelRecovery(target)
+        try await checkSilentStreamsAndNumbersAnswers(target)
+        let mic = FakeVoice()
+        let input = OfferInput(voice: mic)
+        var notes: [Instruction] = []
+        input.listenAfterOffers = true
+        input.onStatus = { _ in }
+        input.onInstruction = { notes.append($0) }
+        var clock = ContinuousClock.now
+        input.now = { clock }
+        input.listenWhileVisible = true
+        input.show(target, cue: .rows(2))
+        XCTAssertNil(input.status.listenEndsAt)
+        XCTAssertFalse(input.holdingTalkKey)
+        clock += .seconds(45)
+        let silent = try XCTUnwrap(mic.completion)
+        silent(nil)
+        XCTAssertTrue(mic.active)
+        silent("Yes")
+        XCTAssertTrue(notes.isEmpty)
+        clock += .seconds(45)
+        let first = try XCTUnwrap(mic.completion)
+        first("Yes, but always skip Acme.")
+        input.showPrompt(target, cue: .confirmRule)
+        first("Yes")
+        XCTAssertEqual(notes.map(\.intent), [.rule("always skip Acme", .routine)])
+        mic.onPreview?(.partial("Yes"))
+        clock += .milliseconds(1501)
+        mic.onPreview?(.level(0.001))
+        mic.completion?("Yes")
+        input.showPrompt(target, cue: .saveRoutine)
+        mic.completion?("Save this as Weekly Invoices.")
+        XCTAssertEqual(mic.starts, 4)
+        input.show(nil)
+        input.show(target)
+        XCTAssertTrue(mic.active)
+        let lowConfidence = try XCTUnwrap(mic.completion)
+        mic.onPreview?(.partial("Yes"))
+        lowConfidence(nil)
+        XCTAssertTrue(mic.active)
+        lowConfidence("Yes")
+        XCTAssertTrue(mic.active)
+        mic.onPreview?(.partial("unclear"))
+        mic.completion?(nil)
+        XCTAssertTrue(mic.active)
+        mic.onPreview?(.partial("unclear"))
+        mic.completion?(nil)
+        XCTAssertFalse(mic.active, "Repeated recognition failures stop after two retries")
+        input.show(nil)
+        input.show(target)
+        let late = try XCTUnwrap(mic.completion)
+        input.show(nil)
+        XCTAssertFalse(mic.active)
+        late("Yes")
+        XCTAssertTrue(Instruction.requestsRunWithRule("Yes. But always skip Acme."))
+        XCTAssertFalse(Instruction.requestsRunWithRule("Always skip Acme."))
+        XCTAssertEqual(notes.map(\.intent), [.rule("always skip Acme", .routine), .approve, .name("Weekly Invoices")])
+        XCTAssertEqual(Instruction("Never include Acme everywhere.", for: target)?.intent,
+                       .rule("Never include Acme", .everywhere))
+        XCTAssertEqual(Instruction("Always skip Acme", for: target)?.intent, .rule("Always skip Acme", .routine))
+        XCTAssertEqual(Instruction("Save", for: target)?.intent, .save)
+        XCTAssertEqual(Instruction("Name it Weekly invoices", for: target)?.intent, .name("Weekly invoices"))
+        XCTAssertEqual(Instruction("Save?", for: target)?.intent, .edit("Save?"))
+        XCTAssertEqual(Instruction("Save", for: .open(UUID()))?.intent, .approve)
+        XCTAssertNil(Instruction("Always skip\nAcme", for: target))
+    }
+
+    @MainActor private func checkSilentStreamsAndNumbersAnswers(_ target: ReviewTarget) async throws {
+        let mic = FakeVoice()
+        let input = OfferInput(voice: mic)
+        var events: [OfferInput.Diagnostic] = []
+        var notes: [Instruction] = []
+        var now = ContinuousClock.now
+        input.now = { now }
+        input.listenAfterOffers = true
+        input.listenWhileVisible = true
+        input.canResumeListening = { true }
+        input.onStatus = { _ in }
+        input.onDiagnostic = { events.append($0) }
+        input.onInstruction = { notes.append($0) }
+        input.show(target, cue: .rows(2))
+        input.sleep = { _ in await Task.yield() }
+        for i in 0..<8 {
+            let previous = try XCTUnwrap(mic.completion)
+            now += .seconds(i % 3 + 1)
+            previous(i.isMultiple(of: 2) ? nil : " ")
+            XCTAssertFalse(mic.active)
+            previous("Yes")
+            for _ in 0..<100 where !mic.active { await Task.yield() }
+            XCTAssertTrue(mic.active)
+            XCTAssertTrue(notes.isEmpty)
+            input.show(target, cue: .rows(2))
+            XCTAssertEqual(mic.starts, i + 2, "Redrawing must not restart the same stream")
+        }
+        XCTAssertEqual(events.filter { $0 == .restartingSilentStream }.count, 8)
+        mic.completion?(nil)
+        input.show(nil)
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertFalse(mic.active, "Dismissal cancels a scheduled renewal")
+        for answer in ["Yes.", "Yeah", "Yep", "Ja!", "Okay", "Go", "Do it"] {
+            input.showPrompt(target, cue: .confirmRule)
+            mic.onPreview?(.partial(answer))
+            now += .milliseconds(1499)
+            mic.onPreview?(.level(0.001))
+            XCTAssertTrue(mic.active)
+            now += .milliseconds(1)
+            mic.onPreview?(.level(0.001))
+            mic.completion?(answer)
+            XCTAssertEqual(notes.last?.intent, .approve, answer)
+            XCTAssertEqual(events.last, .intentApprove)
+        }
+        XCTAssertEqual(notes.count, 7)
+        for words in ["Jes", "Ja?", "Yeah, but skip one", "Go away", "Nein", "Yes but", "Okay no"] {
+            XCTAssertNotEqual(Instruction(words, for: target)?.intent, .approve)
+            input.showPrompt(target, cue: .confirmRule)
+            mic.onPreview?(.partial(words))
+            mic.completion?("Ja")
+            XCTAssertEqual(notes.count, 7, words)
+        }
+        input.show(nil)
+    }
+
+    @MainActor private func checkModelRecovery(_ target: ReviewTarget) throws {
+        for scenario in ["same", "dismissed", "cancelled", "hidden", "stale", "off", "manual", "reenabled", "race"] {
+            let mic = FakeVoice()
+            let input = OfferInput(voice: mic)
+            input.listenAfterOffers = true
+            input.listenWhileVisible = true
+            input.canResumeListening = { scenario != "hidden" }
+            input.onStatus = { _ in }
+            input.onInstruction = { _ in XCTFail("Stale speech delivered after model switch") }
+            var now = ContinuousClock.now
+            input.now = { now }
+            input.show(target, cue: .rows(2))
+            let old = try XCTUnwrap(mic.completion)
+            now += .seconds(20)
+            mic.lastCaptureFailure = .recognizerFailed
+            if scenario == "race" {
+                input.resumeAfterModelReady()
+                XCTAssertEqual(mic.starts, 1, "Do not interrupt a working stream")
+                old(nil)
+                XCTAssertEqual(mic.starts, 2, "Use the newly ready engine once")
+                mic.completion?(nil)
+                XCTAssertEqual(mic.starts, 2, "Another failure must not loop")
+                input.show(nil)
+                continue
+            }
+            old(nil)
+            XCTAssertFalse(mic.active)
+            XCTAssertEqual(input.state, .unavailable)
+            XCTAssertEqual(mic.starts, 1, "An OS failure must not trigger the silent-stream retry loop")
+            mic.lastCaptureFailure = nil
+            switch scenario {
+            case "dismissed": input.show(nil)
+            case "cancelled": input.cancel()
+            case "stale": input.show(.open(UUID()))
+            case "off": input.listenAfterOffers = false
+            case "manual": input.press(); input.cancel()
+            case "reenabled": input.listenAfterOffers = false; input.listenAfterOffers = true
+            default: break
+            }
+            let starts = mic.starts
+            input.resumeAfterModelReady()
+            input.resumeAfterModelReady()
+            old("Yes")
+            XCTAssertEqual(mic.starts, starts + (scenario == "same" ? 1 : 0), scenario)
+            XCTAssertEqual(mic.active, scenario == "same", scenario)
+            input.show(nil)
+        }
+    }
+
+    @MainActor private func checkVisiblePromptRecovery(_ target: ReviewTarget) async throws {
+        for scenario in ["grant", "declined", "dismissed", "inactive", "busy", "unavailable", "startFailure"] {
+            let mic = FakeVoice()
+            mic.allowed = scenario == "startFailure"
+            mic.askable = !["busy", "unavailable", "startFailure"].contains(scenario)
+            mic.failStarts = scenario == "startFailure" ? 1 : 0
+            let input = OfferInput(voice: mic)
+            input.listenAfterOffers = true
+            input.listenWhileVisible = true
+            input.sleep = { _ in await Task.yield() }
+            input.onStatus = { _ in }
+            input.canResumeListening = { scenario != "inactive" }
+            var events: [OfferInput.Diagnostic] = []
+            input.onDiagnostic = { events.append($0) }
+            input.show(target, cue: .rows(2))
+            if scenario == "dismissed" { input.show(nil) }
+            mic.allowed = !["declined", "unavailable"].contains(scenario)
+            mic.answer?()
+            XCTAssertFalse(mic.active, "Permission callback alone is never sufficient")
+            for _ in 0..<100 where !mic.active { await Task.yield() }
+            if ["grant", "busy", "startFailure"].contains(scenario) {
+                XCTAssertTrue(mic.active, scenario)
+                XCTAssertEqual(events.last, .automaticStarted)
+                XCTAssertTrue(events.contains(.retrying))
+                if scenario == "grant" { XCTAssertTrue(events.contains(.accessGranted)) }
+                if scenario == "startFailure" { XCTAssertTrue(events.contains(.captureFailed)) }
+            } else {
+                XCTAssertFalse(mic.active, scenario)
+                if scenario == "inactive" { XCTAssertEqual(events.last, .inactiveWindow) }
+                if scenario == "unavailable" { XCTAssertEqual(events.filter { $0 == .retrying }.count, 2) }
+            }
+            input.show(nil)
+        }
+    }
+
     @MainActor func testSilenceDetachesCaptureBeforeHidingIndicatorAndIgnoresLateSpeech() async throws {
         let mic = FakeVoice()
         var input: OfferInput? = OfferInput(voice: mic)
@@ -114,12 +395,62 @@ final class OfferInputTests: XCTestCase {
             }
             old("Use tomorrow")
             spoke()
-            XCTAssertEqual(mic.starts, 1)
-            XCTAssertFalse(input.status.listening)
+            XCTAssertEqual(mic.starts, action == "earlyYes" ? 2 : 1)
+            XCTAssertEqual(input.status.listening, action == "earlyYes")
             let expected: [Instruction.Intent] = action == "type" ? [.why] :
-                action == "earlyYes" ? [.approve] : action == "stop" ? [.stop] : []
+                action == "stop" ? [.stop] : []
             XCTAssertEqual(notes.map(\.intent), expected, action)
         }
+    }
+
+    @MainActor func testEarlyYesAndKeyUpRequireRealQuietAndRejectLaterCorrections() async throws {
+        let key = try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.current)))
+        var captures = [(OfferInput, FakeVoice)]()
+        var delivered = [String: Duration]()
+        var corrections: [Instruction.Intent] = []
+        var began = [String: ContinuousClock.Instant]()
+        for action in ["finalOnly", "earlyFinal", "correction", "noise", "hidden", "disabled", "unsure", "split", "synchronous"] {
+            let mic = FakeVoice()
+            let input = OfferInput(voice: mic)
+            captures.append((input, mic))
+            input.onInstruction = { note in
+                guard note.intent == .approve else { corrections.append(note.intent); return }
+                XCTAssertNil(delivered[action])
+                delivered[action] = ContinuousClock.now - began[action]!
+            }
+            input.onStatus = { _ in }
+            input.listenAfterOffers = true
+            input.show(key, cue: .followUp)
+            if action != "finalOnly" { mic.onPreview?(.partial("Yes")) }
+            input.release()
+            XCTAssertEqual(mic.ends, 0)
+            let old = try XCTUnwrap(mic.completion)
+            began[action] = .now
+            if action == "synchronous" { mic.immediatePreview = .partial("but wait") }
+            old("Yes")
+            XCTAssertTrue(mic.active, "Keep listening for a correction")
+            XCTAssertNil(input.status.intent)
+            old("Yes")
+            input.release()
+            switch action {
+            case "correction":
+                mic.onPreview?(.partial("but skip one"))
+                mic.completion?("Yes")
+            case "split": mic.completion?("but skip the last one")
+            case "noise": mic.onPreview?(.level(0.14))
+            case "hidden": input.show(nil)
+            case "disabled": input.listenAfterOffers = false
+            case "unsure": mic.completion?(nil)
+            default: break
+            }
+        }
+        try await Task.sleep(for: .milliseconds(1200))
+        XCTAssertTrue(delivered.isEmpty)
+        for _ in 0..<100 where delivered.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(Set(delivered.keys), ["finalOnly", "earlyFinal"])
+        XCTAssertEqual(corrections, [.edit("skip the last one")])
+        for duration in delivered.values { XCTAssertGreaterThanOrEqual(duration, .milliseconds(1500)) }
+        for (input, _) in captures { input.show(nil) }
     }
 
     @MainActor func testSwitchWhileDisplayingFinalTranscriptRetiresTheInstruction() async throws {
@@ -680,6 +1011,8 @@ final class OfferInputTests: XCTestCase {
 @MainActor private final class FakeVoice: LocalVoice {
     var utterances = [String]()
     var starts = 0
+    var failStarts = 0
+    var lastCaptureFailure: OfferInput.Diagnostic?
     var active = false
     var ends = 0
     var spoken: (@MainActor @Sendable () -> Void)?
@@ -696,6 +1029,7 @@ final class OfferInputTests: XCTestCase {
     }
     var onPreview: (@MainActor @Sendable (VoicePreview) -> Void)?
     var completion: (@MainActor @Sendable (String?) -> Void)?
+    var immediatePreview: VoicePreview?
     func speak(_ cue: OfferCue) { utterances.append(cue.phrase) }
     func speak(_ cue: OfferCue, finished: @escaping @MainActor @Sendable () -> Void) {
         speak(cue)
@@ -703,9 +1037,11 @@ final class OfferInputTests: XCTestCase {
     }
     func begin(_ result: @escaping @MainActor @Sendable (String?) -> Void) -> Bool {
         guard allowed else { return false }
+        if failStarts > 0 { failStarts -= 1; return false }
         active = true
         starts += 1
         completion = result
+        if let immediatePreview { onPreview?(immediatePreview) }
         return true
     }
     func end() { ends += 1; active = false }
