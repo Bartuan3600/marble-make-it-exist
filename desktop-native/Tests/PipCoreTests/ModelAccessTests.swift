@@ -104,15 +104,18 @@ final class ModelAccessTests: XCTestCase {
         XCTAssertTrue(asked.needsClarification)
     }
 
-    func testAYesDuringTheQuestionWins() async throws {
+    func testAYesDuringTheQuestionWritesNothing() async throws {
         let (batch, log, run) = try await offer()
         let note = try XCTUnwrap(Instruction("leave out Birch", for: .table(run.id)))
         let reply = await batch.respond(to: note, today: day, interpret: { _, _ in
-            _ = await batch.approve(run.id)
-            return TableChange(understood: true, keep: ["INV-3"])
+            let early = await batch.approve(run.id)
+            XCTAssertNil(early)
+            return TableChange(understood: true, keep: ["INV-3", "INV-4"])
         })
-        XCTAssertEqual(reply, .stale)
-        XCTAssertEqual(log.state.rows.map { $0[0] }, ["INV-1", "INV-2", "INV-3", "INV-4", ""])
+        XCTAssertEqual(log.state.rows[1], ["", "", ""])
+        guard case .review(let revised) = reply else { return XCTFail("\(reply)") }
+        _ = await batch.approve(revised.id)
+        XCTAssertEqual(log.state.rows.map { $0[0] }, ["INV-1", "INV-3", "INV-4", "", ""])
     }
 
     func testTheQuestionGoesToTheLocalApiWithoutAKey() async throws {

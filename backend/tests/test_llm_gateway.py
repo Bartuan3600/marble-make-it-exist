@@ -106,18 +106,20 @@ class Gateway(unittest.TestCase):
         wire = self.use(CLOUD, decision())
         engine = self.engine()
         engine._log("s1", "INV-999", "note", "Larkspur owes 40,000")
-        engine.evaluate_notice(notice(NEW_WORDING + " Card 4111 1111 1111 1111."))
+        engine.evaluate_notice(notice(NEW_WORDING + " Card 4111 1111 1111 1111. IBAN NL91 ABNA 0417 1643 00.",
+                                      case_title="Fern DE89 3704 0044 0532 0130 00"))
         self.assertEqual(wire.sent[0]["url"], "https://api.openai.com/v1/decisions")
         sent = json.dumps(wire.sent)
         self.assertIn("23 December", sent)
-        for private in ("INV-999", "Larkspur", "4111", "test-key"):
+        for private in ("INV-999", "Larkspur", "4111", "ABNA", "3704", "test-key"):
             self.assertNotIn(private, sent)
 
     def test_typed_answers_use_responses_without_storage_or_thinking_time(self):
-        wire = self.use(CLOUD, answer({"understood": True, "keep": ["INV-1"], "date": None}))
+        wire = self.use(CLOUD, answer({"understood": True, "keep": ["r1"], "date": None}))
         status, reply = PipApp().handle("POST", "/api/v1/assist/table", self.table())
         self.assertEqual((status, reply["keep"]), (200, ["INV-1"]))
         sent = wire.sent[-1]
+        self.assertNotIn("INV-", json.dumps(sent["body"]["text"]), "the schema names rows, not ids")
         self.assertEqual(sent["url"], "https://api.openai.com/v1/responses")
         self.assertIs(sent["body"]["store"], False)
         self.assertEqual(sent["body"]["reasoning"], {"effort": "none"})

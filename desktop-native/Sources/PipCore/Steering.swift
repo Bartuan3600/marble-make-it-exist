@@ -95,7 +95,7 @@ public extension TableBatch {
             // The rules answer at once. Only words they don't know go to the model, and its answer is
             // checked against this very review: the rows may have changed, or been approved, meanwhile.
             if let interpret, run.preview.edit(text, today: today) == nil,
-               let change = await interpret(text, run.preview) {
+               let change = await askForChange(id, { await interpret(text, run.preview) }) {
                 guard let review = revise(id, { $0.applying(change, today: today) }) else { return .stale }
                 return .review(review)
             }

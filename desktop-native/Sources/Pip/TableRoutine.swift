@@ -103,6 +103,8 @@ final class TableRoutine {
         }
     }
     private var voice: VoiceFace?
+    /// A spoken change is being read. A yes waits for the changed rows.
+    private var changing = false
     /// What Eti made of the last words, shown until the mic opens again.
     private var understood: (VoiceFace.Intent, String?)?
 
@@ -180,7 +182,7 @@ final class TableRoutine {
 
     /// ⌃⏎ or a click. Only the review the person sees is approved, by its own id.
     func accept() {
-        guard stage == .review, let batch, let review = run, review.face.clickAccepts else { return }
+        guard stage == .review, !changing, let batch, let review = run, review.face.clickAccepts else { return }
         stage = .working
         whyPinned = false
         nodNext = true
@@ -338,8 +340,11 @@ final class TableRoutine {
         guard stage == .review, let batch, let shown = run, note.target == .table(shown.id) else { return }
         if note.intent == .stop { return waveOff() }
         understood = Understood.face(note.intent)
+        if case .edit = note.intent { changing = true }
         Task {
+            defer { self.changing = false }
             let reply = await batch.respond(to: note, today: DayDate(date: Date()), keep: keepLimit, interpret: interpret)
+            self.changing = false
             guard self.stage == .review, self.run?.id == shown.id else { return }
             switch reply {
             case .explanation:

@@ -126,7 +126,11 @@ def handle(path: str, body: dict, client: Callable[[Any], Any]) -> Tuple[int, Di
     try:
         if table:
             said, headers, rows, today = question
-            return 200, checked_change(model.interpret(said, headers, rows, today), rows, headers, today)
+            # Neutral names: a row's own id can be a claim or account number, and the schema would repeat it unmasked.
+            names = {f"r{i}": r["id"] for i, r in enumerate(rows, 1)}
+            neutral = [{"id": n, "values": r["values"]} for n, r in zip(names, rows)]
+            change = checked_change(model.interpret(said, headers, neutral, today), neutral, headers, today)
+            return 200, {**change, "keep": [names[n] for n in change["keep"]]}
         step, controls = question
         found = model.find(step, controls).get("id")
         return 200, {"id": found if found in {c["id"] for c in controls} else None}

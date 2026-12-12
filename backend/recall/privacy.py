@@ -10,7 +10,7 @@ import re
 
 SECRET_TARGET = re.compile(
     r"pass(?:word|code)?|\bpin\b|token|secret|api.?key|card.?number|\bcv[cv]2?\b|\biban\b|security.?code|\botp\b", re.I)
-SECRET_VALUE = re.compile(r"(?:\d[ -]?){13,19}|\b(?:sk-|gh[pousr]_|github_pat_|Bearer\s+)\S+", re.I)
+SECRET_VALUE = re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b|(?:\d[ -]?){13,19}|\b(?:sk-|gh[pousr]_|github_pat_|Bearer\s+)\S+", re.I)
 
 
 def has_secret(text: str) -> bool:

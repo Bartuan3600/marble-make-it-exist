@@ -562,6 +562,8 @@ public actor TableBatch {
     private var before: [[String]] = []
     private var current: TableRun?
     private var stopRequested = false
+    /// The person is changing this review right now. A yes would still mean the rows they just left out.
+    private var changing: TableRun.ID?
     private var dismissedOn: String?
     private let today: @Sendable () -> String
     /// The person's saved limit, asked for at every new offer.
@@ -657,6 +659,13 @@ public actor TableBatch {
         }
     }
 
+    /// Asks for the change while this review cannot be approved. Stop and dismiss still work.
+    func askForChange(_ id: TableRun.ID, _ ask: @Sendable () async -> TableChange?) async -> TableChange? {
+        changing = id
+        defer { if changing == id { changing = nil } }
+        return await ask()
+    }
+
     /// An edit consumes the old approval ID, including when the edit is unclear.
     /// The public steering path can only remove the last row or change a date.
     func revise(_ id: TableRun.ID, _ edit: @Sendable (TablePreview) -> TablePreview?) -> TableRun? {
@@ -728,7 +737,7 @@ public actor TableBatch {
 
     @discardableResult
     public func approve(_ id: TableRun.ID, progress: @Sendable (TableRun) async -> Void = { _ in }) async -> TableRun? {
-        guard var run = current, run.id == id, run.phase == .review, !run.needsClarification,
+        guard var run = current, run.id == id, run.phase == .review, !run.needsClarification, changing != id,
               var expected = original, let inputs else { return nil }
         stopRequested = false
         before = run.preview.rows.indices.map { expected.rows.indices.contains(first + $0) ? expected.rows[first + $0] : [] }

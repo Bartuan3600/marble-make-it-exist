@@ -123,7 +123,8 @@ class OpenAIDecisionClassifier:
     def classify(self, question: str, options: List[dict], context: dict) -> Tuple[str, float, Dict[str, float]]:
         if self.base_is_default:
             # The session notes can name other customers. Off this Mac goes only the case in question.
-            context = {**context, "diary": [], "text": llm_client.mask(context.get("text") or "")}
+            context = {k: llm_client.mask(v) if isinstance(v, str) else v for k, v in context.items()}
+            context["diary"] = []
         started = time.monotonic()
         try:
             out = self._classify(question, options, context)
