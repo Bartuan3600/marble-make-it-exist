@@ -6,9 +6,14 @@ in controller.py / safety.py. Element ids resolve to pixels from the latest UISn
 from __future__ import annotations
 
 import ctypes
+import json
+import math
+import os
+import shutil
+import subprocess
 import sys
 import time
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:  # Python 3.8+
     from typing import Protocol
@@ -143,7 +148,219 @@ VK = {"ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "e
       "down": 0x28}
 VK.update({f"f{i}": 0x6F + i for i in range(1, 13)})
 UIA_INTERACTIVE_ROLES = {"Button", "Edit", "CheckBox", "RadioButton", "ComboBox", "ListItem", "MenuItem",
-                         "TabItem", "Hyperlink", "TreeItem", "DataItem", "SplitButton", "Document", "Text"}
+                         "TabItem", "Hyperlink", "TreeItem", "DataItem", "HeaderItem", "SplitButton",
+                         "Document", "Text", "Slider", "Spinner"}
+UIA_VALUE_ROLES = {"Edit", "ComboBox", "Document", "DataItem", "Text"}
+WINDOWS_DOC_APPS = {
+    "excel.exe": "Excel",
+    "winword.exe": "Word",
+    "acrobat.exe": "PDF",
+    "acrord32.exe": "PDF",
+    "sumatrapdf.exe": "PDF",
+    "foxitpdfreader.exe": "PDF",
+    "foxitreader.exe": "PDF",
+    "pdfxcview.exe": "PDF",
+    "soffice.bin": "LibreOffice",
+}
+
+_NATIVE_UIA_PS = r"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$hwnd = [IntPtr]::new([Int64]$args[0])
+$maxDepth = [int]$args[1]
+$maxNodes = [int]$args[2]
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+if ($null -eq $root) {
+  @{ class_name = 'unknown'; nodes = @() } | ConvertTo-Json -Depth 4 -Compress
+  exit 0
+}
+$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+$valuePat = [System.Windows.Automation.ValuePattern]::Pattern
+$queue = [System.Collections.Generic.Queue[object]]::new()
+$first = $walker.GetFirstChild($root)
+while ($null -ne $first) {
+  $queue.Enqueue(@($first, 1))
+  $first = $walker.GetNextSibling($first)
+}
+$nodes = [System.Collections.Generic.List[object]]::new()
+$seen = 0
+while ($queue.Count -gt 0 -and $nodes.Count -lt $maxNodes -and $seen -lt ($maxNodes * 8)) {
+  $item = $queue.Dequeue()
+  $el = $item[0]
+  $depth = [int]$item[1]
+  $seen++
+  try {
+    $cur = $el.Current
+    $role = [string]$cur.ControlType.ProgrammaticName
+    $rect = $cur.BoundingRectangle
+    $off = [bool]$cur.IsOffscreen
+    if (-not $off -and -not $rect.IsEmpty -and
+        -not [double]::IsNaN($rect.Left) -and -not [double]::IsInfinity($rect.Left) -and
+        -not [double]::IsNaN($rect.Top) -and -not [double]::IsInfinity($rect.Top) -and
+        -not [double]::IsNaN($rect.Width) -and -not [double]::IsInfinity($rect.Width) -and
+        -not [double]::IsNaN($rect.Height) -and -not [double]::IsInfinity($rect.Height) -and
+        $rect.Width -gt 0 -and $rect.Height -gt 0) {
+      $val = $null
+      try {
+        $pat = $null
+        if ($el.TryGetCurrentPattern($valuePat, [ref]$pat) -and $null -ne $pat) {
+          $val = [string]$pat.Current.Value
+        }
+      } catch {}
+      $nodes.Add([ordered]@{
+        role = $role
+        name = [string]$cur.Name
+        automation_id = [string]$cur.AutomationId
+        bounds = @([int][Math]::Round($rect.Left), [int][Math]::Round($rect.Top),
+                   [int][Math]::Round($rect.Width), [int][Math]::Round($rect.Height))
+        enabled = [bool]$cur.IsEnabled
+        value = $val
+        focused = [bool]$cur.HasKeyboardFocus
+        is_offscreen = $off
+      })
+    }
+    if ($depth -lt $maxDepth) {
+      $child = $walker.GetFirstChild($el)
+      while ($null -ne $child) {
+        $queue.Enqueue(@($child, $depth + 1))
+        $child = $walker.GetNextSibling($child)
+      }
+    }
+  } catch {}
+}
+$out = [ordered]@{ class_name = [string]$root.Current.ClassName; nodes = @($nodes.ToArray()) }
+$out | ConvertTo-Json -Depth 5 -Compress
+""".strip()
+
+
+def normalize_uia_role(raw_role: str) -> str:
+    """Normalize UIA role strings across uiautomation, pywinauto and .NET UIAutomationClient."""
+    role = (raw_role or "").strip()
+    if "." in role:
+        role = role.rsplit(".", 1)[-1]
+    if role.endswith("Control") and len(role) > len("Control"):
+        role = role[: -len("Control")]
+    return role
+
+
+def classify_windows_app(process_name: str = "", window_title: str = "", class_name: str = "") -> str:
+    """Map Windows process/title/class to a concise app name (Excel, Word, PDF, ...)."""
+    proc = os.path.basename(process_name or "").strip().lower()
+    title_low = (window_title or "").lower()
+    if proc in WINDOWS_DOC_APPS:
+        return WINDOWS_DOC_APPS[proc]
+    if ".pdf" in title_low or "pdf viewer" in title_low or "adobe acrobat" in title_low:
+        return "PDF"
+    if ".xlsx" in title_low or ".xls" in title_low or " - excel" in title_low or class_name == "XLMAIN":
+        return "Excel"
+    if ".docx" in title_low or ".doc" in title_low or " - word" in title_low or class_name == "OpusApp":
+        return "Word"
+    if proc:
+        return os.path.splitext(proc)[0]
+    return class_name or "unknown"
+
+
+def _clamp_bounds(raw_bounds: Any, screen_width: int, screen_height: int) -> Optional[Tuple[int, int, int, int]]:
+    if isinstance(raw_bounds, dict):
+        if "left" in raw_bounds and "right" in raw_bounds:
+            x1, y1 = raw_bounds.get("left"), raw_bounds.get("top")
+            x2, y2 = raw_bounds.get("right"), raw_bounds.get("bottom")
+            if None in (x1, y1, x2, y2):
+                return None
+            vals = (float(x1), float(y1), float(x2) - float(x1), float(y2) - float(y1))
+        else:
+            vals = (float(raw_bounds.get("x", 0)), float(raw_bounds.get("y", 0)),
+                    float(raw_bounds.get("w", 0)), float(raw_bounds.get("h", 0)))
+    elif isinstance(raw_bounds, (list, tuple)) and len(raw_bounds) == 4:
+        vals = tuple(float(v) for v in raw_bounds)  # type: ignore[assignment]
+    else:
+        return None
+    if any(not math.isfinite(v) for v in vals):
+        return None
+    x, y, w, h = vals
+    if w <= 0 or h <= 0 or screen_width <= 0 or screen_height <= 0:
+        return None
+    x1 = max(0, min(screen_width, int(round(x))))
+    y1 = max(0, min(screen_height, int(round(y))))
+    x2 = max(0, min(screen_width, int(round(x + w))))
+    y2 = max(0, min(screen_height, int(round(y + h))))
+    cw, ch = x2 - x1, y2 - y1
+    if cw <= 0 or ch <= 0:
+        return None
+    return x1, y1, cw, ch
+
+
+def normalize_uia_nodes(
+    raw_nodes: Sequence[Dict[str, Any]],
+    screen_width: int,
+    screen_height: int,
+    max_elements: int = 120,
+) -> List[UIElement]:
+    """Filter, clamp, deduplicate, and deterministically order raw Windows UIA nodes into [e1..eN]."""
+    candidates: List[Tuple[Tuple[int, int, int, int, str, str, str], Dict[str, Any]]] = []
+    seen = set()
+    for node in raw_nodes:
+        if node.get("is_offscreen"):
+            continue
+        role = normalize_uia_role(str(node.get("role") or node.get("control_type") or ""))
+        if role not in UIA_INTERACTIVE_ROLES:
+            continue
+        bounds = _clamp_bounds(node.get("bounds"), screen_width, screen_height)
+        if bounds is None:
+            continue
+        name = " ".join(str(node.get("name") or "").split())
+        auto_id = " ".join(str(node.get("automation_id") or "").split())
+        label = name or auto_id
+        raw_val = node.get("value")
+        value = None if raw_val in (None, "") else str(raw_val)
+        if role == "Text" and not label and value is None:
+            continue
+        dedup_key = (role, label, bounds)
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        x, y, _w, _h = bounds
+        sort_key = (y // 8, x // 8, y, x, role, label.lower(), auto_id.lower())
+        candidates.append((sort_key, {
+            "role": role,
+            "name": label,
+            "bounds": bounds,
+            "enabled": bool(node.get("enabled", True)),
+            "value": value,
+            "focused": bool(node.get("focused", False)),
+        }))
+    candidates.sort(key=lambda item: item[0])
+    out: List[UIElement] = []
+    for idx, (_key, item) in enumerate(candidates[:max_elements], start=1):
+        out.append(UIElement(
+            id=f"e{idx}",
+            role=item["role"],
+            name=item["name"],
+            bounds=item["bounds"],
+            enabled=item["enabled"],
+            value=item["value"],
+            focused=item["focused"],
+        ))
+    return out
+
+
+def parse_native_uia_payload(
+    raw_json: str,
+    screen_width: int,
+    screen_height: int,
+    max_elements: int = 120,
+) -> Tuple[str, List[UIElement]]:
+    """Parse JSON emitted by the built-in Windows UIAutomationClient bridge into UIElements."""
+    payload = json.loads((raw_json or "").strip() or "{}")
+    if not isinstance(payload, dict):
+        return "unknown", []
+    class_name = str(payload.get("class_name") or "unknown")
+    nodes = payload.get("nodes") or []
+    if isinstance(nodes, dict):
+        nodes = [nodes]
+    if not isinstance(nodes, list):
+        nodes = []
+    return class_name, normalize_uia_nodes(nodes, screen_width, screen_height, max_elements=max_elements)
 
 
 def vk_for(key: str) -> int:
@@ -161,24 +378,48 @@ def utf16_units(ch: str) -> List[int]:
 
 
 class WindowsUIDriver:
-    """Real Windows driver. Needs Windows; uses only ctypes unless the optional packages
-    uiautomation or pywinauto are installed (then the live UIA element tree is read).
+    """Real Windows driver: live UIA tree + ctypes SendInput for Excel, Word, PDF and general windows.
 
-    observe(): foreground window title + screen size + UIA elements of that window, numbered e1..eN.
-    Without a UIA package the snapshot has no elements and the LLM may use x,y inside the screen.
+    Backend priority:
+      1. `uiautomation` (if installed)
+      2. `pywinauto` (if installed)
+      3. `native-uia` (built-in Windows .NET UIAutomationClient bridge, zero pip dependencies)
+      4. `window-only` (graceful fallback to coordinate clicks if UIA is unavailable or fails)
+
+    observe(): foreground window title + detected app + screen size + deterministically numbered UIA
+    elements [e1..eN]. Coordinates always stay in physical screen pixels aligned with SendInput.
     """
 
-    def __init__(self, max_elements: int = 120, max_depth: int = 12, settle_s: float = 0.25) -> None:
+    def __init__(
+        self,
+        max_elements: int = 120,
+        max_depth: int = 12,
+        settle_s: float = 0.25,
+        backend: Optional[str] = None,
+        uia_timeout_s: float = 4.0,
+    ) -> None:
         if not sys.platform.startswith("win"):
             raise RuntimeError("WindowsUIDriver only runs on Windows; use MockUIDriver elsewhere")
         self.user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        self.kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        self._enable_dpi_awareness()
+        self.max_elements, self.max_depth, self.settle_s = max_elements, max_depth, settle_s
+        self.uia_timeout_s = uia_timeout_s
+        self.backend = backend or self._detect_backend()
+        self.last_uia_error: Optional[str] = None
+        self._setup_sendinput()
+
+    def _enable_dpi_awareness(self) -> None:
         try:
-            self.user32.SetProcessDPIAware()  # physical pixels so UIA bounds == SendInput coordinates
+            # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (-4): physical pixels match UIA rects
+            self.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+            return
         except Exception:  # pragma: no cover
             pass
-        self.max_elements, self.max_depth, self.settle_s = max_elements, max_depth, settle_s
-        self.backend = self._detect_backend()
-        self._setup_sendinput()
+        try:
+            self.user32.SetProcessDPIAware()
+        except Exception:  # pragma: no cover
+            pass
 
     @staticmethod
     def _detect_backend() -> str:
@@ -191,7 +432,10 @@ class WindowsUIDriver:
             import pywinauto  # noqa: F401
             return "pywinauto"
         except Exception:
-            return "window-only"
+            pass
+        if shutil.which("powershell") or shutil.which("pwsh"):
+            return "native-uia"
+        return "window-only"
 
     def _setup_sendinput(self) -> None:
         from ctypes import wintypes
@@ -234,64 +478,159 @@ class WindowsUIDriver:
     def screen_size(self) -> Tuple[int, int]:
         return int(self.user32.GetSystemMetrics(0)), int(self.user32.GetSystemMetrics(1))
 
-    def foreground_title(self) -> str:
-        hwnd = self.user32.GetForegroundWindow()
+    def foreground_hwnd(self) -> int:
+        return int(self.user32.GetForegroundWindow())
+
+    def window_title(self, hwnd: int) -> str:
+        if not hwnd:
+            return ""
         n = self.user32.GetWindowTextLengthW(hwnd)
         buf = ctypes.create_unicode_buffer(n + 1)
         self.user32.GetWindowTextW(hwnd, buf, n + 1)
         return buf.value
 
+    def foreground_title(self) -> str:
+        return self.window_title(self.foreground_hwnd())
+
+    def foreground_process_name(self, hwnd: Optional[int] = None) -> str:
+        from ctypes import wintypes
+        target = self.foreground_hwnd() if hwnd is None else hwnd
+        if not target:
+            return ""
+        pid = wintypes.DWORD(0)
+        self.user32.GetWindowThreadProcessId(target, ctypes.byref(pid))
+        if not pid.value:
+            return ""
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = self.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        if not handle:
+            return ""
+        try:
+            size = wintypes.DWORD(1024)
+            buf = ctypes.create_unicode_buffer(size.value)
+            ok = self.kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size))
+            return os.path.basename(buf.value) if ok else ""
+        finally:
+            self.kernel32.CloseHandle(handle)
+
+    def focus_window(self, hwnd: int) -> bool:
+        """Bring a known window handle to the foreground (used by live smoke checks)."""
+        if not hwnd:
+            return False
+        SW_RESTORE = 9
+        if self.user32.IsIconic(hwnd):
+            self.user32.ShowWindow(hwnd, SW_RESTORE)
+        ok = bool(self.user32.SetForegroundWindow(hwnd))
+        time.sleep(min(self.settle_s, 0.2))
+        return ok or self.foreground_hwnd() == hwnd
+
     def observe(self) -> UISnapshot:
         width, height = self.screen_size()
-        title = self.foreground_title()
+        hwnd = self.foreground_hwnd()
+        title = self.window_title(hwnd)
+        proc = self.foreground_process_name(hwnd)
         elements: List[UIElement] = []
-        app = "unknown"
+        class_name = ""
+        self.last_uia_error = None
         try:
             if self.backend == "uiautomation":
-                app, elements = self._uia_elements_uiautomation()
+                class_name, elements = self._uia_elements_uiautomation(width, height)
             elif self.backend == "pywinauto":
-                app, elements = self._uia_elements_pywinauto()
-        except Exception:  # UIA can throw on exotic windows: degrade to window-only + coordinates
+                class_name, elements = self._uia_elements_pywinauto(hwnd, width, height)
+            elif self.backend == "native-uia":
+                class_name, elements = self._uia_elements_native(hwnd, width, height)
+        except Exception as exc:  # UIA can throw on exotic windows: degrade to window-only + coordinates
+            self.last_uia_error = str(exc)
             elements = []
+        app = classify_windows_app(proc, title, class_name)
         return UISnapshot(title, app, width, height, tuple(elements))
 
-    def _uia_elements_uiautomation(self) -> Tuple[str, List[UIElement]]:
+    def _uia_elements_uiautomation(self, width: int, height: int) -> Tuple[str, List[UIElement]]:
         import uiautomation as auto  # type: ignore
         root = auto.GetForegroundControl()
-        out: List[UIElement] = []
+        raw_nodes: List[Dict[str, Any]] = []
+        limit = self.max_elements * 4
         for ctrl, _depth in auto.WalkControl(root, includeTop=False, maxDepth=self.max_depth):
-            if len(out) >= self.max_elements:
+            if len(raw_nodes) >= limit:
                 break
-            role = ctrl.ControlTypeName.replace("Control", "")
-            r = ctrl.BoundingRectangle
-            if role not in UIA_INTERACTIVE_ROLES or r.width() <= 0 or r.height() <= 0 or ctrl.IsOffscreen:
+            role = normalize_uia_role(getattr(ctrl, "ControlTypeName", ""))
+            if role not in UIA_INTERACTIVE_ROLES:
                 continue
+            r = ctrl.BoundingRectangle
             value = None
-            try:
-                value = ctrl.GetValuePattern().Value if role in ("Edit", "ComboBox", "Document") else None
-            except Exception:
-                pass
-            out.append(UIElement(f"e{len(out) + 1}", role, ctrl.Name or ctrl.AutomationId or "",
-                                 (r.left, r.top, r.width(), r.height()), bool(ctrl.IsEnabled), value,
-                                 bool(ctrl.HasKeyboardFocus)))
-        return str(root.ClassName or "unknown"), out
+            if role in UIA_VALUE_ROLES:
+                try:
+                    value = ctrl.GetValuePattern().Value
+                except Exception:
+                    pass
+            raw_nodes.append({
+                "role": role,
+                "name": getattr(ctrl, "Name", "") or "",
+                "automation_id": getattr(ctrl, "AutomationId", "") or "",
+                "bounds": (r.left, r.top, r.width(), r.height()),
+                "enabled": bool(getattr(ctrl, "IsEnabled", True)),
+                "value": value,
+                "focused": bool(getattr(ctrl, "HasKeyboardFocus", False)),
+                "is_offscreen": bool(getattr(ctrl, "IsOffscreen", False)),
+            })
+        return str(getattr(root, "ClassName", "") or ""), normalize_uia_nodes(raw_nodes, width, height, self.max_elements)
 
-    def _uia_elements_pywinauto(self) -> Tuple[str, List[UIElement]]:
+    def _uia_elements_pywinauto(self, hwnd: int, width: int, height: int) -> Tuple[str, List[UIElement]]:
         from pywinauto import Desktop  # type: ignore
-        hwnd = self.user32.GetForegroundWindow()
         win = Desktop(backend="uia").window(handle=hwnd)
-        out: List[UIElement] = []
+        raw_nodes: List[Dict[str, Any]] = []
+        limit = self.max_elements * 4
         for w in win.descendants():
-            if len(out) >= self.max_elements:
+            if len(raw_nodes) >= limit:
                 break
             info = w.element_info
-            role = info.control_type or ""
-            r = info.rectangle
-            if role not in UIA_INTERACTIVE_ROLES or r.width() <= 0 or r.height() <= 0:
+            role = normalize_uia_role(getattr(info, "control_type", "") or "")
+            if role not in UIA_INTERACTIVE_ROLES:
                 continue
-            out.append(UIElement(f"e{len(out) + 1}", role, info.name or info.automation_id or "",
-                                 (r.left, r.top, r.width(), r.height()), bool(info.enabled), None, False))
-        return str(getattr(win.element_info, "class_name", "unknown")), out
+            r = info.rectangle
+            value = None
+            if role in UIA_VALUE_ROLES:
+                try:
+                    value = w.iface_value.CurrentValue
+                except Exception:
+                    pass
+            focused = False
+            try:
+                focused = bool(w.has_keyboard_focus())
+            except Exception:
+                pass
+            raw_nodes.append({
+                "role": role,
+                "name": getattr(info, "name", "") or "",
+                "automation_id": getattr(info, "automation_id", "") or "",
+                "bounds": (r.left, r.top, r.width(), r.height()),
+                "enabled": bool(getattr(info, "enabled", True)),
+                "value": value,
+                "focused": focused,
+                "is_offscreen": bool(getattr(info, "is_offscreen", False)),
+            })
+        return str(getattr(win.element_info, "class_name", "") or ""), normalize_uia_nodes(
+            raw_nodes, width, height, self.max_elements)
+
+    def _uia_elements_native(self, hwnd: int, width: int, height: int) -> Tuple[str, List[UIElement]]:
+        if not hwnd:
+            return "", []
+        shell = shutil.which("powershell") or shutil.which("pwsh")
+        if not shell:
+            return "", []
+        cmd = f"& {{ {_NATIVE_UIA_PS} }} {int(hwnd)} {int(self.max_depth)} {int(self.max_elements * 4)}"
+        proc = subprocess.run(
+            [shell, "-NoProfile", "-NonInteractive", "-MTA", "-Command", cmd],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=self.uia_timeout_s,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or proc.stdout or f"exit {proc.returncode}").strip())
+        return parse_native_uia_payload(proc.stdout, width, height, max_elements=self.max_elements)
 
     def _absolute(self, x: int, y: int) -> Tuple[int, int]:
         w, h = self.screen_size()
