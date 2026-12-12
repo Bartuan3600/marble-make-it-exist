@@ -156,7 +156,9 @@ public struct NumbersDocument: TableWriter {
         const app = Application('com.apple.Numbers')
         function check(ok) { if (!ok) throw Error('Cannot verify the selected table') }
         function locate(name = request.table) {
-            check(app.running() && app.frontmost())
+            // Reading to find work needs Numbers in front. A run the person approved may finish in the
+            // background: every row still checks this exact file, sheet, table and all its cells.
+            check(app.running() && (request.expected || app.frontmost()))
             const doc = app.documents[0]
             check(doc.file().toString() === request.path)
             const sheet = doc.activeSheet()

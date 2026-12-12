@@ -78,8 +78,9 @@ public struct WhyCard: Equatable, Sendable {
 
 public extension TableBatch {
     init(table: any TableWriter, source: any TableReader, key: String,
+         mapping: [TablePreview.Column]? = nil,
          limit: @escaping @Sendable () -> AmountLimit? = { nil }, names: @escaping @Sendable () -> [String] = { [] }) {
-        self.init(table: table, source: source, key: key, limit: limit, names: names, today: { DayDate(date: Date()).iso })
+        self.init(table: table, source: source, key: key, mapping: mapping, limit: limit, names: names, today: { DayDate(date: Date()).iso })
     }
 }
 
@@ -97,8 +98,10 @@ public extension TableRun {
         case .review:
             if needsClarification { return face("Which rows or date should I use?", .question, .none) }
             let why = WhyCard(what: "Fill \(count) in \(preview.destination)",
-                              reason: "You just logged \(example) this way.",
+                              reason: isKnown ? "Eti knows this work and fills only what is missing."
+                                  : "You just logged \(example) this way.",
                               source: preview.leftOutLine ?? preview.verifiedRunCount.map { "Learned from \($0) verified runs" } ?? "")
+            if isKnown { return face(n == 1 ? "Finish this one?" : "Finish these \(n)?", .offer, .key(yes: true), why) }
             return face(n == 1 ? "Same for the last one?" : "Same for the other \(n)?", .offer, .key(yes: true), why)
         case .working(let i):
             return face("Row \(i) of \(n)", .working, .progress(step: preview.verifiedCount, of: n))

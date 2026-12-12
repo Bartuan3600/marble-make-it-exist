@@ -104,8 +104,14 @@ test('text IDs, empty rows and foreground checks survive write and Undo',()=>{
     assert.deepEqual(after.rows,[['X1','007'],['X2','008']])
     assert.deepEqual(read({expected:after,row:3,values:['','']}),before)
     app.frontmost=()=>false
-    assert.throws(()=>read({expected:before,row:3,values:['X2','008']}))
-    assert.equal(writes.length,4)
+    // Looking for work needs Numbers in front. An approved row may finish in the background,
+    // but only in the same file that is still Numbers' front document.
+    assert.throws(()=>read())
+    read({expected:before,row:3,values:['X2','008']})
+    assert.equal(writes.length,6)
+    app.documents[0]={...app.documents[0],file:()=>({toString:()=>'/other.numbers'})}
+    assert.throws(()=>read({expected:after,row:3,values:['','']}))
+    assert.equal(writes.length,6)
   }
 })
 

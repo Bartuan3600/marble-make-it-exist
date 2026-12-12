@@ -325,7 +325,7 @@ struct SettingsView: View {
                 Line(label: "Local brain", detail: model.repoRoot?.path ?? "Not found") {
                     QuietButton(title: "Choose folder…") { model.chooseRepo() }
                 }
-                Text("The keys work only while the pill is on screen. Eti decides on this Mac only, skips password fields, and reads only the apps listed above.")
+                Text("The keys work only while the pill is on screen. Eti decides on this Mac only, skips password fields, and reads only Numbers, Preview and the apps listed above.")
                     .font(Theme.small()).foregroundStyle(Theme.quietInk).padding(.top, 16)
                     .fixedSize(horizontal: false, vertical: true)
             }

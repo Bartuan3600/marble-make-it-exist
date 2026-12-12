@@ -253,6 +253,32 @@ quote, a mismatched invoice ID and an uncertain date. None should create a dated
 offer. A draft is not sent. Use Control–Escape to dismiss and Control–/ to inspect
 the reason on a US keyboard.
 
+## Known work
+
+Open a commission statement in Preview, then the commission log in Numbers. Etc. says
+“Looks like: Log commission statements”, why, and what it would do. One yes reads the
+statements in that folder, fills the log and opens a summary mail. You send the mail.
+
+```sh
+sh desktop-native/fixtures/statements/setup.sh ~/etc-demo   # fictional PDFs and two empty logs
+```
+
+- **Recognition** is plain code (`ProcessMatcher.swift`), not a model. It compares the last 90
+  seconds with ten sample processes in `ProcessLibrary.swift`. Two can be taken over: commission
+  statements and supplier invoices. Two that fit equally well, or weak evidence: no offer.
+- **What is read:** the title of the window in front in Numbers, Preview and the apps you
+  listed and, if it shows a PDF, that file's text. After a match, also the other PDFs in its
+  folder. It stays in memory for about 90 seconds. Needs Accessibility.
+- **Different wording is fine:** “Statement no.”, “Abrechnungsnr.” and “Reference” are one field
+  (`ProcessDocuments.swift`). A PDF with a missing, unclear or conflicting value is left out
+  and named. Scans and values that exist only in a PDF table are not read.
+- **After your yes** you can work in another app. Every row still checks the exact file, sheet,
+  table and cells. Looking for work needs Numbers in front.
+- **Stop** works between rows. Etc. waits 0.6 seconds after each checked row, so you can follow
+  it and stop it. After a stop it prepares no mail.
+- **Undo** empties the rows Etc. filled. It cannot close the mail, and says so.
+- The same work is offered once. New PDFs, or Pause and Start watching, allow another offer.
+
 ## The window
 
 The sidebar has Home, What Eti knows, Activity, Routines and Settings. Home sums up
