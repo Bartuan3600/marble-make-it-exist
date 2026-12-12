@@ -22,11 +22,16 @@ from backend.recall.engine import MODEL_ALONE_MIN, RecallEngine
 from backend.recall.notes import BOUNDARY_RE
 from backend.store.playbooks import PlaybookStore
 from backend.telemetry.langfuse_client import TelemetryClient
+from backend.tests import test_native_reminders as native
 from backend.tests import test_teach_replay
+from backend.tests import test_watch as watch
+from backend.watch.core import HttpPoster
+from backend.watch.offers import OfferBoard, reminder_approval
 
 TODAY = date(2026, 12, 12)
 CLOUD = {"MOCK_MODE": "true", "PIP_LLM_MODE": "cloud", "OPENAI_API_KEY": "test-key", "OPENAI_BASE_URL": "",
-         "OPENAI_MODEL": "", "OPENAI_DECISION_MODEL": "", "OPENAI_UI_MODEL": "", "LANGFUSE_PUBLIC_KEY": "",
+         "OPENAI_MODEL": "", "OPENAI_DECISION_MODEL": "", "OPENAI_UI_MODEL": "", "OPENAI_TABLE_MODEL": "",
+         "LANGFUSE_PUBLIC_KEY": "",
          "LANGFUSE_SECRET_KEY": "", "PIP_DIARY_PATH": ":memory:", "PIP_LEARNED_PATH": ":memory:",
          "PIP_DB_PATH": ":memory:", "PIP_TODAY": TODAY.isoformat()}
 RULES = {**CLOUD, "PIP_LLM_MODE": "", "OPENAI_API_KEY": ""}
@@ -275,6 +280,72 @@ class RenamedControl(test_teach_replay.Replay):
             self.replay(self.rename("Delete invoice"), lambda controls: "e4")
         self.assertNotIn("Delete invoice", json.dumps(self.asked))
         self.assertFalse(self.driver.saved)
+
+
+class UnknownWordingOnTheMac(unittest.TestCase):
+    """Mail window -> read-ahead -> pause -> pill -> yes, through the real watcher, API and feed.
+    ETC_LIVE_OPENAI=1 with OPENAI_API_KEY runs the same steps against OpenAI (one fictional mail)."""
+
+    TITLE = "Re: Invoice INV-204"
+    TEXT = "Hello,\nyou'll get yours for INV-204 on 23 December. Full amount, no instalments.\nFern"
+
+    def setUp(self):
+        self.live = os.environ.get("ETC_LIVE_OPENAI") == "1"
+        key = os.environ.get("OPENAI_API_KEY", "") if self.live else "test-key"
+        self.api = native.ReminderTests()
+        self.addCleanup(self.api.doCleanups)
+        self.api.setUp()
+        env = mock.patch.dict(os.environ, {"OPENAI_API_KEY": key, "OPENAI_BASE_URL": ""})
+        env.start()
+        self.addCleanup(env.stop)
+        self.calls = []
+        post = llm.OpenAIDecisionClassifier._post
+
+        def counted(client_self, url, body, headers):
+            self.calls.append(body)
+            return post(client_self, url, body, headers) if self.live else decision()
+        wire = mock.patch.object(llm.OpenAIDecisionClassifier, "_post", counted)
+        wire.start()
+        self.addCleanup(wire.stop)
+        self.api.app.recall.set_llm_mode("cloud")
+        self.desk, self.clock = watch.Desk({self.TITLE: self.TEXT}), watch.FakeClock(1_000)
+        poster = HttpPoster(self.api.base)
+        self.board = OfferBoard(cancel=poster.cancel, log=lambda _: None)
+        self.watcher, self.logs, _ = watch.make_watcher(self.desk, self.clock, apps=("Mail",), board=self.board,
+                                                        poster=poster, cooldown_ms=0, no_screenshots=True)
+        self.watcher.prepare = poster.prepare
+        self.board.approve_reminder = reminder_approval(self.api.base, self.api.key, self.watcher.config.session_id)
+
+    def read_mail(self):
+        self.desk.show(self.TITLE, app="Mail")
+        return watch.drive(self.watcher, self.desk, self.clock, watch.pause_after_typing(2))
+
+    def accept(self):
+        offer = self.board.snapshot()["current"]
+        return self.board.act("accept", offer["offer_id"], offer["revision"], self.watcher.verify_source)[0]
+
+    def test_asked_while_reading_shown_after_the_pause_and_saved_on_yes(self):
+        self.desk.show(self.TITLE, app="Mail")
+        watch.drive(self.watcher, self.desk, self.clock, [100, 100, 400, 700, 1000])
+        self.assertEqual(len(self.calls), 1, "asked while the person still reads")
+        self.assertIsNone(self.board.snapshot()["current"], "and nothing is shown yet")
+        self.assertEqual(len(watch.drive(self.watcher, self.desk, self.clock, range(1300, 3400, 300))), 1)
+        self.assertEqual(len(self.calls), 1, "the notice reuses that answer")
+        proposal = self.board.snapshot()["current"]["state"]["proposal"]
+        self.assertEqual((proposal["kind"], proposal["model_read"]), ("question", True))
+        self.assertEqual(proposal["ghost_fields"][0]["value"], "2026-12-28")
+        self.assertEqual(self.accept(), 200)
+
+    def test_a_changed_mail_cannot_be_saved_with_the_old_answer(self):
+        self.read_mail()
+        self.desk.text = self.TEXT.replace("23", "30")
+        self.assertEqual(self.accept(), 409)
+
+    def test_no_read_ahead_unless_switched_on(self):
+        self.watcher.prepare = None
+        self.desk.show(self.TITLE, app="Mail")
+        watch.drive(self.watcher, self.desk, self.clock, [100, 100, 400, 700, 1000])
+        self.assertEqual(self.calls, [])
 
 
 for _name in [n for n in dir(test_teach_replay.Replay) if n.startswith("test_")]:

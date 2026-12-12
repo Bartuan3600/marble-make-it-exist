@@ -201,6 +201,9 @@ struct SetupLines: View {
                 }
             }
 
+            SectionLabel("When the rules are not enough")
+            ModelLines(model: model)
+
             SectionLabel("What macOS allows")
             ForEach(PermissionKind.allCases) { kind in
                 Line(label: kind.name, detail: kind.detail(model.access)) {
@@ -329,7 +332,9 @@ struct SettingsView: View {
                         QuietButton(title: "Choose folder…") { model.chooseRepo() }
                     }
                 }
-                Text("The keys work only while the pill is on screen. Eti decides on this Mac only, skips password fields, and reads only Numbers, Preview and the apps listed above.")
+                Text("The keys work only while the pill is on screen. "
+                     + (model.usesOpenAI ? "Eti decides on this Mac and asks OpenAI only when its rules are not enough. It "
+                        : "Eti decides on this Mac only, ") + "skips password fields, and reads only Numbers, Preview and the apps listed above.")
                     .font(Theme.small()).foregroundStyle(Theme.quietInk).padding(.top, 16)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -345,5 +350,56 @@ struct SettingsView: View {
         let does = "When an offer appears, Eti listens for a few seconds so you can answer by voice. "
             + "The pill shows a wave for as long as the microphone is on. Off: the microphone is never used."
         return VoiceSetting.previewOnly ? does + " Not connected yet: only the voice demo uses it." : does
+    }
+}
+
+/// The one switch that lets text leave this Mac, with what is sent and whether it works.
+private struct ModelLines: View {
+    @Bindable var model: AppModel
+    @State private var key = ""
+    @State private var refused = false
+
+    var body: some View {
+        Line(label: "Ask OpenAI when unsure", detail: detail) {
+            if model.hasOpenAIKey {
+                HoneySwitch(label: "Ask OpenAI when unsure", isOn: $model.usesOpenAI)
+            } else {
+                SecureField("sk-…", text: $key)
+                    .textFieldStyle(.plain)
+                    .font(Theme.body())
+                    .padding(.horizontal, 9)
+                    .frame(width: 130, height: 26)
+                    .background(Theme.tint, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .onSubmit(save)
+                    .accessibilityLabel("OpenAI key")
+                QuietButton(title: "Save", action: save)
+            }
+        }
+        if model.hasOpenAIKey {
+            Line(label: "OpenAI key", detail: model.usesOpenAI ? model.modelLine : "In your Keychain. Not used while this is off.") {
+                QuietButton(title: "Forget") { model.forgetOpenAIKey() }
+            }
+            .task(id: model.usesOpenAI) {
+                while model.usesOpenAI, !Task.isCancelled {
+                    await model.refreshModelLine()
+                    try? await Task.sleep(for: .seconds(3))
+                }
+            }
+        }
+    }
+
+    private var detail: String {
+        if refused { return "That is not an OpenAI key. It starts with sk-." }
+        if model.usesOpenAI {
+            return "Eti sends only what it is unsure about: the latest reply in a mail, the rows you want changed, or the "
+                + "button names of a replay. Card and account numbers are removed. You still approve everything."
+        }
+        return model.hasOpenAIKey ? "Off. Eti uses its rules and sends nothing."
+            : "Off. Eti uses its rules and sends nothing. Add your own key to turn it on; it stays in your Keychain."
+    }
+
+    private func save() {
+        refused = !model.saveOpenAIKey(key)
+        if !refused { key = "" }
     }
 }

@@ -86,7 +86,9 @@ private struct WelcomeAccess: View {
                         voiceRow
                     }
                     card("What leaves this Mac") {
-                        note(Permissions.speechStaysOnMac
+                        note(model.usesOpenAI
+                             ? "Only what I’m unsure about, to OpenAI. You turned that on in Settings."
+                             : Permissions.speechStaysOnMac
                              ? "Nothing. I think on this Mac."
                              : "Nothing while you use the keys. If you answer by voice, macOS may send the sound to Apple to turn it into text.")
                     }

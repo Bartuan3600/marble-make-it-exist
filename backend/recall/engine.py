@@ -363,7 +363,8 @@ class RecallEngine:
         active = getattr(clf, "chat_model" if mode == "local" else "model", "") if clf is not None else ""
         return {"mode": mode, "active_model": active or ("rules" if mode == "mock" else ""), "local": local,
                 "cloud_configured": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
-                "calls": llm_client.summary()}
+                "calls": llm_client.summary(),
+                "last_outcome": (llm_client.recent() or [{"outcome": ""}])[-1]["outcome"]}
 
     def warm(self) -> Dict[str, Any]:
         """Hook for the API owner: call once at startup (or in a background thread) so the first

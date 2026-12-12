@@ -2,7 +2,7 @@
 
 Pip watches a local practice desk when you switch it on. Read an invoice reply, pause, and open the small suggestion at the bottom of the tab. You can edit the proposed value in the form, approve the change or press Esc to dismiss it for that case. The agent checks the result and hands control back to you.
 
-[Team desk](TEAM-DESK.md) · [Contributor rules](AGENTS.md) · [Combined concept](docs/combined-concept.md) · [Track brief](docs/marble-reference/event-and-judging.md) · [Langfuse challenge and recording](docs/langfuse-reference/README.md) · [API](contracts/openapi.yaml)
+[How Eti decides: rules, models and checks](docs/architecture.md) · [Team desk](TEAM-DESK.md) · [Contributor rules](AGENTS.md) · [Combined concept](docs/combined-concept.md) · [Track brief](docs/marble-reference/event-and-judging.md) · [Langfuse challenge and recording](docs/langfuse-reference/README.md) · [API](contracts/openapi.yaml)
 
 ## Try it locally
 

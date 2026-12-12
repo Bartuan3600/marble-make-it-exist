@@ -78,6 +78,14 @@ If a local helper stops on its own, Etc. starts it again up to three times in te
 Recovery uses the current list of allowed apps, even when it changes during setup.
 The log of the run that ended stays in `logs/previous-server.log` or `previous-watcher.log`.
 
+## Ask OpenAI when the rules are not enough
+
+Off by default. Settings › When the rules are not enough takes your own OpenAI key, keeps it in the Keychain and restarts
+the local API with it. Eti can then offer "Maybe follow up Fri 18 Dec?" for wording its rules don't know, understand
+spoken changes such as "leave out Birch and make it the 20th", and find a replay button that was renamed. The row below
+the switch says whether OpenAI answers and how fast. "Forget" deletes the key. Starts with a `--demo-*` flag never ask a
+model. [What is sent, and what only code may do](../docs/architecture.md).
+
 ## First start
 
 The setup has the window to itself: what Eti watches and needs, a short walk past the work

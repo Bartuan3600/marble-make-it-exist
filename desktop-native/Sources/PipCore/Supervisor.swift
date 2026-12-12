@@ -46,6 +46,9 @@ public final class BackendSupervisor {
     public private(set) var plan: BackendPlan?
     public private(set) var check: PermissionCheck?
     public var onChange: (() -> Void)?
+    /// Read at the next `start`, which restarts the API when this changed.
+    public var models = ModelAccess.rulesOnly
+    private var running = ModelAccess.rulesOnly
 
     // Pip runs one pair of local helpers. History Undo also uses this API while watching is paused.
     static private(set) var reminderAPI: NativeReminderAPI?
@@ -96,7 +99,7 @@ public final class BackendSupervisor {
         // the first await, including while waiting for Accessibility.
         self.plan?.apps = apps
         // The API: keep a running one (same repo, same date), else start it on a free port.
-        if server?.isRunning != true || plan?.repo != repo || plan?.today != today {
+        if server?.isRunning != true || plan?.repo != repo || plan?.today != today || running != models {
             stopServer()
             cleanUpOrphans()
             guard let apiPort = PortPicker.pick(preferred: BackendPlan.defaultAPIPort) else {
@@ -109,9 +112,10 @@ public final class BackendSupervisor {
                 return
             }
             plan = next
+            running = models
             launchAPI = NativeReminderAPI(port: apiPort)
             do {
-                server = try launch(next, arguments: next.serverArguments, log: "server.log") { [weak self] pid, code in
+                server = try launch(next, arguments: next.serverArguments, extra: running.serverEnvironment, log: "server.log") { [weak self] pid, code in
                     guard let self, self.server?.processIdentifier == pid, let current = self.plan else { return }
                     Self.reminderAPI = nil
                     guard self.status != .paused else { return }
@@ -191,7 +195,7 @@ public final class BackendSupervisor {
         plan.feedPort = feedPort
         self.plan = plan
         do {
-            watcher = try launch(plan, arguments: plan.watcherArguments, log: "watcher.log") { [weak self] _, code in
+            watcher = try launch(plan, arguments: plan.watcherArguments, extra: running.watcherEnvironment, log: "watcher.log") { [weak self] _, code in
                 guard let self, self.generation == run, self.status != .paused else { return }
                 self.status = .watcherStopped(code: code)
                 self.restartSoon(repo: repo, apps: apps, today: today)
@@ -237,14 +241,14 @@ public final class BackendSupervisor {
 
     // MARK: Children
 
-    private func launch(_ plan: BackendPlan, arguments: [String], log name: String,
+    private func launch(_ plan: BackendPlan, arguments: [String], extra: [String: String], log name: String,
                         onExit: @escaping @MainActor (Int32, Int32) -> Void) throws -> Process {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: plan.python)
         process.arguments = arguments
         process.currentDirectoryURL = plan.repo
         guard let launchAPI else { throw URLError(.cannotConnectToHost) }
-        process.environment = launchAPI.environment(for: plan)
+        process.environment = launchAPI.environment(for: plan).merging(extra) { $1 }
         let logURL = paths.logs.appendingPathComponent(name)
         let earlier = paths.logs.appendingPathComponent("previous-" + name)   // why the last run ended
         try? FileManager.default.removeItem(at: earlier)

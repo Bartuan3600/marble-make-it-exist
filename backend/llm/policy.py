@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Dict
 
 FAST = "gpt-6-luna"       # smallest current OpenAI model; the only one the Decisions API serves
-CAREFUL = "gpt-6.1-terra"  # better at picking one control among many
+CAREFUL = "gpt-6.1-terra"  # compares several rows or controls at once; about four times slower
 
 
 @dataclass(frozen=True)
@@ -36,7 +36,7 @@ TASKS: Dict[str, Task] = {t.name: t for t in (
          "case text and the text about to go out", "the code checks decide alone"),
     Task("note_change", "thinking", FAST, "OPENAI_MODEL", 5.0,
          "the correction, the offer line, allowed changes", "Pip asks which change was meant"),
-    Task("table_change", "thinking", FAST, "OPENAI_MODEL", 5.0,
+    Task("table_change", "thinking", CAREFUL, "OPENAI_TABLE_MODEL", 6.0,
          "the correction and the rows under review", "Eti asks which rows or date"),
     Task("routine_edit", "thinking", FAST, "OPENAI_MODEL", 5.0,
          "the correction and the routine's own text", "Pip asks which change was meant"),

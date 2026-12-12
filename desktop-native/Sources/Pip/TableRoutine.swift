@@ -34,6 +34,8 @@ final class TableRoutine {
     var bringFront: () async -> Bool = { await TableRoutine.bringNumbersFront() }
     /// Saves a limit the person said while a review is up. false: it could not be saved.
     var keepLimit: @Sendable (AmountLimit) -> Bool = { _ in false }
+    /// Reads a spoken change the rules don't know. nil: no model is allowed or none answered.
+    var interpret: (@Sendable (String, TablePreview) async -> TableChange?)?
 
     private(set) var stage = Stage.off
     private(set) var batch: TableBatch?
@@ -337,7 +339,7 @@ final class TableRoutine {
         if note.intent == .stop { return waveOff() }
         understood = Understood.face(note.intent)
         Task {
-            let reply = await batch.respond(to: note, today: DayDate(date: Date()), keep: keepLimit)
+            let reply = await batch.respond(to: note, today: DayDate(date: Date()), keep: keepLimit, interpret: interpret)
             guard self.stage == .review, self.run?.id == shown.id else { return }
             switch reply {
             case .explanation:
