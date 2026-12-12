@@ -62,7 +62,7 @@ final class SavedRoutineTests: XCTestCase {
         let candidate = try XCTUnwrap(finished?.candidate)
         XCTAssertEqual(candidate.key, "Invoice")
         XCTAssertEqual(candidate.columns.map(\.source), headers)
-        XCTAssertEqual(candidate.suggestedName, "Invoices to Log by Invoice")
+        XCTAssertEqual(candidate.suggestedName, "Log invoices")
         XCTAssertTrue(book.save(candidate, name: "Weekly invoices"))
         XCTAssertFalse(book.save(candidate, name: "Overwrite"))
         XCTAssertTrue(book.unsaved.isEmpty)
@@ -430,5 +430,17 @@ final class SavedRoutineTests: XCTestCase {
         let exact = await bound.observe()
         XCTAssertEqual(exact?.fromRoutine, "First")
         XCTAssertEqual(exact?.isRoutineCopy, false)
+    }
+
+    func testSpokenNamesUseTheTaskOrDestinationWithoutSchemaDetails() async throws {
+        for (destination, expected) in [("Invoice Log", "Log invoices"), ("Weekly ledger", "Weekly ledger")] {
+            let engine = batch(SavedRoutineBook(url: nil), table(destination, [invoices[0], blank, blank, blank]))
+            let preview = await engine.prepare()
+            let done = await engine.approve(try XCTUnwrap(preview).id)
+            let candidate = try XCTUnwrap(done?.candidate)
+            XCTAssertEqual(candidate.suggestedName, expected)
+            XCTAssertEqual(candidate.key, "Invoice")
+            XCTAssertEqual(candidate.table, destination)
+        }
     }
 }

@@ -448,7 +448,16 @@ public struct RoutineCandidate: Equatable, Sendable {
     public var key: String { tables.key }
     public var sourceTable: String { tables.sourceTable }
     public var table: String { tables.table }
-    public var suggestedName: String { String("\(sourceTable) to \(table) by \(key)".prefix(80)) }
+    /// Keep the spoken label short. The mapping and match key stay in the details.
+    public var suggestedName: String {
+        let destination = table.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let source = sourceTable.lowercased()
+        if destination.lowercased() == "invoice log" ||
+            (destination.lowercased() == "log" && ["invoice", "invoices"].contains(source)) {
+            return "Log invoices"
+        }
+        return String(destination.prefix(80))
+    }
 }
 
 public struct SavedRoutine: Codable, Equatable, Identifiable, Sendable {
