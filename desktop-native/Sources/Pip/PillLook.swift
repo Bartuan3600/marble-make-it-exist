@@ -28,9 +28,12 @@ struct PillLook: Equatable {
     var routine: RoutineLook?
     /// The microphone and what was heard. nil: this pill has nothing to do with voice.
     var voice: VoiceFace?
+    /// A known process: who does what. The same list is the offer, the progress and the receipt.
+    /// With a plan the card is always there, and `routine`'s rows stand inside its fill step.
+    var plan: PlanLook?
 
     init(text: String, accessory: Accessory, dog: DogState, demo: Bool, why: WhyLook? = nil,
-         clickAccepts: Bool = false, routine: RoutineLook? = nil, voice: VoiceFace? = nil) {
+         clickAccepts: Bool = false, routine: RoutineLook? = nil, voice: VoiceFace? = nil, plan: PlanLook? = nil) {
         self.text = text
         self.accessory = accessory
         self.dog = dog
@@ -39,6 +42,7 @@ struct PillLook: Equatable {
         self.clickAccepts = clickAccepts
         self.routine = routine
         self.voice = voice
+        self.plan = plan
     }
 
     init(_ face: PillFace) {
@@ -72,7 +76,7 @@ struct PillLook: Equatable {
     /// The card says what Eti will touch: where, and the items' names. With one item the pill
     /// says it all, so the card stays away until the why lines are open (they open inside it).
     var card: RoutineLook? {
-        guard let routine, routine.items.count >= 2 || why != nil || valuesChanged else { return nil }
+        guard let routine, plan != nil || routine.items.count >= 2 || why != nil || valuesChanged else { return nil }
         return routine
     }
 
