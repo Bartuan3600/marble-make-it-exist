@@ -1,7 +1,7 @@
 """Langfuse tracing (OTLP/HTTP JSON) + scores (/api/public/scores), stdlib only.
 
-No-op without keys: nothing queued, no thread, no network. Public methods never
-raise and never block on the network (events go out from a daemon thread).
+Mock mode and missing keys keep events local. Public methods never raise
+and never block on the network (events go out from a daemon thread).
 """
 from __future__ import annotations
 
@@ -26,13 +26,16 @@ def _otel_trace_id(tid: str) -> str:
 
 
 class TelemetryClient:
-    """Logs Notice -> Recall -> Ask -> Finish spans. No-op when keys are absent."""
+    """Keep local observations in every mode. Export only live events with keys."""
 
     def __init__(self) -> None:
         self.public_key = os.environ.get("LANGFUSE_PUBLIC_KEY", "").strip()
         self.secret_key = os.environ.get("LANGFUSE_SECRET_KEY", "").strip()
         self.host = (os.environ.get("LANGFUSE_HOST", "").strip() or "https://cloud.langfuse.com").rstrip("/")
-        self.enabled = bool(self.public_key and self.secret_key)
+        live = os.environ.get("MOCK_MODE", "true").lower() in ("0", "false", "no")
+        self.enabled = bool(
+            live and os.getenv("PIP_EXECUTOR", "").strip().lower() != "mock" and self.public_key and self.secret_key
+        )
         self.local_spans: list[dict[str, Any]] = []
         self.local_scores: list[dict[str, Any]] = []
         self.send_errors = 0
@@ -40,6 +43,7 @@ class TelemetryClient:
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
         self._trace_ctx: dict[str, tuple] = {}
+        self._local_only_traces: set[str] = set()
 
     # ---- public API -------------------------------------------------
 
@@ -60,17 +64,23 @@ class TelemetryClient:
         tid = trace_id or f"trace-{uuid.uuid4().hex[:10]}"
         start = start_ms if start_ms is not None else now
         end = end_ms if end_ms is not None else max(now, start)
+        # A live Notice can fall back to replay. Later scores have no mode of their own.
+        if self.enabled and metadata and (
+            metadata.get("mock_mode") or metadata.get("executor_mode") == "mock"
+        ):
+            self._local_only_traces.add(tid)
+        export = self.enabled and tid not in self._local_only_traces
         self.local_spans.append({
             "trace_id": tid,
             "name": name,
             "ts_ms": now,
-            "langfuse_enabled": self.enabled,
+            "langfuse_enabled": export,
             "metadata": metadata,
             "input": input,
             "output": output,
             "duration_ms": max(0, end - start),
         })
-        if self.enabled:
+        if export:
             try:
                 self._queue_span(tid, name, metadata, input, output, start, end, session_id, new_trace)
             except Exception:
@@ -83,7 +93,7 @@ class TelemetryClient:
             "trace_id": trace_id, "name": name, "value": value,
             "comment": comment, "ts_ms": now,
         })
-        if self.enabled:
+        if self.enabled and trace_id not in self._local_only_traces:
             try:
                 body = {"id": uuid.uuid4().hex, "traceId": _otel_trace_id(trace_id), "name": name,
                         "value": value, "dataType": "NUMERIC"}
