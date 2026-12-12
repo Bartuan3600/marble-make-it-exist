@@ -38,11 +38,12 @@ public struct PillOffer: Equatable, Sendable {
     public init?(feed offer: FeedOffer) {
         let p = offer.proposal
         let line = PillText.stripKeyHint(p.pillText)
-        guard !p.proposalID.isEmpty, !line.isEmpty, let due = p.followUpDate else { return nil }
+        guard !offer.offerID.isEmpty, offer.revision > 0, !p.proposalID.isEmpty,
+              !p.caseID.isEmpty, !line.isEmpty, p.kind == "offer", p.decision == "offer",
+              !p.requiresSendConfirmation, p.ghostFields.count == 1, let due = p.followUpDate else { return nil }
         self.init(offerID: offer.offerID, revision: offer.revision, proposalID: p.proposalID, caseID: p.caseID,
                   routineName: p.routineName, line: PillText.oneLine(line, limit: 60),
-                  why: PillText.oneLine(p.why), source: PillText.oneLine(p.sourceSummary, limit: 80), due: due,
-                  isQuestion: p.kind == "unsure" || p.decision == "ask_mid_run")
+                  why: PillText.oneLine(p.why), source: PillText.oneLine(p.sourceSummary, limit: 80), due: due)
     }
 
     /// The sample offer for `--demo-offer`. Its day is computed, its text says it is a demo.
@@ -67,6 +68,25 @@ public struct WhyCard: Equatable, Sendable {
     public var source: String
 }
 
+/// A preview of the exact cells in a reviewed Numbers batch. A preview grants no write permission.
+/// Values are ordered by the columns in this table. Missing provenance stays absent.
+public struct NumbersPreview: Equatable, Sendable {
+    public struct Row: Equatable, Sendable {
+        public let caseID: String
+        public let label: String
+        public let range: String
+        public let values: [String]
+    }
+
+    public let destination: String
+    public let rows: [Row]
+    public let learnedFrom: [String]
+    public let verifiedRunCount: Int?
+    public let verifiedCount: Int
+    public let elapsedMS: Int?
+    public var remainingCount: Int { rows.count - verifiedCount }
+}
+
 /// What the pill shows right now. The view draws this and nothing else.
 public struct PillFace: Equatable, Sendable {
     public enum Accessory: Equatable, Sendable {
@@ -87,6 +107,7 @@ public struct PillFace: Equatable, Sendable {
     public var mood: Mood
     public var demo: Bool
     public var why: WhyCard?
+    public var numbers: NumbersPreview? = nil
     /// A click on the pill means yes.
     public var clickAccepts: Bool
 }
@@ -245,15 +266,12 @@ public struct PillMachine: Sendable {
 
         case .feedAnswered(let id, let answer):
             guard case .working(let o, 1) = phase, o.offerID == id else { return [] }
-            switch answer {
-            case .ok:
-                phase = .working(o, step: 2)
-                return [.save(o)]
-            case .stale:
-                return fail("That offer ended. Nothing was saved.")
-            case .unknown:
+            if answer == .stale { return fail("That offer ended. Nothing was saved.") }
+            guard answer.authorizes(o) else {
                 return fail("Pip could not confirm the offer. Nothing was saved.")
             }
+            phase = .working(o, step: 2)
+            return [.save(o)]
 
         case .progress(let id, let step):
             guard case .working(let o, let now) = phase, o.offerID == id, now >= 2, step > now,

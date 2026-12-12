@@ -18,7 +18,7 @@ public final class PillDriver {
     private let sleep: @Sendable (Double) async -> Void
     /// Each working step stays at least this long, so the pill does not flicker through them.
     private let stepHold: Double
-    private var forwarded: [String: Bool] = [:]
+    private var approvalTime: ContinuousClock.Instant?
 
     public init(actions reminders: ActionService, stepHold: Double = 0.35,
                 sleep: @escaping @Sendable (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
@@ -39,25 +39,26 @@ public final class PillDriver {
     private func run(_ effect: PillMachine.Effect) {
         switch effect {
         case .act(let action, let offer):
+            if action == .accept { approvalTime = .now }
             Task {
                 // A demo offer does not exist in the feed, so there is nothing to tell the feed.
                 async let hold: Void = sleep(action == .accept ? stepHold : 0)
-                let answer = offer.isDemo ? FeedAnswer.ok(forwarded: false) : await act(action, offer)
+                let answer = offer.isDemo ? FeedAnswer.recorded : await act(action, offer)
                 await hold
                 guard action == .accept else { return }   // a wave-off needs no follow-up
-                if case .ok(let heard) = answer { forwarded[offer.offerID] = heard }
                 send(.feedAnswered(offerID: offer.offerID, answer))
             }
         case .save(let offer):
             Task {
                 let hold = stepHold
                 let started = Date()
-                let outcome = await reminders.save(offer: offer, forwarded: forwarded[offer.offerID] ?? false) { step in
+                let outcome = await reminders.save(offer: offer, forwarded: !offer.isDemo,
+                                                   started: approvalTime) { step in
                     await self.sleep(max(0, hold - Date().timeIntervalSince(started)))
                     await self.send(.progress(offerID: offer.offerID, step: step))
                     await self.sleep(hold)
                 }
-                forwarded[offer.offerID] = nil
+                approvalTime = nil
                 onReceipt?()
                 send(.saved(offerID: offer.offerID, outcome.result))
             }

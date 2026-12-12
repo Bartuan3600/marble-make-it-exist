@@ -29,6 +29,9 @@ public final class BackendSupervisor {
     public private(set) var check: PermissionCheck?
     public var onChange: (() -> Void)?
 
+    // Pip runs one pair of local helpers. History Undo also uses this API while watching is paused.
+    static private(set) var reminderAPI: NativeReminderAPI?
+    private var launchAPI: NativeReminderAPI?
     private let paths: AppPaths
     private var server: Process?
     private var watcher: Process?
@@ -80,9 +83,12 @@ public final class BackendSupervisor {
                 return
             }
             plan = next
+            launchAPI = NativeReminderAPI(port: apiPort)
             do {
                 server = try launch(next, arguments: next.serverArguments, log: "server.log") { [weak self] code in
-                    guard let self, self.generation == run, self.status != .paused else { return }
+                    guard let self, self.server?.isRunning == false else { return }
+                    Self.reminderAPI = nil
+                    guard self.status != .paused else { return }
                     self.stopWatcher()
                     self.status = .serverStopped(code: code)
                 }
@@ -105,13 +111,29 @@ public final class BackendSupervisor {
                 status = .failed("The local brain did not answer.")
                 return
             }
-            guard await api.mockMode() == true else {   // local decisions only, or nothing
+            let local = await api.mockMode()
+            guard generation == run else { return }
+            guard local == true else {   // local decisions only, or nothing
                 stopServer()
                 status = .failed("The local brain is not in local-only mode, so Pip stopped it.")
                 return
             }
         }
         guard generation == run, var plan else { return }
+
+        guard let bridge = launchAPI else {
+            stopServer()
+            status = .failed("Could not start the Reminder connection.")
+            return
+        }
+        let ready = await bridge.ready()
+        guard generation == run else { return }
+        guard ready, server?.isRunning == true else {
+            stopServer()
+            status = .failed("Pip needs a local backend with verified Reminders.")
+            return
+        }
+        Self.reminderAPI = bridge
 
         // Accessibility: ask the watcher itself, as a child of this app (macOS charges this app).
         let found = await runCheck(plan)
@@ -178,7 +200,8 @@ public final class BackendSupervisor {
         process.executableURL = URL(fileURLWithPath: plan.python)
         process.arguments = arguments
         process.currentDirectoryURL = plan.repo
-        process.environment = plan.environment
+        guard let launchAPI else { throw URLError(.cannotConnectToHost) }
+        process.environment = launchAPI.environment(for: plan)
         let logURL = paths.logs.appendingPathComponent(name)
         FileManager.default.createFile(atPath: logURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
         let handle = try FileHandle(forWritingTo: logURL)   // ids, states and lengths only (the watcher's rule)
@@ -222,6 +245,8 @@ public final class BackendSupervisor {
     }
 
     private func stopServer() {
+        Self.reminderAPI = nil
+        launchAPI = nil
         end(server)
         server = nil
     }

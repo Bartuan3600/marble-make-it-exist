@@ -30,7 +30,7 @@ final class DriverTests: XCTestCase {
 
     func testYesGoesToTheFeedFirstThenOneReminderThenDone() async {
         let log = CallLog()
-        let d = driver(answer: .ok(forwarded: true), log: log)
+        let d = driver(answer: Samples.accepted, log: log)
         d.send(.feed(Samples.snapshot(Samples.current)))
         XCTAssertEqual(store.createCalls, 0, "an offer alone never saves anything")
         d.send(.accept)
@@ -70,18 +70,23 @@ final class DriverTests: XCTestCase {
         }
     }
 
-    func testRecordedLocallyOnlyStillSavesAndTheReceiptSaysSo() async {
-        let d = driver(answer: .ok(forwarded: false), log: CallLog())
-        d.send(.feed(Samples.snapshot(Samples.current)))
-        d.send(.accept)
-        await settle(d) { if case .done = $0 { return true } else { return false } }
-        XCTAssertEqual(store.createCalls, 1)
-        XCTAssertEqual(book.all.first?.forwarded, false)
+    func testOnlyTheReviewedOfferCanSave() async {
+        for answer in [FeedAnswer.recorded,
+                       .accepted(offerID: "other", proposalID: offer.proposalID, caseID: offer.caseID),
+                       .accepted(offerID: offer.offerID, proposalID: "other", caseID: offer.caseID),
+                       .accepted(offerID: offer.offerID, proposalID: offer.proposalID, caseID: "INV-999")] {
+            let d = driver(answer: answer, log: CallLog())
+            d.send(.feed(Samples.snapshot(Samples.current)))
+            d.send(.accept)
+            await settle(d) { if case .failed = $0 { return true } else { return false } }
+            XCTAssertEqual(store.createCalls, 0)
+            XCTAssertTrue(book.all.isEmpty)
+        }
     }
 
     func testWaveOffTellsTheFeedAndSavesNothing() async {
         let log = CallLog()
-        let d = driver(answer: .ok(forwarded: true), log: log)
+        let d = driver(answer: Samples.accepted, log: log)
         d.send(.feed(Samples.snapshot(Samples.current)))
         d.send(.waveOff)
         XCTAssertEqual(d.machine.phase, .watching)

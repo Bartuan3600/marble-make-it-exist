@@ -1,0 +1,57 @@
+# Pip on macOS
+
+Open a fictional invoice reply in Apple Mail. Pip can suggest a follow-up day.
+A click or Control–Return approves one Reminder. After the item is read back, switch
+messages and use Undo. History keeps the original item ID across restarts.
+
+## Check without personal data
+
+Run from the repository root with Python 3.9 or later.
+
+```sh
+sh desktop-native/verify.sh
+```
+
+Every platform replays six fictional messages against the local watcher and API.
+The window reader and saved-item reports are simulated. No mailbox, microphone or
+real Reminders are needed. On macOS the script also builds the app and runs the
+Swift tests with a fake store. The full package requires Xcode 26, Swift 6.2 and
+macOS 26. The Command Line Tools alone may lack XCTest.
+
+## Run on a recording Mac
+
+1. Use a test account with an empty default Reminders list and only the fictional
+   mail visible. Run `sh desktop-native/build.sh`, then
+   `open -n --env PIP_TODAY=2026-12-12 desktop-native/dist/Pip.app`.
+   Keep the checkout with the app. It launches `/usr/bin/python3` from that checkout.
+2. Allow Accessibility for the signed app if needed. The default watcher reads text
+   from Mail using Accessibility. Screenshots are off. Pause Watching to stop it.
+   `--demo-offer` adds a synthetic offer. It does **not** disable Watching or simulate
+   a Reminder save.
+3. Open `fixtures/01-clear-promise.eml` in its own Mail window. While typing there
+   should be no offer. Pause. Payment on Tuesday, December 15 gives a Wednesday,
+   December 16 follow-up. Check the list is unchanged before approving.
+4. Approve once. If requested, grant Reminders access to the test account. Check
+   exactly one all-day `Follow up INV-204` in the default list. Open the already-paid
+   message, then Undo. Check only the first item disappears.
+5. Repeat with a fresh offer. Edit the Reminder title in Reminders. Restart Pip
+   and try Undo from History. The changed item must stay. Denied access or a
+   read-back mismatch must never report success.
+
+The other examples cover an already-paid invoice, a withdrawn promise, an old
+quote, a mismatched invoice ID and an uncertain date. None should create a dated
+offer. A draft is not sent. Use Control–Escape to dismiss and Control–/ to inspect
+the reason on a US keyboard.
+
+## What counts as a save
+
+The [local protocol](../backend/watch/REMINDERS.md) reserves the exact offer and
+revision. Only the native app creates an item. It checks its ID, list, title,
+completion and date before reporting success. Lost acknowledgements retry the
+receipt only. If the item's identity is unknown, check Reminders manually. Pip
+does not claim ownership from matching text.
+
+Receipts are in `~/Library/Application Support/Pip/receipts.json`. The backend
+diary counts verified saves minus verified removals. A synthetic demo offer never
+earns a backend run. The app and its logs use the same private support folder.
+A passing replay does not certify permissions, live Mail focus or EventKit.

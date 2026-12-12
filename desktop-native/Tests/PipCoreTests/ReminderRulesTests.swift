@@ -45,19 +45,20 @@ final class FakeReminderStore: ReminderStore, @unchecked Sendable {
         lock.withLock { hideOnFetch ? nil : items[id] }
     }
 
-    func find(title: String, due: DayDate, listID: String) -> [StoredReminder] {
-        lock.withLock {
-            items.values.filter { $0.values.title == title && $0.values.due == due && $0.values.listID == listID
-                && !$0.values.completed }
-        }
-    }
+    var beforeDelete: (() -> Void)?
 
-    func delete(id: String) throws {
+    func delete(id: String, matching snapshot: ItemSnapshot) throws {
+        beforeDelete?()
         try lock.withLock {
+            guard items[id]?.values.snapshot == snapshot else { throw NSError(domain: "fake", code: 3) }
             deleteCalls += 1
             if failDelete { throw NSError(domain: "fake", code: 2) }
             items[id] = nil
         }
+    }
+
+    func removeExternally(_ id: String) {
+        lock.withLock { items[id] = nil }
     }
 
     /// The person edits the reminder in the Reminders app.
@@ -207,7 +208,7 @@ final class ReminderRulesTests: XCTestCase {
         store.list = ("list-1", "Reminders")
         store.failCreate = true
         outcome = await service.save(offer: offer, forwarded: true)
-        XCTAssertEqual(outcome, .failed("Reminders did not take it. Nothing was saved."))
+        XCTAssertEqual(outcome, .failed(ActionMessage.notVerified("Reminders")))
         XCTAssertTrue(store.items.isEmpty)
     }
 
@@ -282,7 +283,7 @@ final class ReminderRulesTests: XCTestCase {
         XCTAssertEqual(store.items.count, 2)
     }
 
-    func testAnInterruptedSaveIsAdoptedNotRepeated() async throws {
+    func testAnExactMatchWithoutAnOwnedIDCannotBeAdoptedOrDeleted() async throws {
         // The app stopped after Reminders saved the item but before Pip wrote the identifier down.
         let values = ReminderValues(title: "Follow up INV-204", due: day, listID: "list-1", completed: false)
         let now = Date()
@@ -290,8 +291,13 @@ final class ReminderRulesTests: XCTestCase {
                              kind: "reminder", status: .pending, summary: "x", saved: values.snapshot,
                              placeName: "Reminders", at: now))
         let orphan = store.plant(title: "Follow up INV-204", due: day, listID: "list-1", createdAt: now)
-        let receipt = try await mustSave(offer)
-        XCTAssertEqual(receipt.itemID, orphan)
+        for _ in 0..<2 {
+            let outcome = await service.save(offer: offer, forwarded: true)
+            XCTAssertEqual(outcome, .failed(ActionMessage.notVerified("Reminders")))
+        }
+        let undo = await service.undo(proposalID: offer.proposalID)
+        XCTAssertEqual(undo, .failed(ActionMessage.nothingToUndo))
+        XCTAssertNotNil(store.fetch(id: orphan))
         XCTAssertEqual(store.createCalls, 0)
     }
 
@@ -312,11 +318,22 @@ final class ReminderRulesTests: XCTestCase {
         _ = store.plant(title: "Follow up INV-204", due: day, listID: "list-1", createdAt: Date().addingTimeInterval(-3600))
         try book.put(Receipt(proposalID: "prop-1", offerID: offer.offerID, caseID: "INV-204", demo: false,
                              kind: "reminder", status: .pending, summary: "x", saved: values.snapshot, at: Date()))
-        try await mustSave(offer)
-        XCTAssertEqual(store.createCalls, 1, "the user's own older reminder is not ours")
+        let outcome = await service.save(offer: offer, forwarded: true)
+        XCTAssertEqual(outcome, .failed(ActionMessage.notVerified("Reminders")))
+        XCTAssertEqual(store.createCalls, 0, "an ambiguous prior write cannot be repeated")
     }
 
     // MARK: Undo
+
+    func testEditBetweenInspectionAndDeletionIsPreserved() async throws {
+        let saved = try await mustSave(offer)
+        let id = try XCTUnwrap(saved.itemID)
+        store.beforeDelete = { [weak store] in store?.edit(id) { $0.title = "My change" } }
+        let result = await service.undo(proposalID: offer.proposalID)
+        guard case .failed = result else { return XCTFail("Must preserve concurrent edits") }
+        XCTAssertEqual(store.fetch(id: id)?.values.title, "My change")
+        XCTAssertEqual(store.deleteCalls, 0)
+    }
 
     func testUndoUnchangedDeletes() async throws {
         let receipt = try await mustSave(offer)
@@ -367,7 +384,7 @@ final class ReminderRulesTests: XCTestCase {
 
     func testUndoWhenTheReminderIsAlreadyGone() async throws {
         let receipt = try await mustSave(offer)
-        try store.delete(id: try XCTUnwrap(receipt.itemID))
+        store.removeExternally(try XCTUnwrap(receipt.itemID))
         let result = await service.undo(proposalID: "prop-1")
         XCTAssertEqual(result, .alreadyGone)
         XCTAssertEqual(book.find(proposalID: "prop-1")?.status, .undone)

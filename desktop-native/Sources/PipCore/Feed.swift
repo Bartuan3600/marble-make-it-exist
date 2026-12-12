@@ -259,37 +259,43 @@ public struct FeedSnapshot: Decodable, Equatable, Sendable {
 
 /// What the feed said to `POST /v1/act`.
 public enum FeedAnswer: Equatable, Sendable {
-    /// 200. `forwarded == false`: the watcher recorded the answer locally, the API did not hear it.
-    case ok(forwarded: Bool)
-    /// 409: the offer ended (new content, another notice, a second click). Nothing may be saved.
+    /// The board revision in the response may have advanced. Use the displayed revision for receipts.
+    case accepted(offerID: String, proposalID: String, caseID: String)
+    case recorded   // local feedback or dismissal, never a live approval
     case stale
-    /// Anything else: 502 (API refused), a broken reply, no connection, a timeout.
     case unknown(String)
 
-    /// Maps an HTTP status and body to an answer. A 200 without `"ok": true` is not trusted.
+    private struct Reply: Decodable {
+        let ok, forwarded: Bool
+        let mode, offer_id, proposal_id, case_id: String
+    }
+
     public static func from(status: Int, body: Data) -> FeedAnswer {
-        let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
-        switch status {
-        case 200:
-            guard json?["ok"] as? Bool == true else { return .unknown("unexpected reply") }
-            return .ok(forwarded: json?["forwarded"] as? Bool ?? false)
-        case 409:
-            return .stale
-        default:
-            return .unknown("HTTP \(status)")
+        if status == 409 { return .stale }
+        guard status == 200 else { return .unknown("HTTP \(status)") }
+        guard let reply = try? JSONDecoder().decode(Reply.self, from: body), reply.ok,
+              !reply.offer_id.isEmpty, !reply.proposal_id.isEmpty, !reply.case_id.isEmpty else {
+            return .unknown("unexpected reply")
         }
+        guard reply.forwarded, reply.mode == "accepted" else { return .recorded }
+        return .accepted(offerID: reply.offer_id, proposalID: reply.proposal_id, caseID: reply.case_id)
+    }
+
+    func authorizes(_ offer: PillOffer) -> Bool {
+        if offer.isDemo { return self == .recorded }
+        return self == .accepted(offerID: offer.offerID, proposalID: offer.proposalID, caseID: offer.caseID)
     }
 }
 
 public enum PillText {
     // Same rule as strip_key_hint in backend/watch/offers.py: the brain's pill ends with a key
     // hint ("Follow up Mon 14 Dec? ⌥↑"); the native pill shows its own key chip instead.
-    private static let keyHint = try! NSRegularExpression(
+    private static let keyHint = try? NSRegularExpression(
         pattern: #"\s*(?:[⌥⌘⇧⌃]+\s*\S{1,3}|\[[^\]\n]{1,12}\])\s*$"#)
 
     public static func stripKeyHint(_ pill: String) -> String {
         let range = NSRange(pill.startIndex..., in: pill)
-        return keyHint.stringByReplacingMatches(in: pill, range: range, withTemplate: "")
+        return (keyHint?.stringByReplacingMatches(in: pill, range: range, withTemplate: "") ?? pill)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

@@ -1,0 +1,89 @@
+"""Replay fictional messages through the watcher and API. No Mail, EventKit or desktop access."""
+import sys
+import unittest
+from email import policy
+from email.parser import BytesParser
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE.parent))
+from backend.tests import test_native_reminders as native
+from backend.tests.test_watch import Desk, FakeClock, drive, make_watcher, pause_after_typing
+from backend.watch.core import HttpPoster
+from backend.watch.offers import FeedServer, OfferBoard, reminder_approval
+
+
+class MailReplay(unittest.TestCase):
+    def setUp(self):
+        # Reuse the backend's isolated SQLite diary, mock-mode API and temporary launch token.
+        self.api = native.ReminderTests()
+        self.addCleanup(self.api.doCleanups)
+        self.api.setUp()
+        self.messages = {}
+        for file in sorted((HERE / "fixtures").glob("*.eml")):
+            msg = BytesParser(policy=policy.default).parsebytes(file.read_bytes())
+            self.assertFalse(msg.defects)
+            self.assertTrue(msg["From"].addresses[0].domain == "example.invalid")
+            self.messages[str(msg["Subject"])] = msg.get_content().strip()
+        self.assertEqual(len(self.messages), 6)
+        self.desk = Desk(self.messages)
+        self.clock = FakeClock(1_000)
+        poster = HttpPoster(self.api.base)
+        self.board = OfferBoard(cancel=poster.cancel, log=lambda _: None)
+        self.watcher, _, _ = make_watcher(
+            self.desk, self.clock, apps=("Mail",), board=self.board,
+            poster=poster, cooldown_ms=0, no_screenshots=True)
+        self.board.approve_reminder = reminder_approval(
+            self.api.base, self.api.key, self.watcher.config.session_id)
+
+    def open_message(self, case):
+        title = f"Re: Invoice {case}"
+        self.desk.show(title, app="Mail")
+        drive(self.watcher, self.desk, self.clock, [100, 100, 100])
+        self.assertIsNone(self.board.snapshot()["current"], "Do not interrupt typing")
+        fired = drive(self.watcher, self.desk, self.clock, pause_after_typing(0))
+        self.assertEqual(len(fired), 1, "Silent fixtures must actually reach the backend")
+        self.assertEqual(fired[0][1]["case_id"], case)
+        return self.board.snapshot()["current"]
+
+    def test_no_reminder_for_paid_withdrawn_quoted_mismatched_or_vague_mail(self):
+        for case in ("INV-205", "INV-206", "INV-207", "INV-208", "INV-209"):
+            with self.subTest(case=case):
+                offer = self.open_message(case)
+                if offer:  # an unsent draft is distinct from a dated Reminder
+                    proposal = offer["state"]["proposal"]
+                    self.assertTrue(proposal["requires_send_confirmation"])
+                    self.assertEqual([g["field_id"] for g in proposal["ghost_fields"]], ["reminder-draft"])
+
+    def test_one_accept_switch_retry_and_undo(self):
+        feed = FeedServer(self.board, 0, self.watcher.on_feed_action, log=lambda _: None).start()
+        self.addCleanup(feed.stop)
+        offer = self.open_message("INV-204")
+        self.assertIsNotNone(offer)
+        p = offer["state"]["proposal"]
+        self.assertEqual((p["kind"], p["decision"], p["case_id"]), ("offer", "offer", "INV-204"))
+        self.assertFalse(p["requires_send_confirmation"])
+        self.assertEqual([(g["field_id"], g["value"]) for g in p["ghost_fields"]],
+                         [("followup-date", "2026-12-16")])
+        binding = dict(offer_id=offer["offer_id"], revision=offer["revision"])
+        act = dict(binding, action="accept")
+        status, reply = self.api.post(act, "/v1/act", port=feed.port)
+        self.assertEqual(status, 200)
+        self.assertTrue(reply["ok"] and reply["forwarded"])
+        self.assertEqual(reply["mode"], "accepted")
+        self.assertEqual((reply["offer_id"], reply["proposal_id"], reply["case_id"]),
+                         (offer["offer_id"], p["proposal_id"], p["case_id"]))
+        self.assertEqual(self.api.post(act, "/v1/act", port=feed.port)[0], 409)
+        self.assertEqual(self.api.diary.verified_reminders(), 0)
+        receipt = dict(binding, proposal_id=p["proposal_id"], case_id=p["case_id"],
+                       item_id="fictional-item", due_date="2026-12-16", verified=True)
+        for _ in range(2):
+            self.assertEqual(self.api.post(dict(receipt, kind="finished", elapsed_ms=418)),
+                             (200, dict(ok=True, kind="finished", verified_count=1, elapsed_ms=418)))
+        self.open_message("INV-205")
+        self.assertEqual(self.api.post(dict(receipt, kind="undone")),
+                         (200, dict(ok=True, kind="undone", verified_count=0)))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

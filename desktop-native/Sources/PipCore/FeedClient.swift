@@ -5,6 +5,14 @@ public protocol HTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (status: Int, body: Data)
 }
 
+private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 public struct URLSessionTransport: HTTPTransport {
     private let session: URLSession
 
@@ -15,7 +23,8 @@ public struct URLSessionTransport: HTTPTransport {
         config.urlCache = nil
         config.connectionProxyDictionary = [:]   // loopback only, never through a proxy
         config.timeoutIntervalForRequest = 40
-        session = URLSession(configuration: config)
+        config.urlCredentialStorage = nil
+        session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
     }
 
     public func send(_ request: URLRequest) async throws -> (status: Int, body: Data) {
@@ -65,7 +74,11 @@ public struct FeedClient: Sendable {
         request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         do {
             let (status, body) = try await http.send(request)
-            return FeedAnswer.from(status: status, body: body)
+            let result = FeedAnswer.from(status: status, body: body)
+            if case .accepted(let echoed, _, _) = result, action != .accept || echoed != offerID {
+                return .unknown("unexpected reply")
+            }
+            return result
         } catch {
             return .unknown((error as? URLError)?.code == .timedOut ? "timeout" : "no connection")
         }

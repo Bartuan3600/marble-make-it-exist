@@ -64,7 +64,7 @@ final class PillMachineTests: XCTestCase {
         XCTAssertEqual(m.face?.accessory, .progress(step: 1, of: 3))
         XCTAssertFalse(m.keysActive)
 
-        XCTAssertEqual(m.handle(.feedAnswered(offerID: offer.offerID, .ok(forwarded: true))), [.save(offer)])
+        XCTAssertEqual(m.handle(.feedAnswered(offerID: offer.offerID, Samples.accepted)), [.save(offer)])
         XCTAssertEqual(m.phase, .working(offer, step: 2))
         XCTAssertEqual(m.handle(.progress(offerID: offer.offerID, step: 3)), [])
         XCTAssertEqual(m.phase, .working(offer, step: 3))
@@ -77,25 +77,27 @@ final class PillMachineTests: XCTestCase {
         XCTAssertEqual(m.phase, .watching)
     }
 
-    func testRecordedLocallyStillSaves() {
+    func testRecordedLocallyCannotAuthorizeALiveSave() {
         var m = shown()
         _ = m.handle(.accept)
-        XCTAssertEqual(m.handle(.feedAnswered(offerID: offer.offerID, .ok(forwarded: false))), [.save(offer)])
+        let effects = m.handle(.feedAnswered(offerID: offer.offerID, .recorded))
+        XCTAssertFalse(effects.contains(.save(offer)))
+        guard case .failed = m.phase else { return XCTFail("No backend confirmation") }
     }
 
     func testSecondYesDoesNothing() {
         var m = shown()
         XCTAssertEqual(m.handle(.accept).count, 1)
         XCTAssertEqual(m.handle(.accept), [])
-        _ = m.handle(.feedAnswered(offerID: offer.offerID, .ok(forwarded: true)))
+        _ = m.handle(.feedAnswered(offerID: offer.offerID, Samples.accepted))
         XCTAssertEqual(m.handle(.accept), [])
-        XCTAssertEqual(m.handle(.feedAnswered(offerID: offer.offerID, .ok(forwarded: true))), [], "a late duplicate answer never saves again")
+        XCTAssertEqual(m.handle(.feedAnswered(offerID: offer.offerID, Samples.accepted)), [], "a late duplicate answer never saves again")
     }
 
     func testAlreadySavedSaysSo() {
         var m = shown()
         _ = m.handle(.accept)
-        _ = m.handle(.feedAnswered(offerID: offer.offerID, .ok(forwarded: true)))
+        _ = m.handle(.feedAnswered(offerID: offer.offerID, Samples.accepted))
         _ = m.handle(.saved(offerID: offer.offerID, .alreadySaved))
         XCTAssertEqual(m.phase, .done("Already saved: follow-up Mon 14 Dec", undo: offer))
     }
@@ -125,7 +127,7 @@ final class PillMachineTests: XCTestCase {
     func testSaveFailureIsShownAsFailureNeverAsDone() {
         var m = shown()
         _ = m.handle(.accept)
-        _ = m.handle(.feedAnswered(offerID: offer.offerID, .ok(forwarded: true)))
+        _ = m.handle(.feedAnswered(offerID: offer.offerID, Samples.accepted))
         _ = m.handle(.saved(offerID: offer.offerID, .failed("Reminders access is off. Nothing was saved.")))
         XCTAssertEqual(m.phase, .failed("Reminders access is off. Nothing was saved."))
         XCTAssertEqual(m.face?.accessory, PillFace.Accessory.none)
@@ -134,9 +136,9 @@ final class PillMachineTests: XCTestCase {
     func testAnswerForAnotherOfferIsIgnored() {
         var m = shown()
         _ = m.handle(.accept)
-        XCTAssertEqual(m.handle(.feedAnswered(offerID: "offer-other", .ok(forwarded: true))), [])
+        XCTAssertEqual(m.handle(.feedAnswered(offerID: "offer-other", Samples.accepted)), [])
         XCTAssertEqual(m.phase, .working(offer, step: 1))
-        _ = m.handle(.feedAnswered(offerID: offer.offerID, .ok(forwarded: true)))
+        _ = m.handle(.feedAnswered(offerID: offer.offerID, Samples.accepted))
         XCTAssertEqual(m.handle(.saved(offerID: "offer-other", .saved)), [])
         XCTAssertEqual(m.phase, .working(offer, step: 2))
     }
@@ -202,14 +204,14 @@ final class PillMachineTests: XCTestCase {
         let next = Samples.snapshot(offerID: "offer-b", revision: 5, proposalID: "prop-2", caseID: "INV-411", due: "2026-12-17")
         _ = m.handle(.feed(next))
         XCTAssertEqual(m.phase, .failed("That offer ended. Nothing was saved."), "the honest line stays its time")
-        XCTAssertEqual(m.handle(.feedAnswered(offerID: offer.offerID, .ok(forwarded: true))), [])
+        XCTAssertEqual(m.handle(.feedAnswered(offerID: offer.offerID, Samples.accepted)), [])
         XCTAssertEqual(m.handle(.accept), [], "yes is only for an offer that is on screen")
     }
 
     func testNextOfferWaitsUntilDoneIsOver() {
         var m = shown()
         _ = m.handle(.accept)
-        _ = m.handle(.feedAnswered(offerID: offer.offerID, .ok(forwarded: true)))
+        _ = m.handle(.feedAnswered(offerID: offer.offerID, Samples.accepted))
         let token = timerToken(m.handle(.saved(offerID: offer.offerID, .saved)), seconds: 30)
         let next = Samples.snapshot(offerID: "offer-b", revision: 5, proposalID: "prop-2", caseID: "INV-411", due: "2026-12-17")
         _ = m.handle(.feed(next))
@@ -263,7 +265,7 @@ final class PillMachineTests: XCTestCase {
     private func done() -> (M, Int) {
         var m = shown()
         _ = m.handle(.accept)
-        _ = m.handle(.feedAnswered(offerID: offer.offerID, .ok(forwarded: true)))
+        _ = m.handle(.feedAnswered(offerID: offer.offerID, Samples.accepted))
         let token = timerToken(m.handle(.saved(offerID: offer.offerID, .saved)), seconds: 30)
         return (m, token)
     }
@@ -319,7 +321,7 @@ final class PillMachineTests: XCTestCase {
         XCTAssertEqual(m.phase, .offer(demo))
         // Nothing is saved before the yes.
         XCTAssertEqual(m.handle(.accept), [.act(.accept, demo)])
-        _ = m.handle(.feedAnswered(offerID: demo.offerID, .ok(forwarded: false)))
+        _ = m.handle(.feedAnswered(offerID: demo.offerID, .recorded))
         XCTAssertEqual(m.face?.demo, true)
     }
 
@@ -343,7 +345,7 @@ final class PillMachineTests: XCTestCase {
         _ = m.handle(.accept)
         XCTAssertEqual(m.face?.mood, .working)
         guard case .working(let offer, _) = m.phase else { return XCTFail("not working") }
-        _ = m.handle(.feedAnswered(offerID: offer.offerID, .ok(forwarded: false)))
+        _ = m.handle(.feedAnswered(offerID: offer.offerID, .recorded))
         _ = m.handle(.saved(offerID: offer.offerID, .saved))
         XCTAssertEqual(m.face?.mood, .done)
         _ = m.handle(.undo)

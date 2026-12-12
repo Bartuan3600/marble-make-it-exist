@@ -22,6 +22,7 @@ enum Samples {
     {"session": "11111111-2222-3333-4444-555555555555", "revision": 4, "closed": true, "current": null, "parked": []}
     """#
 
+    static let accepted = FeedAnswer.accepted(offerID: "offer-999cfe87710f", proposalID: "prop-1", caseID: "INV-204")
     static let actForwarded = #"""
     {"ok": true, "revision": 3, "mode": "accepted", "offer_id": "offer-999cfe87710f", "case_id": "INV-204", "proposal_id": "prop-1", "forwarded": true, "api_status": 200}
     """#
