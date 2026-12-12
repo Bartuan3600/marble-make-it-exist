@@ -37,6 +37,7 @@ final class LiveDemo {
     private(set) var keysTaken = false
     private(set) var isSettingUp = false
     @ObservationIgnored private var isPointing = false
+    @ObservationIgnored private var mailWatch: Task<Void, Never>?
 
     @ObservationIgnored private let keys = DemoKeys()
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -52,8 +53,14 @@ final class LiveDemo {
         Log.write("live demo \(on ? "on" : "off")")
         if on {
             begin()
+            status = "Putting other windows away"
+            run { [weak self] in
+                await DemoStage.putAwayEverywhere()
+                self?.status = "Ready"
+            }
         } else {
             task?.cancel()
+            mailWatch?.cancel()
             isSettingUp = false
             keys.stop()
             scene = nil
@@ -95,10 +102,12 @@ final class LiveDemo {
         guard model.clearStage() else { status = "Eti is still writing. Stop it first."; return }
         scene = nil
         wantsWords = false
+        mailWatch?.cancel()
         model.useDemoBooks(true)
         status = "Closing the last scene"
         run { [weak self] in
             await DemoStage.closeFiles()
+            await DemoStage.putAwayEverywhere()
             self?.status = "Ready"
         }
     }
@@ -130,7 +139,10 @@ final class LiveDemo {
     /// It looks at what is on the screen, so it fits whatever the presenter did by hand or by voice in between.
     /// While something is still happening it does nothing, so a double press skips nothing.
     func next() {
-        guard isOn, let model, !isSettingUp, !model.isWritingRows, !isPointing else { return }
+        guard isOn, let model else { return }
+        Log.write("live demo next: scene \(scene?.rawValue ?? 0) words=\(wantsWords) asking=\(model.isAsking) setup=\(isSettingUp) writing=\(model.isWritingRows) pointing=\(isPointing)")
+        guard !isSettingUp, !model.isWritingRows, !isPointing else { return }
+        watchMail()
         if let scene {
             if wantsWords { return play(scene) }
             if model.isAsking, Self.answered.contains(scene) {
@@ -195,7 +207,21 @@ final class LiveDemo {
         scene = next
         wantsWords = false
         Log.write("live demo scene \(next.rawValue)")
+        watchMail()
         run { [weak self] in await self?.show(next) }
+    }
+
+    /// The draft brings Mail to the front, and macOS may bring the inbox with it. For a minute and a half after each
+    /// step of the demo, every Mail window that is not the prepared mail goes back to the Dock.
+    private func watchMail() {
+        mailWatch?.cancel()
+        mailWatch = Task {
+            let end = Date().addingTimeInterval(90)
+            while !Task.isCancelled, Date() < end {
+                DemoStage.keepInboxAway()
+                try? await Task.sleep(for: .milliseconds(120))
+            }
+        }
     }
 
     private func run(_ work: @escaping @MainActor () async -> Void) {
@@ -422,19 +448,47 @@ enum DemoStage {
             let id = app.bundleIdentifier ?? ""
             guard id != Bundle.main.bundleIdentifier else { continue }
             let stays = id == preview || NumbersApp.ids.contains(id)
-            if stays || id == "com.apple.mail" {
-                for window in windows(of: app) where document(of: window)?.path.hasPrefix(mine) != true
-                    && (value(window, kAXMinimizedAttribute) as? Bool) == false {
-                    if AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success {
-                        shelved.append(window)
-                    }
-                }
-            }
+            if stays || id == mail { putAway(app) }
             if stays { continue }
             if !app.isHidden, app.hide() { hidden.insert(app.processIdentifier) }
         }
         homeWindow?.orderOut(nil)
         return hidden
+    }
+
+    private static let mail = "com.apple.mail"
+
+    private static func putAway(_ app: NSRunningApplication, except keeps: (AXUIElement) -> Bool = { _ in false }) {
+        for window in windows(of: app) where document(of: window)?.path.hasPrefix(mine) != true && !keeps(window)
+            && (value(window, kAXMinimizedAttribute) as? Bool) == false {
+            if AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success {
+                shelved.append(window)
+            }
+        }
+    }
+
+    /// The titles of prepared mails: "4 commission statements logged for Nov 2026".
+    static func keepInboxAway() {
+        guard let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier == mail else { return }
+        putAway(front) { (value($0, kAXTitleAttribute) as? String)?.contains(" logged") == true }
+    }
+
+    /// Accessibility only lists windows on the desktop in view. Before the show, each app that the demo uses comes
+    /// to the front once, so that its windows on other desktops go to the Dock too.
+    static func putAwayEverywhere() async {
+        for id in [mail, preview] + NumbersApp.ids {
+            for app in NSRunningApplication.runningApplications(withBundleIdentifier: id) {
+                app.unhide()
+                NSApp.yieldActivation(to: app)
+                app.activate()
+                for _ in 0..<8 {
+                    try? await Task.sleep(for: .milliseconds(150))
+                    putAway(app)
+                }
+                if id == mail { app.hide() }
+            }
+        }
+        if let homeWindow, homeWindow.isVisible { showWindow() }
     }
 
     private static var homeWindow: NSWindow? { NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("home") == true } }
