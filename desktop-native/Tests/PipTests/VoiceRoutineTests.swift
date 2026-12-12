@@ -367,6 +367,31 @@ final class VoiceRoutineTests: XCTestCase {
         return controller
     }
 
+    func testSpokenNamesUseTheParserEvenWithoutAKeywordOnTheCard() async throws {
+        let voice = Speech(), book = SavedRoutineBook(url: nil)
+        let controller = try await finishedRun(asked: false, book: book, voice: voice)
+        try voice.say("Name this early")
+        XCTAssertTrue(book.all.isEmpty)
+        controller.saveAsked = { true }
+        try voice.say("Call John")
+        try voice.say("Name three cities")
+        XCTAssertTrue(book.all.isEmpty)
+        XCTAssertNotNil(controller.candidate)
+        try voice.say("Call this weekly invoices")
+        XCTAssertEqual(book.all.map(\.name), ["weekly invoices"])
+        XCTAssertNil(controller.candidate)
+    }
+
+    func testExplicitShortTableApprovalsSurviveNearbySpeechFilter() async throws {
+        for answer in ["ja", "go"] {
+            let voice = Speech(), book = SavedRoutineBook(url: nil)
+            let controller = try await finishedRun(asked: true, book: book, voice: voice)
+            try voice.say(answer)
+            try await waitFor { controller.candidate == nil }
+            XCTAssertEqual(book.all.count, 1, answer)
+        }
+    }
+
     /// The result stands alone first. Until the pill asks, a spoken "save" saves nothing.
     func testVoiceCannotSaveBeforeTheQuestionIsOnThePill() async throws {
         let voice = Speech(), book = SavedRoutineBook(url: nil)

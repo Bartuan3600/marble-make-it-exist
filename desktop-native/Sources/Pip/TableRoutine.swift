@@ -589,10 +589,20 @@ final class TableRoutine {
     /// (`accept`, which approves the run on the pill by its own id); a plain no is the wave-off key.
     private func instructed(_ note: Instruction, spoken: Bool = true) {
         guard let batch, let shown = run, note.target == .table(shown.id), !spoken || (!windowLeft && canListen()) else { return }
-        if spoken, let said = input?.status.heard, !said.isEmpty, !PillLook.isCommand(said) {
-            // Somebody is talking, but not to Eti (no word it acts on). Nothing is shown and
-            // nothing changes; it keeps listening.
-            return listenAgain()
+        // A final answer has already passed the speech parser and approval gates.
+        // Free-form edits and ambiguous "call John" phrases still need a clear cue.
+        if spoken {
+            let said = input?.status.heard ?? ""
+            switch note.intent {
+            case .name:
+                guard said.range(of: #"^\s*(?:save|(?:call|name) +(?:it|this|the routine)|(?:this +)?routine +(?:called|named)) +"#,
+                                 options: [.regularExpression, .caseInsensitive]) != nil else { return listenAgain() }
+            case .edit(let text):
+                guard PillLook.isCommand(said) ||
+                    (stage == .review && Instruction.mightDescribeRoutine(text, naming: false))
+                else { return listenAgain() }
+            default: break
+            }
         }
         if stage == .result, candidate != nil {
             guard saveAsked() else {
