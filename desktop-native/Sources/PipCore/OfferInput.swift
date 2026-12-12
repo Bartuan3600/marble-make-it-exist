@@ -151,6 +151,11 @@ public extension LocalVoice {
     private var finalDeadline: ContinuousClock.Instant?
     private var generation: UInt64 = 0
     private var timeout: Task<Void, Never>?
+    private var quietApproval: Task<Void, Never>?
+    private struct PendingYes {
+        let text: String
+        let note: Instruction
+    }
     var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     /// The clock for the end of an utterance (tests move it by hand).
     var now: () -> ContinuousClock.Instant = { .now }
@@ -161,11 +166,13 @@ public extension LocalVoice {
     #if compiler(>=6.2)
     isolated deinit {
         timeout?.cancel()
+        quietApproval?.cancel()
         voice.cancel()
     }
     #else
     deinit {
         timeout?.cancel()
+        quietApproval?.cancel()
         Task { @MainActor [voice] in voice.cancel() }
     }
     #endif
@@ -227,7 +234,7 @@ public extension LocalVoice {
 
     public func press() { start(automatic: false) }
 
-    private func start(automatic: Bool) {
+    private func start(automatic: Bool, pending: PendingYes? = nil, retries: Int = 0) {
         guard let target = current, state != .listening, state != .finishing else { return }
         if automatic && (!listenAfterOffers || onStatus == nil || !voice.isAvailable) { return }
         resetCapture()
@@ -242,22 +249,27 @@ public extension LocalVoice {
         listenDeadline = continuous ? nil : start + .seconds(seconds)
         let indicator = Status(state: .listening,
                                listenEndsAt: automatic && !continuous ? Date().addingTimeInterval(Double(seconds)) : nil,
-                               micAvailable: true)
+                               heard: pending?.text, micAvailable: true)
         // Publish the indicator first. Closing the review here must prevent capture.
         if automatic {
             status = indicator
             guard generation == token, state == .listening else { return }
         }
         utterance = UtteranceEnd()
+        // The extra stream can capture a correction but never supply its own approval.
+        // A second final "Yes" from that stream cannot bypass the quiet period.
+        if pending != nil { utterance.canApprove = false }
         voice.onPreview = { [weak self] preview in
             guard let self, self.generation == token, self.current == target, self.state == .listening else { return }
             let now = self.now()
             if let deadline = self.listenDeadline, now >= deadline { return }
             switch preview {
             case .level(let value):
-                self.status.level = value.isFinite ? min(1, max(0, value)) : 0
+                if value.isFinite && value > 0.02 { self.cancelQuietApproval() }
                 self.utterance.level(value, at: now)
+                self.status.level = value.isFinite ? min(1, max(0, value)) : 0
             case .partial(let text):
+                if !text.isEmpty { self.cancelQuietApproval() }
                 guard text.unicodeScalars.count <= 280,
                       !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
                 else { self.utterance.interrupted = true; self.status.heard = nil; return }
@@ -279,10 +291,22 @@ public extension LocalVoice {
             // act at once. A held talk key ends only when it is let go.
             guard self.automatic, self.generation == token, self.state == .listening,
                   self.utterance.ended(at: now, for: target) else { return }
-            self.release()
+            self.finishCapture()
+        }
+        // Schedule before begin: a provider may synchronously report a correction.
+        // The task cannot run until this MainActor turn has completed.
+        if let pending {
+            quietApproval = Task { [weak self] in
+                do { try await Task.sleep(for: UtteranceEnd.unclear) } catch { return }
+                guard !Task.isCancelled, let self, self.generation == token, self.current == target,
+                      self.state == .listening, self.automatic, self.listenAfterOffers, self.onStatus != nil,
+                      self.voice.isAvailable else { return }
+                self.deliver(pending.note, text: pending.text)
+            }
         }
         let started = voice.begin { [weak self] text in
             guard let self, self.generation == token, self.current == target else { return }
+            self.cancelQuietApproval()
             // A recognizer can close a long silent stream on its own. Renew only an unanswered,
             // still-visible prompt. Never loop on an immediate device failure or a dropped correction.
             if continuous, self.state == .listening, self.finalDeadline == nil,
@@ -295,6 +319,11 @@ public extension LocalVoice {
             }
             // New work is only ever offered, never done, on these words: less sure words are good enough.
             var text = text
+            if pending != nil, let continuation = text?.trimmingCharacters(in: .whitespaces),
+               continuation.lowercased().hasPrefix("but ") {
+                // A provider split “Yes, but …” in two. Rejoin it only as a correction.
+                text = "Yes, " + continuation
+            }
             if text == nil, case .open = target { text = self.status.heard }
             let valid = self.finalDeadline.map { ContinuousClock.now <= $0 }
                 ?? (automatic && self.state == .listening && (self.listenDeadline.map { self.now() < $0 } ?? continuous))
@@ -302,14 +331,22 @@ public extension LocalVoice {
                   self.utterance.accepts(note.intent),
                   note.intent != .approve || !automatic ||
                       Instruction.handsFreeApprovals.contains(Instruction.answer(text)) else {
-                if automatic { self.cancel() } else { self.unavailable() }
+                // Retry a low-confidence or interrupted answer on the same visible prompt.
+                // Two fresh attempts at most, including a recognizer that fails synchronously.
+                if continuous, valid, retries < 2, self.voice.isAvailable {
+                    self.restart(target, retries: retries + 1)
+                } else if automatic { self.cancel() } else { self.unavailable() }
                 return
             }
-            self.resetCapture()
-            let finished = self.generation
-            self.status = Status(heard: text, intent: note.intent, micAvailable: self.voice.isAvailable)
-            guard self.current == target, self.generation == finished else { return }
-            self.onInstruction?(note)
+            if automatic, note.intent == .approve, self.finalDeadline == nil,
+               !self.utterance.ended(at: self.now(), for: target) {
+                // Some recognizers finish spontaneously, even before a single partial.
+                // Their microphone has already closed. Keep listening for “but…” on a
+                // new stream, and retire the original callback before starting the timer.
+                self.restart(target, pending: PendingYes(text: text, note: note), retries: retries)
+                return
+            }
+            self.deliver(note, text: text)
         }
         guard generation == token else { return }
         guard started else { unavailable(); return }
@@ -317,7 +354,35 @@ public extension LocalVoice {
         if !automatic { status = indicator }
     }
 
+    private func restart(_ target: ReviewTarget, pending: PendingYes? = nil, retries: Int) {
+        let token = generation
+        let wasContinuous = listenDeadline == nil
+        cancel()
+        guard current == target, generation == token &+ 1, !wasContinuous || listenWhileVisible else { return }
+        start(automatic: true, pending: pending, retries: retries)
+    }
+
+    private func cancelQuietApproval() {
+        quietApproval?.cancel()
+        quietApproval = nil
+    }
+
+    private func deliver(_ note: Instruction, text: String) {
+        resetCapture()
+        let finished = generation
+        status = Status(heard: text, intent: note.intent, micAvailable: voice.isAvailable)
+        guard current == note.target, generation == finished else { return }
+        onInstruction?(note)
+    }
+
+    /// Key-up can finish only a capture initiated by that key. The automatic mic
+    /// stays open through the full pause even if a key happens to be released.
     public func release() {
+        guard !automatic else { return }
+        finishCapture()
+    }
+
+    private func finishCapture() {
         guard state == .listening, finalDeadline == nil else { return }
         let token = generation
         finalDeadline = .now + .seconds(3)
@@ -346,6 +411,7 @@ public extension LocalVoice {
     }
 
     private func resetCapture() {
+        cancelQuietApproval()
         automatic = false
         listenDeadline = nil
         finalDeadline = nil
@@ -366,7 +432,7 @@ public extension LocalVoice {
             else if self.state == .listening {
                 // The time limit may have cut off "yes, but …". Allow a final edit only.
                 self.utterance.interrupted = true
-                self.release()
+                self.finishCapture()
             } else { self.cancel() }
         }
     }
