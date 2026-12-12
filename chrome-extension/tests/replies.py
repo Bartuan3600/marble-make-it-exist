@@ -13,7 +13,7 @@ def exercise_replies(page, *, notices, waiting, resume, inspect_offer, cancelled
     date = page.locator("#date")
     body = page.locator("#body")
     token = "Test-" + uuid4().hex[:12]
-    first = f"{token}. Our finance team will pay on 15 December."
+    first = f"{token}. Our finance team will pay INV-204 on 15 December.\n> We paid INV-118 on 11 December."
     weekend = f"{token}. The transfer is booked for Saturday, 19 December."
     count = len(notices())
     reply.fill(first)
@@ -42,15 +42,17 @@ def exercise_replies(page, *, notices, waiting, resume, inspect_offer, cancelled
         assert notices()[-1]["case_id"] == "INV-204"
 
     check(first)
-    stale = inspect_offer("followup-date", "2026-12-16", "finance team will pay on 15 December")
+    stale = inspect_offer("followup-date", "2026-12-16", "finance team will pay INV-204 on 15 December")
     expect(date).to_have_value("2026-12-16")
-    uncertain = "Please confirm whether you received our payment on Friday."
-    reply.fill(uncertain)
+    mismatch = "Regarding INV-118 only. We will pay on 18 December."
+    reply.fill(mismatch)
     expect(date).to_have_value("")
     expect(status).to_contain_text("Reply changed")
     cancelled(stale)
     withheld = (
-        uncertain, "Friday is the management meeting, but we'll pay Monday.",
+        mismatch, "We will pay INV-118 on 18 December.",
+        "Please confirm whether you received our payment on Friday.",
+        "Friday is the management meeting, but we'll pay Monday.",
         "We will pay on 15 December or 18 December.",
         "We'll settle this after our board meeting next week.",
         "We have paid this invoice already.", "The workshop was postponed to Tuesday.",
@@ -69,7 +71,9 @@ def exercise_replies(page, *, notices, waiting, resume, inspect_offer, cancelled
         check(text)
         expect(status).to_have_text("No suggestion for this reply.")
         expect(page.locator(".pip-pill")).to_be_hidden()
+        expect(page.get_by_role("button", name="Approve", exact=True)).to_have_count(0)
         expect(date).to_have_value("")
+        expect(body).to_have_value("")
         assert not saves()
     print(f"PASS fresh reply · no implicit notice, stale edits revoked, {len(withheld)} withheld replies", flush=True)
 
@@ -81,7 +85,7 @@ def exercise_replies(page, *, notices, waiting, resume, inspect_offer, cancelled
         check(context + " " + promise)
         stale = inspect_offer("followup-date", expected, promise)
         expect(date).to_have_value(expected)
-        reply.fill(uncertain)
+        reply.fill(mismatch)
         expect(date).to_have_value("")
         cancelled(stale)
     print("PASS unpaid status followed by a definite commitment · 3 reviews, 0 saves", flush=True)

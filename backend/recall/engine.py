@@ -507,10 +507,10 @@ class RecallEngine:
             # A quoted thread must neither supply a promise nor veto the customer's latest reply.
             text = cardlib.latest_reply(text)
             event["visible_text"] = text
-            # The Mail window title and its visible reply can belong to different invoices.
-            # Do not let the title win a conflict or use a quoted message to disambiguate.
+            # Every ID in the latest reply must agree with the active case, even
+            # when the conflict is outside the sentence selected as evidence.
             pattern = card["where"].get("case_id_pattern")
-            if surface == "desktop" and pattern and any(
+            if pattern and any(
                 m[0].casefold() != case_id.casefold() for m in re.finditer(pattern, text, re.I)
             ):
                 return self._silent(event, "wrong_case", card)

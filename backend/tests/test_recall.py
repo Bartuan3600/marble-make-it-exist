@@ -312,7 +312,8 @@ class RecallEngineTests(unittest.TestCase):
     def test_pills_short_and_confidence_not_constant(self) -> None:
         self.notice()
         self.notice(case_id="INV-118", case_title="Alder Studio", visible_text=INV118_REPLY)
-        self.notice(case_id="INV-" + "9" * 60, visible_text=INV204_REPLY)
+        long_id = "INV-" + "9" * 60
+        self.notice(case_id=long_id, visible_text=INV204_REPLY.replace("INV-204", long_id))
         for cid in ("P-101", "P-102", "P-103", "P-104"):
             self.purchase(cid)
         for p in self.proposals:
@@ -1112,6 +1113,42 @@ class Recall2Tests(unittest.TestCase):
         engine.record_outcome("s1", "INV-204", "accepted")
         self.assertEqual(engine.apply_note("s1", "INV-204", "two days later")["reason_silent"], "no_offer_for_note")
 
+    def test_api_browser_reply_must_match_the_active_invoice(self) -> None:
+        from backend.api.server import PipApp
+        app = PipApp()
+        self.addCleanup(app.executor.close)
+
+        def notice(text: str) -> dict:
+            code, result = app.handle("POST", "/api/v1/notice", self.ev("INV-204", text))
+            self.assertEqual(code, 200)
+            return result
+
+        app.recall.popup_budget = 10
+        for text in (
+            "Regarding INV-118 only. We will pay on 18 December.",
+            "We will pay INV-118 on 18 December.",
+            "We will pay INV-204 on 18 December. This also covers inv-118.",
+            "Regarding INV-118. We expect to pay soon.",
+            INV204_REPLY + " Open: INV-501, INV-503",
+        ):
+            with self.subTest(text=text):
+                valid = notice("We will pay on 18 December.")
+                self.assertEqual(valid["ghost_fields"][0]["value"], "2026-12-21")
+                result = notice(text)
+                self.assertEqual(result["decision"], "stay_silent")
+                self.assertEqual(result["reason_silent"], "wrong_case")
+                self.assertEqual(result["action_type"], "none")
+                self.assertFalse(result.get("ghost_fields"))
+                self.assertFalse(app.executor.offers)
+                stale = {k: valid[k] for k in ("proposal_id", "case_id", "workflow_id", "action_type")}
+                code, receipt = app.handle("POST", "/api/v1/execute", stale)
+                self.assertEqual(code, 200)
+                self.assertEqual(receipt["status"], "failed")
+                self.assertFalse(receipt["steps"])
+                self.assertFalse(app.executor.records)
+        same = notice("We will pay inv-204 on 18 December.\n> We paid INV-118 on 11 December.")
+        self.assertEqual(same["ghost_fields"][0]["value"], "2026-12-21")
+
     @mock.patch.dict(os.environ, {"PIP_TODAY": TODAY.isoformat()})
     def test_api_only_current_note_can_change_the_invoice(self) -> None:
         from backend.api.server import PipApp
@@ -1269,21 +1306,28 @@ class Recall2Tests(unittest.TestCase):
         self.assertEqual(engine.learning.list(), [])  # declining a repeat teaches nothing about the option
 
     def test_repeat_after_one_needs_both_visible_id_and_an_independent_offer(self) -> None:
+        # A purchase queue can show other open cases. IDs in customer replies
+        # instead belong to the reply and must agree with the active invoice.
         engine = self.engine()
-        self.run_ev(engine, self.ev("INV-204", INV204_REPLY))
-        self.assertNotIn("next_proposal", engine.record_outcome("s1", "INV-204", "accepted"))
-        extra = [{"case_id": "INV-501", "label": "unverified"}, "INV-503"]
-        ev = self.ev("INV-204", INV204_REPLY, open_cases=extra)
+        facts = "€420 requested from Amber Finch. Budget €700. Amber Finch: Active"
+
+        def purchase(cid: str, text: str, **kw: Any) -> dict:
+            return self.ev(cid, text, workflow_hint="purchase-routing", reply_visible=False, facts_visible=True, **kw)
+
+        self.run_ev(engine, purchase("P-204", facts))
+        self.assertNotIn("next_proposal", engine.record_outcome("s1", "P-204", "accepted"))
+        extra = [{"case_id": "P-501", "label": "unverified"}, "P-503"]
+        ev = purchase("P-204", facts, open_cases=extra)
         self.assertEqual(self.run_ev(engine, ev)["kind"], "held_back")
-        self.run_ev(engine, self.ev("INV-501", "Transfer is booked for 19 Dec."))
+        self.run_ev(engine, purchase("P-501", "€120 requested from Moss Kite. Budget €700. Moss Kite: Active"))
         self.assertEqual(self.run_ev(engine, ev)["kind"], "held_back")
-        self.assertEqual(self.run_ev(engine, self.ev("INV-204", INV204_REPLY + " INV-5019"))["kind"], "held_back")
-        p = self.run_ev(engine, self.ev("INV-204", INV204_REPLY + " Open: INV-501, INV-503"))
+        self.assertEqual(self.run_ev(engine, purchase("P-204", facts + " P-5019"))["kind"], "held_back")
+        p = self.run_ev(engine, purchase("P-204", facts + " Open: P-501, P-503"))
         self.assertEqual((p["kind"], p["action_type"]), ("repeat_offer", "none"))
-        self.assertEqual(p["repeat_targets"], [{"case_id": "INV-501", "label": "INV-501"}])
+        self.assertEqual(p["repeat_targets"], [{"case_id": "P-501", "label": "P-501"}])
         self.assertEqual(engine.last_meta["repeat_targets"][0]["checked"], "code_check_passed")
-        self.run_ev(engine, self.ev("INV-501", "We have already paid."))
-        self.assertEqual(self.run_ev(engine, self.ev("INV-204", INV204_REPLY + " INV-501"))["kind"], "held_back")
+        self.run_ev(engine, purchase("P-501", "€920 requested from Moss Kite. Budget €700. Moss Kite: Active"))
+        self.assertEqual(self.run_ev(engine, purchase("P-204", facts + " P-501"))["kind"], "held_back")
 
     @mock.patch.dict(os.environ, {"PIP_POPUP_BUDGET": "50", "PIP_TODAY": TODAY.isoformat()})
     def test_repeat_cannot_execute_original_invoice_even_with_edited_fields(self) -> None:

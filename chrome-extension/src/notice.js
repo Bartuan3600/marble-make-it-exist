@@ -24,6 +24,14 @@ export function validNotice(event, submitted = null) {
 // An eligibility veto only. The shared engine chooses the action, extracts the
 // payment date and computes the workday. It can pick the first of several dates.
 function clearEvidence(text, quote) {
+  // Match cards.latest_reply for local vetoes. Recall owns invoice binding.
+  const history = /^[ \t]*(?:>|on [^\n]{1,250} wrote:|--+[ \t]*(?:original|forwarded) message)/im.exec(text);
+  if (history) {
+    if (history[0].endsWith(">") && text.slice(history.index).split("\n").some(
+      line => line.trim() && !line.trimStart().startsWith(">"))) return false;
+    text = text.slice(0, history.index).trimEnd();
+    if (!text.includes(quote)) return false;
+  }
   if (!/\b(pay(?:ing|ment|ments)?|wire|transfer|remit(?:tance)?|settle|funds)\b/i.test(quote)) return false;
   if (/\b(cleared|went\s+through|settled|received|already|yesterday|copy|re-?send)\b/i.test(text)) return false;
   // The quoted promise can omit a completed payment or a request for the invoice.

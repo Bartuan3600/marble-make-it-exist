@@ -125,6 +125,16 @@ test("only a current offer with evidence from the submitted text can reach revie
   }, origin, () => live, submitted), null);
 });
 
+test("quoted history cannot supply or veto evidence in the latest reply", async () => {
+  const check = text => recall({ ...custom, visible_text: text }, async url => json(url.endsWith("health")
+    ? health : answer), origin, () => true, { ...submitted, text });
+  for (const header of ["> ", "On Monday, Accounts wrote:\n", "-----Original Message-----\n"]) {
+    assert.equal((await check(words + "\n" + header + "We paid INV-118 yesterday."))?.proposal, answer);
+    assert.equal(await check("No update.\n" + header + words), null);
+  }
+  assert.equal(await check(words + "\n> First reply\nAnother unquoted line."), null);
+});
+
 test("a completion, copy request or conflicting date vetoes even a plausible API offer", async () => {
   for (const [text, quote = text] of [
     ["We completed the transfer today."], ["Payment is complete today."],
