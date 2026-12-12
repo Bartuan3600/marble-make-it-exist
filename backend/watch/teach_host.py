@@ -7,7 +7,9 @@ import select
 import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from backend.watch.teach_mac import record
@@ -51,6 +53,26 @@ def capture(root, apps, read, send=emit, recorder=record):
         (path / "name.txt").write_text(name, encoding="utf-8")
         path.rename(root / uuid4().hex)
         send(saved=name)
+
+
+def finder(env=os.environ):
+    """Asks the local API which control was renamed. It holds the key; this process never does. None: switched off."""
+    from backend.watch.core import LOOPBACK_HOSTS
+
+    base = env.get("PIP_ASSIST_URL", "").rstrip("/")
+    if not base or urlsplit(base).hostname not in LOOPBACK_HOSTS:
+        return None
+
+    def find(step, controls):
+        request = urllib.request.Request(base + "/api/v1/assist/target",
+                                         data=json.dumps({"step": step, "controls": controls}).encode(),
+                                         headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as reply:  # noqa: S310 (loopback checked)
+                return json.load(reply).get("id")
+        except (OSError, ValueError, AttributeError):
+            return None  # no model, no answer: the replay stops as it always did
+    return find
 
 
 def read_command():
@@ -150,7 +172,8 @@ def main():
         def stopped():
             return read_command() is not None
 
-        emit(**run(Path(request["root"]), request["apps"], request, values, approve, emit, stopped))
+        emit(**run(Path(request["root"]), request["apps"], request, values, approve, emit, stopped,
+                   find=finder()))
     elif request["action"] == "match":
         match_recording(Path(request["root"]), request["apps"])
     elif request["action"] == "record":

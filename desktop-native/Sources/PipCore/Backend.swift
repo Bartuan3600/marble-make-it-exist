@@ -117,7 +117,7 @@ public enum PortPicker {
 }
 
 /// The two child processes and their environment. Pure, so the rules are testable:
-/// local decisions only, no keys, no .env, data in Application Support.
+/// no keys, no .env, data in Application Support. A key the person saved is added for the API alone (ModelAccess).
 public struct BackendPlan: Equatable, Sendable {
     public static let defaultAPIPort = 8000
     public static let defaultFeedPort = 8765
@@ -158,7 +158,7 @@ public struct BackendPlan: Equatable, Sendable {
     }
 
     /// A fresh, small environment. Nothing is inherited, so no API key of the user can reach the
-    /// children, and MOCK_MODE=true keeps every decision on this Mac.
+    /// children. MOCK_MODE=true: nothing here calls a model, exports a trace or drives another desktop.
     public var environment: [String: String] {
         let store = AppPaths(root: paths)
         var env = [

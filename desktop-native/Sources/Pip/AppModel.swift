@@ -111,6 +111,12 @@ final class AppModel {
         }
     }
 
+    /// Ask OpenAI when the rules are not enough. The key is in the Keychain.
+    var usesOpenAI: Bool { didSet { if usesOpenAI != oldValue { modelsChanged() } } }
+    private(set) var hasOpenAIKey = KeyStore.exists
+    private(set) var modelLine = ""
+    private static let usesOpenAIKey = "usesOpenAI"
+
     let demoMode: Bool
     /// `--demo-numbers` / `--demo-routine=…`: one routine with made-up items (RoutineDemo.swift). nil without a flag.
     let routineDemo: RoutineDemo?
@@ -159,6 +165,7 @@ final class AppModel {
         watching = defaults.bool(forKey: "watching") && welcomed
         tableFillPaused = defaults.bool(forKey: RoutineKind.tableFill.pausedKey)
         remindersPaused = defaults.bool(forKey: RoutineKind.reminders.pausedKey)
+        usesOpenAI = defaults.bool(forKey: Self.usesOpenAIKey)
         listenAfterOffers = defaults.bool(forKey: VoiceSetting.listenAfterOffersKey)
         watchedApps = defaults.string(forKey: "watchedApps") ?? BackendPlan.defaultApps
         demoMode = CommandLine.arguments.contains("--demo-offer")
@@ -309,6 +316,7 @@ final class AppModel {
                 guard let self, self.watching else { return [] }
                 return self.watchedApps.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             }
+            teach.bridge?.assistURL = { [weak self] in self?.modelAPI?.base.absoluteString }
         }
         teach.mayStart = { [weak self] in
             guard let self else { return false }
@@ -345,6 +353,10 @@ final class AppModel {
         tableRoutine.input = input
         let rules = ruleBook, routines = routineBook, own = ownRuleBook
         tableRoutine.keepLimit = { rules.keep($0) }
+        tableRoutine.interpret = { [weak self] said, preview in
+            guard let api = await self?.modelAPI else { return nil }
+            return await api.tableChange(said, in: preview, today: DayDate(date: Date()))
+        }
         tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments)
                                   ?? documentFiles.map(DocumentSource.make) ?? NumbersSource.make(),
                               trail: trail, routine: tableRoutine, limit: { rules.limit }, names: { own.names }, isOff: { routines.isOff($0) })
@@ -359,6 +371,7 @@ final class AppModel {
         opensAtLogin = LoginItem.isOn
 
         supervisor = BackendSupervisor(paths: paths, python: RepoLocator.python(in: Bundle.main.bundleURL))
+        supervisor.models = modelAccess()
         supervisor.onChange = { [weak self] in self?.backendChanged() }
         refreshReceipts()
         refreshAccess()
@@ -401,6 +414,50 @@ final class AppModel {
         let repo = repoRoot
         let apps = watchedApps
         Task { await supervisor.start(repo: repo, apps: apps, today: today) }
+    }
+
+    // MARK: OpenAI, only when the rules are not enough
+
+    /// Demos and the film stay on rules, whatever the switch says.
+    private var scripted: Bool { CommandLine.arguments.contains { $0.hasPrefix("--demo-") } }
+
+    private func modelAccess() -> ModelAccess {
+        usesOpenAI && !scripted ? ModelAccess(key: KeyStore.read()) : .rulesOnly
+    }
+
+    /// The local API, while it may ask a model.
+    private var modelAPI: LocalAPI? {
+        guard supervisor.models.isOn, let port = supervisor.apiPort else { return nil }
+        return LocalAPI(port: port)
+    }
+
+    /// false: this does not look like an OpenAI key, or the Keychain refused it.
+    func saveOpenAIKey(_ key: String) -> Bool {
+        guard KeyStore.save(key) else { return false }
+        hasOpenAIKey = true
+        if usesOpenAI { modelsChanged() } else { usesOpenAI = true }
+        return true
+    }
+
+    func forgetOpenAIKey() {
+        KeyStore.forget()
+        hasOpenAIKey = false
+        usesOpenAI = false
+    }
+
+    private func modelsChanged() {
+        UserDefaults.standard.set(usesOpenAI, forKey: Self.usesOpenAIKey)
+        modelLine = ""
+        guard started else { return }
+        supervisor.models = modelAccess()
+        Log.write("models: \(supervisor.models)")
+        if watching { startBackend() }
+    }
+
+    /// One honest line for Settings: does OpenAI answer, and how fast.
+    func refreshModelLine() async {
+        guard let api = modelAPI else { modelLine = watching ? "" : "Starts when Eti is watching."; return }
+        modelLine = await api.modelStatus()?.line ?? "Starting…"
     }
 
     private func pauseBackend() {

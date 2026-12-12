@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 from backend.api.events import learned_items, observe, routine_cards, valid_outcome
 from backend.executor.desk import UPSTREAM, purchase_html
 from backend.executor.runner import ExecutorRunner, is_mock_mode
+from backend.llm import assist
 from backend.recall.engine import RecallEngine
 from backend.recall.llm import LLM_MODES
 from backend.store.playbooks import PlaybookStore
@@ -218,6 +219,12 @@ class PipApp:
         if method == "POST":
             if path in LLM_MODE_PATHS:
                 return self.set_llm_mode(body)
+            if path in assist.ROUTES:  # the Mac app's questions to a model; the key stays in this process
+                return assist.handle(path, body, self.recall.chat_client)
+            if path == "/api/v1/prepare":
+                if not valid_notice(body):
+                    return 400, {"error": "Invalid notice."}
+                return 200, self.recall.prepare(body)
             if path == "/api/v1/observe":
                 return observe(self.recall, body)
             if path == "/api/v1/outcome":

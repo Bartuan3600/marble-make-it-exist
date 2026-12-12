@@ -19,6 +19,7 @@ import json
 import os
 import re
 import string
+import threading
 import time
 import uuid
 from datetime import date
@@ -26,6 +27,8 @@ from pathlib import Path
 from collections import Counter
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from backend.llm import client as llm_client
+from backend.llm.policy import TASKS
 from backend.recall import backtest as backtestlib
 from backend.recall import budget as budgetlib
 from backend.recall import cards as cardlib
@@ -47,7 +50,7 @@ from backend.recall.privacy import SECRET_TARGET, SECRET_VALUE  # noqa: F401  (m
 from backend.recall.llm import (LLM_MODES, LOCAL_BASE_URL, LOCAL_DEFAULT_MODEL, OptionClassifier, default_classifier,
                                 default_edit_interpreter, default_mistake_pointer, default_namer,
                                 default_note_interpreter, default_screen_reader, is_loopback_url, llm_configured,
-                                probe_local_llm)
+                                probe_local_llm, _chat_client)
 
 MIN_IDLE_MS = 600  # hard floor; the trace pause (~2.6 s) is reported in metadata only
 PILL_MAX = 48
@@ -176,6 +179,9 @@ def render(template: Optional[str], values: Dict[str, Any]) -> Optional[str]:
         return None
 
 
+MODEL_ALONE_MIN = 0.6  # no cue supports the pick, so the model has to be surer than when it agrees with a rule
+
+
 def choose_tier(checks: List[OptionCheck], rule: Optional[OptionCheck], conflict: bool,
                 model: Optional[Tuple[str, float]], thresholds: Dict[str, float]):
     """Pure tier decision -> (tier, check, silent_reason, decided_by, others, meta_notes).
@@ -226,6 +232,9 @@ def choose_tier(checks: List[OptionCheck], rule: Optional[OptionCheck], conflict
         return unsure(rule, "rules", [mc])
     if not mc.code_ok:
         if rule is None and not conflict and mc.model_only_ok:
+            if prob < MODEL_ALONE_MIN:
+                notes["agreement"] = "below_alone"
+                return "silent", None, "low_confidence", "model", [], notes
             # #101: the model understood new wording; code confirmed facts, no other cue, no never_if.
             notes.update(agreement="model_only_no_cue", model_rescue=str(mc.blocked_by))
             return "unsure", mc, None, "model", [], notes
@@ -283,6 +292,8 @@ class RecallEngine:
         self._vision_override = vision
         self._note_override = note_interpreter
         self._namer_override = namer
+        self._inflight: Dict[str, threading.Event] = {}  # decisions being asked right now (prepare + notice)
+        self._inflight_lock = threading.Lock()
         self.contract_v2 = contract_v2_on() if contract_v2 is None else bool(contract_v2)
         self.activate_after = activate_after or _env_int("PIP_SUGGEST_ACTIVATE_AFTER", suggestlib.ACTIVATE_AFTER)
         self.expire_days = expire_days or _env_int("PIP_SUGGEST_EXPIRE_DAYS", suggestlib.EXPIRE_DAYS)
@@ -351,7 +362,9 @@ class RecallEngine:
         clf = self._classifier()
         active = getattr(clf, "chat_model" if mode == "local" else "model", "") if clf is not None else ""
         return {"mode": mode, "active_model": active or ("rules" if mode == "mock" else ""), "local": local,
-                "cloud_configured": bool(os.environ.get("OPENAI_API_KEY", "").strip())}
+                "cloud_configured": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
+                "calls": llm_client.summary(),
+                "last_outcome": (llm_client.recent() or [{"outcome": ""}])[-1]["outcome"]}
 
     def warm(self) -> Dict[str, Any]:
         """Hook for the API owner: call once at startup (or in a background thread) so the first
@@ -463,6 +476,9 @@ class RecallEngine:
         else:
             kind = "offer"
         meta["kind"] = kind
+        if kind == "question" and meta.get("agreement") == "model_only_no_cue":
+            # Marks "Maybe ...?" offers: a person may say yes to one, after the code repeats its checks.
+            proposal = dict(proposal, model_read=True)
         if not self.contract_v2:
             return proposal
         p = dict(proposal, kind=kind)
@@ -940,13 +956,34 @@ class RecallEngine:
         }
         meta["diary_lines"] = len(context["diary"])
         key = self._decision_key(card, event, text)
+        with self._inflight_lock:
+            asked = self._inflight.get(key)
+            if asked is None:
+                self._inflight[key] = threading.Event()
+        if asked is not None:  # read ahead and not answered yet: wait for that one call, never pay for two
+            asked.wait(TASKS["option_choice"].timeout_s + 1)
+        try:
+            return self._ask_model_once(clf, card, event, options, context, key, meta)
+        finally:
+            if asked is None:
+                with self._inflight_lock:
+                    self._inflight.pop(key).set()
+
+    def _ask_model_once(self, clf: OptionClassifier, card: dict, event: Dict[str, Any], options: List[dict],
+                        context: dict, key: str, meta: Dict[str, Any]) -> Optional[Tuple[str, float]]:
         cached = self.diary.decision(key)
         if cached is not None:  # prepared earlier for this exact text, card and learned state
             meta.update(llm_used=True, decision_cache="hit", model_option=cached["option"],
                         model_probability=round(cached["prob"], 3))
             return cached["option"], cached["prob"]
+        llm_client.take_last()
         try:
-            out = clf.classify(card["question"], options, context)
+            try:
+                out = clf.classify(card["question"], options, context)
+            finally:
+                call = llm_client.take_last()
+                if call:
+                    meta["model_call"] = call
             option_id, prob = str(out[0]), float(out[1])
         except Exception as exc:  # timeout, HTTP error, refusal, bad shape ...
             meta.update(llm_used=False, llm_fallback=True, llm_fallback_reason=type(exc).__name__)
@@ -1586,6 +1623,10 @@ class RecallEngine:
         if proposal_id:
             event["in_reply_to"] = str(proposal_id)
         return self.evaluate_notice(event)
+
+    def chat_client(self, cls: Any) -> Any:
+        """A typed model client for the chosen mode, or None: rules only (see backend/llm/assist.py)."""
+        return _chat_client(cls, is_mock_mode(), self._llm_config)
 
     def _note_interpreter(self) -> Any:
         return self._note_override if self._note_override is not None else default_note_interpreter(
@@ -2593,6 +2634,14 @@ class RecallEngine:
         except Exception:
             trace_id = None
         self.last_trace_id = trace_id
+        call = meta.get("model_call")
+        if trace_id and call:  # numbers only; the decision above says what came of it
+            try:
+                self.telemetry.record_span("model_call", {"observation_type": "generation", **call,
+                                                          "mock_mode": is_mock_mode()}, trace_id=trace_id,
+                                           start_ms=start_wall, end_ms=start_wall + call["ms"])
+            except Exception:
+                pass
         record_score = getattr(self.telemetry, "record_score", None)
         if not trace_id or not callable(record_score):
             return

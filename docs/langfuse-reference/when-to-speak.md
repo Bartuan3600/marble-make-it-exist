@@ -32,7 +32,22 @@ As Langfuse experiments, with the three `LANGFUSE_*` values exported in the shel
 uv run --no-project --with langfuse==5.3.0 python -m backend.telemetry.nudge_eval --publish 13c3718^1 13c3718 .
 ```
 
-Add `.+model` to let the OpenAI model read what the rules find unclear. It needs `OPENAI_API_KEY` and logs each call as a generation with its tokens. **No real model run exists yet.** The path was only checked against a fake server, so there is no quality or cost number to quote.
+Add `.+model` to let the OpenAI model read what the rules find unclear. It needs `OPENAI_API_KEY` and logs each call as a generation with its tokens.
+
+## With a real model
+
+First real runs, 12 December 2026, on the same 104 replies. Today's rules answer the clear ones; the model is asked about the other 69.
+
+| Rules plus | Promises caught | False nudges | Blind replies only |
+|---|---:|---:|---|
+| nothing (default) | 36/46 | 0/58 | 12/20 caught, 0/20 false |
+| **`gpt-6-luna`, Decisions API** | **40/46** | **0/58** | 16/20 caught, 0/20 false |
+| local Qwen 2.5 1.5B (Ollama) | 42/46 | 14/58 | 18/20 caught, 0/20 false |
+| local Qwen 2.5 3B (Ollama) | 36/46 | 1/58 | 12/20 caught, 1/20 false |
+
+- **How far to trust it:** the first luna run had one false nudge ("You will have our answer by 18 December", probability 0.50). The correct picks without a supporting rule scored 0.62 or more, so such a pick now needs 0.6. That bar was chosen after seeing these replies. It needs fresh replies before anyone calls it proven.
+- The local runs were made before that bar. The tiny one mostly mistakes any date for a payment date.
+- The median luna call took 0.43 s here. 69 calls used 24,835 input tokens, less than one US cent at the listed price.
 
 Publishing was checked on a local Langfuse 4.97. The stored scores matched the offline table.
 

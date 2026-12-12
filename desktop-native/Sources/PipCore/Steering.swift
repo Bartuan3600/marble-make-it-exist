@@ -74,7 +74,8 @@ public extension TableBatch {
     /// `keep` saves a limit the person just said ("Leave rows over €1,000 to me"); the same limit then
     /// narrows this offer. false: it could not be saved, and the offer stays as it is.
     func respond(to instruction: Instruction, today: DayDate,
-                 keep: @Sendable (AmountLimit) -> Bool = { _ in false }) -> SteeringReply {
+                 keep: @Sendable (AmountLimit) -> Bool = { _ in false },
+                 interpret: (@Sendable (String, TablePreview) async -> TableChange?)? = nil) async -> SteeringReply {
         guard case .table(let id) = instruction.target, let run = reviewForInput(id) else { return .stale }
         if instruction.intent == .stop {
             stop()
@@ -91,6 +92,13 @@ public extension TableBatch {
                 guard keep(limit) else { return .unavailable }
                 return applyLimit(id).map(SteeringReply.review) ?? .stopped
             }
+            // The rules answer at once. Only words they don't know go to the model, and its answer is
+            // checked against this very review: the rows may have changed, or been approved, meanwhile.
+            if let interpret, run.preview.edit(text, today: today) == nil,
+               let change = await askForChange(id, { await interpret(text, run.preview) }) {
+                guard let review = revise(id, { $0.applying(change, today: today) }) else { return .stale }
+                return .review(review)
+            }
             guard let review = revise(id, { $0.edit(text, today: today) }) else { return .stale }
             return .review(review)
         }
@@ -98,6 +106,31 @@ public extension TableBatch {
 }
 
 private extension TablePreview {
+    /// A model may only leave rows out and move the one date column to a later day. Anything else: nil, and
+    /// Eti asks. The rows keep their own values; the free rows of the table are filled from the top again.
+    func applying(_ change: TableChange, today: DayDate) -> TablePreview? {
+        let ids = rows.map(\.caseID), wanted = Set(change.keep)
+        guard change.understood, !wanted.isEmpty, wanted.isSubset(of: ids), Set(ids).count == ids.count else { return nil }
+        var result = self
+        result.rows = zip(rows.filter { wanted.contains($0.caseID) }, rows).map { row, place in
+            Row(caseID: row.caseID, label: row.label, range: place.range, values: row.values)
+        }
+        if let text = change.date {
+            guard let day = DayDate(iso: text), day.iso > today.iso, result.setDate(day) else { return nil }
+        }
+        return result == self ? nil : result
+    }
+
+    /// false: no single date column, or a cell in it is not a date.
+    mutating func setDate(_ date: DayDate) -> Bool {
+        let dates = headers.indices.filter { ["date", "due", "due date"].contains(headers[$0].lowercased()) }
+        guard dates.count == 1, let column = dates.first,
+              rows.allSatisfy({ $0.values[column] != $0.caseID && DayDate(iso: $0.values[column]) != nil })
+        else { return false }
+        for i in rows.indices { rows[i].values[column] = date.iso }
+        return true
+    }
+
     /// Apply the complete request or none of it. Never guess which date field to change.
     func edit(_ text: String, today: DayDate) -> TablePreview? {
         var result = self
@@ -121,12 +154,8 @@ private extension TablePreview {
             } else {
                 guard !changedDate, let prefix = ["use ", "make it ", "change the date to ", "set the date to "]
                     .first(where: { part.hasPrefix($0) }),
-                      let date = today.resolve(String(part.dropFirst(prefix.count))) else { return nil }
-                let dates = headers.indices.filter { ["date", "due", "due date"].contains(headers[$0].lowercased()) }
-                guard dates.count == 1, let column = dates.first,
-                      rows.allSatisfy({ $0.values[column] != $0.caseID && DayDate(iso: $0.values[column]) != nil })
+                      let date = today.resolve(String(part.dropFirst(prefix.count))), result.setDate(date)
                 else { return nil }
-                for i in result.rows.indices { result.rows[i].values[column] = date.iso }
                 changedDate = true
             }
         }

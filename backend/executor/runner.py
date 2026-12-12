@@ -287,7 +287,9 @@ class ExecutorRunner:
                 return False
             proposal = offer["proposal"]
             if (proposal["case_id"] != event["case_id"] or proposal["decision"] != "offer"
-                    or proposal.get("kind") != "offer" or proposal.get("requires_send_confirmation")):
+                    or not (proposal.get("kind") == "offer"
+                            or (proposal.get("kind") == "question" and proposal.get("model_read") is True))
+                    or proposal.get("requires_send_confirmation")):
                 return False
             try:
                 due, _ = approved_input(proposal, {})

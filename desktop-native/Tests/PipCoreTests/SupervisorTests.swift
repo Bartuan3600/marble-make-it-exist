@@ -16,6 +16,9 @@ final class SupervisorTests: XCTestCase {
         let allowed = folder.appendingPathComponent("allowed").path
         try """
         #!/bin/sh
+        case "$*" in *--check*) who=check ;; *backend.watch*) who=watcher ;; *) who=server ;; esac
+        env > "\(folder.path)/env-$who"
+        export PIP_LLM_MODE=mock
         case "$*" in
             *--check*) if [ -f "\(allowed)" ]; then echo "Accessibility: usable"; else echo "Accessibility: NOT usable"; fi ;;
             *backend.watch*) exec sleep 600 ;;
@@ -95,6 +98,28 @@ final class SupervisorTests: XCTestCase {
         let watcher = try XCTUnwrap(supervisor.plan?.watcherArguments)
         XCTAssertTrue(watcher.contains("Notes"))
         XCTAssertFalse(watcher.contains("Mail"))
+    }
+
+    func testOnlyTheApiGetsTheKeyAndTheSwitchRestartsIt() async throws {
+        func sees(_ who: String, _ text: String) throws -> Bool {
+            usleep(400_000)   // a helper that was just launched writes its environment first
+            return try String(contentsOf: folder.appendingPathComponent("env-" + who), encoding: .utf8).contains(text)
+        }
+        allow()
+        await supervisor.start(repo: repo, apps: "Mail", today: nil)
+        let before = try pids()[0]
+        XCTAssertFalse(try sees("server", "OPENAI"))
+        XCTAssertFalse(try sees("watcher", "PIP_READ_AHEAD"))
+        supervisor.models = ModelAccess(key: "sk-test-0123456789abcdef")
+        await supervisor.start(repo: repo, apps: "Mail", today: nil)
+        XCTAssertEqual(supervisor.status, .watching(apps: "Mail"))
+        XCTAssertNotEqual(try pids()[0], before)
+        XCTAssertTrue(try sees("server", "OPENAI_API_KEY=sk-test-0123456789abcdef"))
+        XCTAssertTrue(try sees("watcher", "PIP_READ_AHEAD=1"))
+        for who in ["watcher", "check"] { XCTAssertFalse(try sees(who, "sk-test"), who) }
+        supervisor.models = .rulesOnly
+        await supervisor.start(repo: repo, apps: "Mail", today: nil)
+        XCTAssertFalse(try sees("server", "sk-test"))
     }
 
     func testRestartsAreFewAndSpacedOut() {

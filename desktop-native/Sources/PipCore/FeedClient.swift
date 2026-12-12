@@ -212,14 +212,14 @@ public struct LearnedItem: Decodable, Equatable, Identifiable, Sendable {
 /// person's answer about something the brain noticed in mail.
 public struct LocalAPI: Sendable {
     public let base: URL
-    private let http: HTTPTransport
+    let http: HTTPTransport
 
     public init(port: Int, http: HTTPTransport = URLSessionTransport()) {
         self.base = URL(string: "http://127.0.0.1:\(port)")!
         self.http = http
     }
 
-    private func get(_ path: String, timeout: TimeInterval = 5) async throws -> Data {
+    func get(_ path: String, timeout: TimeInterval = 5) async throws -> Data {
         var request = URLRequest(url: base.appendingPathComponent(path))
         request.timeoutInterval = timeout
         let (status, body) = try await http.send(request)

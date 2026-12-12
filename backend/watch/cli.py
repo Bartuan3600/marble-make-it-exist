@@ -172,6 +172,8 @@ def main(
         board=board,
         notifier=notifier,
         outcome=OutcomePoster(base_url, log=log) if board is not None else None,
+        # Only worth it when a model answers: the rules need no head start.
+        prepare=poster.prepare if env.get("PIP_READ_AHEAD") == "1" else None,
     )
     feed = None
     if board is not None:

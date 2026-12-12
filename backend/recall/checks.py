@@ -329,7 +329,8 @@ def run_all(c: Ctx) -> List[Dict[str, Any]]:
     return out
 
 
-def reminder_conflict(case_id: str, text: str, due: str, today: date, *, changed: bool) -> Optional[Dict[str, str]]:
+def reminder_conflict(case_id: str, text: str, due: str, today: date, *, changed: bool,
+                      model_read: bool = False) -> Optional[Dict[str, str]]:
     """Recheck a proposed save without a model, warning budget or dismissal history.
 
     The feed only gets fixed reason codes and a possible replacement day. The
@@ -358,13 +359,24 @@ def reminder_conflict(case_id: str, text: str, due: str, today: date, *, changed
     # A date alone (e.g. "our meeting is Friday") cannot justify a replacement day.
     option = _option_for(card, "schedule_followup")
     if not option or not cardlib.check_option(option, reply, ctx.facts).rule_ok:
-        raise ValueError("No definite payment promise")
+        if not (model_read and option and not changed and not findings
+                and _follows_the_only_day(card, option, reply, ctx.facts, due, today)):
+            raise ValueError("No definite payment promise")
     if not findings:
         return None
     if findings[0]["kind"] == "date_mismatch":
         day = date.fromisoformat(findings[0]["suggestion"])
         return {"kind": "date_mismatch", "suggestion": day.isoformat()}
     raise ValueError("Unrecognized Reminder conflict")
+
+
+def _follows_the_only_day(card: dict, option: dict, reply: str, facts: cardlib.Facts, due: str, today: date) -> bool:
+    """A "Maybe ...?" offer had no rule behind it. Before a save, repeat every check that let Pip ask it,
+    on the text as it is now, and the day itself: the next workday after the only day the reply names."""
+    checks = [cardlib.check_option(o, reply, facts) for o in card["options"]]
+    picked = next(c for c in checks if c.option["id"] == option["id"])
+    return (cardlib.model_only_ok(card, picked, checks, reply, facts, today)
+            and due == next_workday(facts.values["payment_date"]).isoformat())
 
 
 # --------------------------------------------------------- live pointer

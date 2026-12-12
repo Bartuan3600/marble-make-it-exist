@@ -39,13 +39,15 @@ public struct PillOffer: Equatable, Sendable {
         let p = offer.proposal
         let line = PillText.stripKeyHint(p.pillText)
         guard !offer.offerID.isEmpty, offer.revision > 0, !p.proposalID.isEmpty,
-              !p.caseID.isEmpty, !line.isEmpty, p.kind == "offer", p.decision == "offer",
+              !p.caseID.isEmpty, !line.isEmpty,
+              p.kind == "offer" || (p.kind == "question" && p.modelRead), p.decision == "offer",
               p.actionType.isEmpty || p.actionType == "schedule_followup",
               p.workflowID.isEmpty || p.workflowID == "invoice-follow-up",
               !p.requiresSendConfirmation, p.ghostFields.count == 1, let due = p.followUpDate else { return nil }
         self.init(offerID: offer.offerID, revision: offer.revision, proposalID: p.proposalID, caseID: p.caseID,
                   routineName: p.routineName, line: PillText.oneLine(line, limit: 60),
-                  why: PillText.oneLine(p.why), source: PillText.oneLine(p.sourceSummary, limit: 80), due: due)
+                  why: PillText.oneLine(p.why), source: PillText.oneLine(p.sourceSummary, limit: 80), due: due,
+                  isQuestion: p.kind == "question")
     }
 
     /// The sample offer for `--demo-offer`. Its day is computed, its text says it is a demo.
