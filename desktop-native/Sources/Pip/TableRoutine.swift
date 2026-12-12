@@ -95,6 +95,7 @@ final class TableRoutine {
     }
     /// The steps of work Eti recognised. nil: the offer comes from a row the person typed.
     private(set) var plan: PlanLook?
+    private var reviewWork: KnownWork.Current?
     private var process: KnownProcess?
     /// The known work of the offer or run on the pill.
     var offered: KnownProcess? { process }
@@ -188,16 +189,10 @@ final class TableRoutine {
     func escape() {
         if candidate != nil, saveAsked() { declineSave() } else { waveOff() }
     }
-    /// Is this the same work the book already holds? The book compares a routine's tables; PipCore
-    /// keeps them internal, so they are read by reflection here. (A public check in PipCore would be
-    /// the clean way.) Unknown counts as "not held".
     static func bookHolds(_ candidate: RoutineCandidate, in book: SavedRoutineBook) -> Bool {
-        func tables(_ value: Any) -> String? {
-            Mirror(reflecting: value).children.first { $0.label == "tables" }.map { String(reflecting: $0.value) }
-        }
-        guard let mine = tables(candidate) else { return false }
-        return book.all.contains { tables($0) == mine }
+        book.contains(candidate)
     }
+
     /// Eti heard praise while the microphone was on anyway. UI only.
     var onPraise: () -> Void = {}
     /// The talk key or the chip is held: the wave-off key then forgets the words instead.
@@ -206,14 +201,18 @@ final class TableRoutine {
     /// The watcher owns foreground checks. Losing the document cancels the capture,
     /// including any in-flight recognition callback, without losing the run's Undo.
     var canListen: () -> Bool = { true }
+    var numbersInFront: () -> Bool = {
+        NumbersApp.ids.contains(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "")
+    }
     private var windowLeft = false
     private var dismissing = false
     var watchingVoiceWindow: Bool {
         (stage == .review || candidate != nil) && input?.listenWhileVisible == true
     }
 
-    func leftVoiceWindow() {
+    func leftVoiceWindow(reason: String = "windowLeft") {
         guard !windowLeft else { return }
+        if input?.status.listening == true { Log.write("voice table closed: " + reason) }
         windowLeft = true
         input?.show(nil)
         voice = nil
@@ -256,13 +255,37 @@ final class TableRoutine {
 
     // MARK: From the watcher
 
+    /// Re-read the exact batch on the pill, even when its activity signal has
+    /// expired or another source is open. An edit always needs a fresh approval.
+    func refreshReview(isOff: (TableRun) -> Bool) async {
+        guard canObserve, let batch, let id = reviewID else { return }
+        let next = await batch.observe()
+        let visible = await batch.visibleReviewID
+        guard !Task.isCancelled, canObserve, self.batch === batch, reviewID == id, visible != id else { return }
+        guard let next, next.id == visible, !isOff(next) else {
+            withdraw(reason: "reviewChanged")
+            if let next { await batch.stop(next.id) }
+            else if let summary = await batch.nothingLeftSummary { nudge(summary) }
+            return
+        }
+        Log.write("tables: refreshed review of \(next.preview.rows.count) row(s)")
+        offer(next, from: batch, as: reviewWork)
+    }
+
     /// A new review from the engine. A newer review replaces one that is still only an offer.
     func offer(_ review: TableRun, from batch: TableBatch, as work: KnownWork.Current? = nil) {
         guard review.phase == .review, stage == .off || stage == .review || stage == .nudge, mayShow() else { return }
+        if stage == .review, self.batch === batch, run?.id == review.id { return }
+        let automatic = stage != .review && work == nil && review.automaticEligible &&
+            review.fromRoutine != nil && !review.isRoutineCopy && !review.needsClarification &&
+            review.preview.destination.lowercased().contains(".numbers › ") &&
+            review.face.clickAccepts && canListen() && numbersInFront()
+        if stage == .review { Log.write("voice table replacedReview") }
         candidate = nil
         suggestedName = nil
         proposed = nil
         routineNotice = nil
+        reviewWork = work
         plan = work.map { PlanLook($0, review: review.preview) }
         process = work?.match.process
         mailIsOpen = false
@@ -274,9 +297,13 @@ final class TableRoutine {
         step()
         understood = nil
         voice = nil
-        publish()
         windowLeft = false
         dismissing = false
+        if automatic {
+            startRun(review, batch: batch, automatic: true)
+            return
+        }
+        publish()
         input?.listenWhileVisible = review.preview.destination.lowercased().contains(".numbers › ")
         listen(for: review, cue: .rows(review.preview.rows.count))
     }
@@ -299,8 +326,9 @@ final class TableRoutine {
 
     /// The engine no longer holds the review on the pill (the table changed, or Numbers left the
     /// front): it leaves without a word. Nothing was written.
-    func withdraw() {
+    func withdraw(reason: String = "withdrawn") {
         guard stage == .review else { return }
+        Log.write("voice table withdrawn: " + reason)
         if let batch, let id = run?.id { Task { await batch.stop(id) } }
         leave(finished: false)
     }
@@ -334,6 +362,11 @@ final class TableRoutine {
         if stage == .result { return saveRoutine() }
         if proposed != nil { return confirmRule(approval: nil) }
         guard stage == .review, !changing, let batch, let review = run, review.face.clickAccepts else { return }
+        startRun(review, batch: batch, automatic: false)
+    }
+
+    private func startRun(_ review: TableRun, batch: TableBatch, automatic: Bool) {
+        Log.write(automatic ? "table automatic authorized" : "voice table approved")
         stage = .working
         routineNotice = nil
         whyPinned = false
@@ -346,18 +379,34 @@ final class TableRoutine {
         // not steal focus back. Numbers checks the exact file and sheet on each row.
         let alreadyInNumbers = review.preview.destination.lowercased().contains(".numbers › ") && canListen()
         Task {
-            if !alreadyInNumbers, await self.bringFront() == false {
+            if automatic {
+                // A background handoff never activates Numbers. Recheck after the main-actor hop.
+                guard alreadyInNumbers, !self.windowLeft, self.canListen(), self.numbersInFront() else {
+                    self.stage = .review
+                    self.leftVoiceWindow(reason: "automaticFocusLost")
+                    self.publish()
+                    return
+                }
+            } else if !alreadyInNumbers, await self.bringFront() == false {
                 // Nothing written: keep the same offer up, so a second ⌃⏎ (from Numbers) still works.
                 self.stage = .review
                 self.publish()
                 return
             }
-            let result = await batch.approve(id) { [weak self] progress in
+            let update: @Sendable (TableRun) async -> Void = { [weak self] progress in
                 await self?.progressed(progress)
                 await self?.letThemFollow(progress)
             }
-            await self.openMail(after: result)
+            let result: TableRun?
+            if automatic {
+                result = await batch.approveAutomatically(id, progress: update)
+                self.frame.hide()
+            } else {
+                result = await batch.approve(id, progress: update)
+                await self.openMail(after: result)
+            }
             self.finished(result)
+            self.onRoutinesChanged()
         }
     }
 
@@ -369,7 +418,7 @@ final class TableRoutine {
             proposed = nil
             dismissing = true
             let closing = step()
-            leftVoiceWindow()
+            leftVoiceWindow(reason: "dismissed")
             Task {
                 let dismissed = await batch.dismiss(id)
                 guard closing == self.token, self.stage == .review, self.run?.id == id else { return }
@@ -457,6 +506,7 @@ final class TableRoutine {
             self.frame.hide()
             guard self.stage == .undoing else { return }
             self.tell(outcome, about: done)
+            self.onRoutinesChanged()
             switch outcome {
             case .removed:
                 // The engine removes verified rows only. A row that failed its check may still be in
@@ -539,10 +589,20 @@ final class TableRoutine {
     /// (`accept`, which approves the run on the pill by its own id); a plain no is the wave-off key.
     private func instructed(_ note: Instruction, spoken: Bool = true) {
         guard let batch, let shown = run, note.target == .table(shown.id), !spoken || (!windowLeft && canListen()) else { return }
-        if spoken, let said = input?.status.heard, !said.isEmpty, !PillLook.isCommand(said) {
-            // Somebody is talking, but not to Eti (no word it acts on). Nothing is shown and
-            // nothing changes; it keeps listening.
-            return listenAgain()
+        // A final answer has already passed the speech parser and approval gates.
+        // Free-form edits and ambiguous "call John" phrases still need a clear cue.
+        if spoken {
+            let said = input?.status.heard ?? ""
+            switch note.intent {
+            case .name:
+                guard said.range(of: #"^\s*(?:save|(?:call|name) +(?:it|this|the routine)|(?:this +)?routine +(?:called|named)) +"#,
+                                 options: [.regularExpression, .caseInsensitive]) != nil else { return listenAgain() }
+            case .edit(let text):
+                guard PillLook.isCommand(said) ||
+                    (stage == .review && Instruction.mightDescribeRoutine(text, naming: false))
+                else { return listenAgain() }
+            default: break
+            }
         }
         if stage == .result, candidate != nil {
             guard saveAsked() else {
@@ -992,6 +1052,7 @@ final class TableRoutine {
         note = nil
         batch = nil
         plan = nil
+        reviewWork = nil
         process = nil
         input?.show(nil)
         voice = nil
@@ -1034,6 +1095,12 @@ final class TableRoutine {
                 look.dismissable = true
             }
             look.routineNotice = routineNotice
+            if stage == .review, run.isRoutineCopy {
+                let spot = TableSpot(run.preview.destination)
+                let file = spot.file?.lastPathComponent ?? spot.document
+                let location = [file, spot.sheet, spot.table].joined(separator: " › ")
+                look.routineNotice = [location, routineNotice].compactMap { $0 }.joined(separator: "\n")
+            }
             if let proposed {
                 look.pendingRule = proposed.text + (proposed.scope == .everywhere ? " everywhere" : "")
                 look.confirmRuleAndRun = proposed.andRun

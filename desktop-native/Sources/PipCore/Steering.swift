@@ -35,7 +35,13 @@ public struct Instruction: Sendable, Equatable {
         "yes", "yes please", "yes do it", "yes go ahead", "yes all", "yes all of them",
         "confirm", "approve", "save", "save it", "do it", "go ahead"
     ]
+    // Only the visible Numbers flow opts into the additional exact spoken replies.
+    static let tableApprovals = handsFreeApprovals.union(["yeah", "yep", "ja", "okay", "go"])
     static let approvals = handsFreeApprovals.union(["okay", "ok", "sure", "yep", "yeah"])
+    static func canAnswerHandsFree(_ text: String, for target: ReviewTarget) -> Bool {
+        if case .table = target { return tableApprovals.contains(answer(text)) }
+        return handsFreeApprovals.contains(answer(text))
+    }
     static func answer(_ text: String) -> String {
         text.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".! "))
             .split(whereSeparator: { $0 == " " || $0 == "," }).joined(separator: " ")
@@ -71,7 +77,7 @@ public struct Instruction: Sendable, Equatable {
             intent = routine
             return
         }
-        if Self.approvals.contains(plain) {
+        if Self.approvals.contains(plain) || Self.canAnswerHandsFree(line, for: target) {
             intent = .approve
             return
         }

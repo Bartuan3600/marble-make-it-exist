@@ -129,7 +129,7 @@ struct TreatInFlight: View {
                     .overlay(SparkleShape().stroke(Theme.ink, lineWidth: 0.8))
                     .frame(width: 8, height: 8)
                     .scaleEffect(DogPose.key(t, [(0.44, 0), (0.6, 1), (0.96, 0)]))
-                    .rotationEffect(.degrees(40 * (t - 0.44) / 0.52))
+                    .rotationEffect(.degrees(40.0 * (Double(t) - 0.44) / 0.52))
                     .position(x: 4, y: -4)
             }
         }

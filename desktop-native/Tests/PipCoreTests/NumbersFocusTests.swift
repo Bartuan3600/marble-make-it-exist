@@ -122,4 +122,119 @@ final class NumbersFocusTests: XCTestCase {
             XCTAssertNil(result?.candidate)
         }
     }
+
+    private final class AdapterFixture: @unchecked Sendable {
+        let file = URL(fileURLWithPath: "/tmp/Focus.numbers")
+        let source: TableState
+        var target: TableState
+        var front = true
+        var resumes: [Int] = []
+        var writes: [Int] = []
+        let split: Int
+
+        init(_ split: Int) {
+            self.split = split
+            source = TableState(documentID: file.path, sheet: "Ledger", table: "Source",
+                                headers: ["Invoice", "Vendor"], rows: [["A1", "Blue"], ["A2", "Maple"]])
+            target = TableState(documentID: file.path, sheet: "Ledger", table: "Log",
+                                headers: source.headers, rows: [source.rows[0]])
+        }
+
+        func batch() throws -> TableBatch {
+            let from = try NumbersDocument(file: file, sheet: "Ledger", table: "Source") { [self] _ in
+                try JSONEncoder().encode(source)
+            }
+            let to = try NumbersDocument(file: file, sheet: "Ledger", table: "Log",
+                                         frontmost: { [self] in front }) { [self] data in
+                struct Request: Decodable {
+                    var append, remove: Bool?
+                    var resume: Int?
+                    var expected, source: TableState?
+                    var values: [String]?
+                }
+                let request = try JSONDecoder().decode(Request.self, from: data)
+                if let expected = request.expected {
+                    guard expected == target else { throw NumbersDocument.Failure.changed }
+                    if request.remove == true {
+                        target.rows.removeLast()
+                    } else {
+                        guard request.source == source, let values = request.values else {
+                            throw NumbersDocument.Failure.invalid
+                        }
+                        if request.append == true {
+                            target.rows.append(["", ""])
+                            for i in 0..<split {
+                                writes.append(i)
+                                target.rows[1][i] = values[i]
+                            }
+                            if split == 2 {
+                                front = false
+                                throw NumbersDocument.Failure.unavailable
+                            }
+                            return try JSONEncoder().encode("partial:\(split)")
+                        }
+                        let resume = try XCTUnwrap(request.resume)
+                        resumes.append(resume)
+                        for i in resume..<2 {
+                            writes.append(i)
+                            target.rows[1][i] = values[i]
+                        }
+                    }
+                }
+                return try JSONEncoder().encode(target)
+            }
+            return TableBatch(table: to, source: from, key: "Invoice", today: { "today" })
+        }
+    }
+
+    func testAppendedPrefixAndLostAppleEventReplyNeverReplayCells() async throws {
+        for split in 0...2 {
+            let fixture = AdapterFixture(split)
+            let batch = try fixture.batch()
+            let initial = fixture.target
+            let prepared = await batch.prepare()
+            let id = try XCTUnwrap(prepared).id
+            let result = await batch.approve(id) { update in
+                if update.waitingForNumbers { fixture.front = true }
+            }
+            XCTAssertEqual(result?.phase, .done)
+            XCTAssertEqual(fixture.writes, [0, 1])
+            XCTAssertEqual(fixture.resumes, split == 2 ? [] : [split])
+            XCTAssertEqual(fixture.target.rows, fixture.source.rows)
+            let undo = await batch.undo(id)
+            XCTAssertEqual(undo, .removed)
+            XCTAssertEqual(fixture.target, initial)
+        }
+    }
+
+    func testManualChangeWhilePausedDisallowsPartialContinuation() async throws {
+        let fixture = AdapterFixture(1)
+        let batch = try fixture.batch()
+        let prepared = await batch.prepare()
+        let id = try XCTUnwrap(prepared).id
+        let result = await batch.approve(id) { update in
+            if update.waitingForNumbers { fixture.target.rows[1][0] = "Edited" }
+        }
+        XCTAssertEqual(result?.phase, .failed(1))
+        XCTAssertEqual(fixture.writes, [0])
+        XCTAssertTrue(fixture.resumes.isEmpty)
+        XCTAssertEqual(fixture.target.rows[1], ["Edited", ""])
+        let undo = await batch.undo(id)
+        XCTAssertEqual(undo, .refused)
+    }
+
+    func testReadDiagnosticsNeverIncludeWorkbookOrCellData() async throws {
+        for code in ["locked", "header", "dimensions", "formula", "format", "value", "numeric", "bridge", "changed"] {
+            let sheet = try NumbersDocument(file: URL(fileURLWithPath: "/tmp/Private.numbers"),
+                                            sheet: "Ledger", table: "Private") { _ in
+                try JSONEncoder().encode(code)
+            }
+            XCTAssertThrowsError(try sheet.read()) { error in
+                XCTAssertEqual(NumbersDocument.diagnostic(error), code)
+            }
+        }
+        let privateError = NSError(domain: "Private", code: 123, userInfo: [NSLocalizedDescriptionKey: "Private data"])
+        XCTAssertEqual(NumbersDocument.diagnostic(privateError), "bridge")
+        XCTAssertEqual(NumbersDocument.diagnostic(TableFocusLoss.beforeWrite), "focus")
+    }
 }

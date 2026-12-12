@@ -8,9 +8,11 @@ import PipCore
 final class VoiceRoutineTests: XCTestCase {
     final class Speech: LocalVoice {
         var isAvailable: Bool { true }
+        private(set) var sessions = 0
         private(set) var reply: (@MainActor @Sendable (String?) -> Void)?
         func speak(_ cue: OfferCue) {}
         func begin(_ result: @escaping @MainActor @Sendable (String?) -> Void) -> Bool {
+            sessions += 1
             reply = result
             return true
         }
@@ -31,6 +33,34 @@ final class VoiceRoutineTests: XCTestCase {
     private func table(_ name: String, _ rows: [[String]]) -> MemoryTable {
         MemoryTable(TableState(documentID: "/Demo/Voice.numbers", sheet: "Invoices", table: name,
                                headers: ["Invoice", "Vendor", "Amount"], rows: rows))
+    }
+
+    func testHandEntered1840ReplacesFourRowOfferAndRejectsItsOldApproval() async throws {
+        let invoices = [["INV-204", "Alder Studio", "€1,840.00"], ["INV-205", "Fern Press", "€620.00"],
+                        ["INV-206", "Orchid", "€365.00"], ["INV-207", "Birch", "€415.00"]]
+        let source = table("Inbox", invoices)
+        let empty = ["", "", ""]
+        let log = table("Log", Array(repeating: empty, count: 4))
+        let columns = source.snapshot.headers.map { TablePreview.Column(source: $0, destination: $0) }
+        let batch = TableBatch(table: log, source: source, key: "Invoice", mapping: columns)
+        let controller = TableRoutine()
+        let initial = await batch.observe()
+        let four = try XCTUnwrap(initial)
+        controller.offer(four, from: batch)
+        XCTAssertEqual(controller.latest?.run.preview.rows.count, 4)
+        let typed = ["INV-204", "Alder Studio", "1840"]
+        log.type(row: 0, typed)
+        await controller.refreshReview(isOff: { _ in false })
+        let three = try XCTUnwrap(controller.latest?.run)
+        XCTAssertNotEqual(three.id, four.id)
+        XCTAssertEqual(three.preview.rows.map(\.caseID), ["INV-205", "INV-206", "INV-207"])
+        XCTAssertTrue(three.preview.leftOut.isEmpty)
+        let stale = await batch.approve(four.id)
+        XCTAssertNil(stale)
+        XCTAssertEqual(log.snapshot.rows, [typed, empty, empty, empty])
+        await controller.refreshReview(isOff: { _ in false })
+        XCTAssertEqual(controller.reviewID, three.id)
+        controller.withdraw()
     }
 
     func testSpokenRuleSaveAndNextOffer() async throws {
@@ -337,6 +367,31 @@ final class VoiceRoutineTests: XCTestCase {
         return controller
     }
 
+    func testSpokenNamesUseTheParserEvenWithoutAKeywordOnTheCard() async throws {
+        let voice = Speech(), book = SavedRoutineBook(url: nil)
+        let controller = try await finishedRun(asked: false, book: book, voice: voice)
+        try voice.say("Name this early")
+        XCTAssertTrue(book.all.isEmpty)
+        controller.saveAsked = { true }
+        try voice.say("Call John")
+        try voice.say("Name three cities")
+        XCTAssertTrue(book.all.isEmpty)
+        XCTAssertNotNil(controller.candidate)
+        try voice.say("Call this weekly invoices")
+        XCTAssertEqual(book.all.map(\.name), ["weekly invoices"])
+        XCTAssertNil(controller.candidate)
+    }
+
+    func testExplicitShortTableApprovalsSurviveNearbySpeechFilter() async throws {
+        for answer in ["ja", "go"] {
+            let voice = Speech(), book = SavedRoutineBook(url: nil)
+            let controller = try await finishedRun(asked: true, book: book, voice: voice)
+            try voice.say(answer)
+            try await waitFor { controller.candidate == nil }
+            XCTAssertEqual(book.all.count, 1, answer)
+        }
+    }
+
     /// The result stands alone first. Until the pill asks, a spoken "save" saves nothing.
     func testVoiceCannotSaveBeforeTheQuestionIsOnThePill() async throws {
         let voice = Speech(), book = SavedRoutineBook(url: nil)
@@ -412,5 +467,142 @@ final class VoiceRoutineTests: XCTestCase {
         XCTAssertNotNil(controller.candidate)
         XCTAssertTrue(book.all.isEmpty)
         XCTAssertEqual(controller.stage, .result)
+    }
+
+    func testFreshCopyOffersTheSavedNameAndCurrentFileBeforeAnyWrite() async throws {
+        let book = SavedRoutineBook(url: nil)
+        let invoices = [["INV-1", "Birch", "100"], ["INV-2", "Acme", "200"]]
+        let source = table("Inbox", invoices)
+        let log = table("Log", Array(repeating: ["", "", ""], count: 4))
+        log.type(row: 0, invoices[0])
+        let first = TableBatch(table: log, source: source, key: "Invoice", savedRoutines: book)
+        let review = await first.prepare()
+        let completed = await first.approve(try XCTUnwrap(review).id)
+        XCTAssertTrue(book.save(try XCTUnwrap(completed?.candidate), name: "Weekly invoices"))
+        let place = TablePlace(path: "/Demo/Friday copy.numbers", sheet: "Invoices",
+                               tables: (0..<10).map { "Other \($0)" } + ["Inbox", "Log"])
+        let headers = ["Invoice", "Vendor", "Amount"]
+        let incoming = MemoryTable(TableState(documentID: place.path, sheet: place.sheet, table: "Inbox",
+                                               headers: headers, rows: [["INV-3", "Orchid", "300"]]))
+        let blank = Array(repeating: ["", "", ""], count: 4)
+        let fresh = MemoryTable(TableState(documentID: place.path, sheet: place.sheet, table: "Log",
+                                           headers: headers, rows: blank))
+        let controller = TableRoutine()
+        controller.savedRoutines = book
+        var face: PillLook?
+        controller.onChange = { next, _ in face = next }
+        let sourceAdapter = TableSource(isActive: { true }, locate: { place }, pairs: { _ in [] },
+                                        matchingPairs: { visible, saved in
+            NumbersSource.bindings(at: visible, saved: saved).map {
+                TablePair(source: incoming, table: fresh, key: $0.key)
+            }
+        })
+        let watcher = TableWatcher(source: sourceAdapter, trail: ActivityTrail(), routine: controller,
+                                   limit: { nil }, names: { [] }, isOff: { _ in false })
+        watcher.start()
+        defer { watcher.stop() }
+        try await waitFor { controller.reviewID != nil }
+        XCTAssertEqual(face?.fromRoutine, "Weekly invoices")
+        XCTAssertEqual(face?.routineNotice, "Friday copy.numbers › Invoices › Log")
+        XCTAssertEqual(controller.latest?.run.preview.rows.map(\.caseID), ["INV-3"])
+        XCTAssertEqual(fresh.snapshot.rows, blank)
+        XCTAssertTrue(book.setCopies(try XCTUnwrap(book.all.first).id, allowed: false))
+        XCTAssertTrue(NumbersSource.bindings(at: place, saved: book.all).isEmpty)
+        let offered = try XCTUnwrap(controller.reviewID)
+        let stale = await controller.batch?.approve(offered)
+        XCTAssertNil(stale)
+        XCTAssertEqual(fresh.snapshot.rows, blank)
+    }
+
+    func testDiscoveryChoosesFullExampleInEitherOrderAndRejectsAmbiguousDirection() async {
+        let invoices = [["INV-1", "Birch", "100"], ["INV-2", "Acme", "200"], ["INV-3", "Orchid", "300"]]
+        let source = table("Inbox", invoices).snapshot
+        let full = table("Log", [invoices[0]]).snapshot
+        let unrelated = table("Other", [["INV-9", "Nord", "900"]]).snapshot
+        let multiple = table("Another log", [invoices[1]]).snapshot
+        let a = (source.table, source), b = (full.table, full)
+        for entries in [[a, b], [b, a]] {
+            let pair = NumbersSource.choose(entries)
+            XCTAssertEqual(pair.count, 1)
+            XCTAssertEqual(pair.first?.source, "Inbox")
+            XCTAssertEqual(pair.first?.table, "Log")
+        }
+        XCTAssertTrue(NumbersSource.choose([a, (unrelated.table, unrelated)]).isEmpty)
+        XCTAssertTrue(NumbersSource.choose([a, b, (multiple.table, multiple)]).isEmpty)
+        let partial = table("Log", [["INV-1", "", ""]]).snapshot
+        XCTAssertEqual(NumbersSource.choose([a, (partial.table, partial)]).first?.table, "Log")
+        let sparse = table("Log", [["", "", ""], invoices[0]]).snapshot
+        XCTAssertEqual(NumbersSource.choose([a, (sparse.table, sparse)]).first?.table, "Log")
+    }
+
+    func testWatcherKeepsOneVoiceSessionAcrossUnchangedTicks() async throws {
+        let controller = TableRoutine(), voice = Speech()
+        controller.input = OfferInput(voice: voice)
+        controller.input?.listenAfterOffers = true
+        let invoices = [["INV-1", "Birch", "100"], ["INV-2", "Acme", "200"]]
+        let source = table("Inbox", invoices)
+        let log = table("Log", [invoices[0], ["", "", ""]])
+        let place = TablePlace(path: "/Demo/Voice.numbers", sheet: "Invoices", tables: ["Inbox", "Log"])
+        let adapter = TableSource(isActive: { true }, locate: { place }, pairs: { _ in
+            [TablePair(source: source, table: log, key: "Invoice", demonstratedFull: true)]
+        })
+        let watcher = TableWatcher(source: adapter, trail: ActivityTrail(), routine: controller,
+                                   limit: { nil }, names: { [] }, isOff: { _ in false })
+        watcher.start()
+        defer { watcher.stop() }
+        try await waitFor { controller.reviewID != nil }
+        let id = controller.reviewID
+        try await Task.sleep(for: .seconds(TableWatcher.interval * 2.2))
+        XCTAssertEqual(controller.reviewID, id)
+        XCTAssertEqual(voice.sessions, 1)
+        XCTAssertTrue(controller.input?.status.listening == true)
+        XCTAssertEqual(log.snapshot.rows[1], ["", "", ""])
+    }
+}
+
+extension VoiceRoutineTests {
+    func testAutomaticOfferNeedsForegroundAndNeverActivatesNumbers() async throws {
+        let book = SavedRoutineBook(url: nil)
+        let rows = [["INV-1", "Birch", "100"], ["INV-2", "Acme", "200"]]
+        let source = table("Inbox", rows)
+        let blank = ["", "", ""]
+        func batch(_ log: MemoryTable) -> TableBatch {
+            TableBatch(table: log, source: source, key: "Invoice", savedRoutines: book)
+        }
+        let seed = batch(table("Log", [rows[0], blank]))
+        let review = await seed.prepare()
+        let done = await seed.approve(try XCTUnwrap(review).id)
+        XCTAssertTrue(book.save(try XCTUnwrap(done?.candidate), name: "Weekly"))
+        let saved = try XCTUnwrap(book.all.first)
+        for i in 1...3 { XCTAssertTrue(book.recordVerified(saved.id, runID: "test-\(i)")) }
+        for front in [false, true] {
+            let log = table("Log", [blank, blank])
+            let engine = batch(log)
+            let initial = await engine.observe()
+            let offer = try XCTUnwrap(initial)
+            XCTAssertTrue(offer.automaticEligible)
+            let controller = TableRoutine()
+            controller.savedRoutines = book
+            controller.numbersInFront = { front }
+            var activations = 0, reloads = 0
+            controller.bringFront = { activations += 1; return true }
+            controller.onRoutinesChanged = { reloads += 1 }
+            controller.offer(offer, from: engine)
+            if !front {
+                controller.numbersInFront = { true }
+                controller.offer(offer, from: engine)
+                XCTAssertEqual(controller.stage, .review)
+                XCTAssertEqual(log.snapshot.rows, [blank, blank])
+                continue
+            }
+            try await waitFor { controller.stage == .result }
+            XCTAssertEqual(activations, 0)
+            XCTAssertEqual(reloads, 1)
+            XCTAssertEqual(log.snapshot.rows, rows)
+            controller.undo()
+            try await waitFor { reloads == 2 }
+            XCTAssertEqual(log.snapshot.rows, [blank, blank])
+            XCTAssertEqual(book.all.first?.automatic, false)
+        }
     }
 }

@@ -14,6 +14,8 @@ struct TablePair: Sendable {
     let source: any TableReader
     let table: any TableWriter
     let key: String
+    /// One initial review is allowed for a full table with a proven example.
+    var demonstratedFull = false
 }
 
 /// How the watcher reaches the tables: the front Numbers document, or the made-up `--demo-table`.
@@ -35,10 +37,10 @@ struct TableSource {
 /// PipCore needs "a selected source, unique ID column and destination" and has no workbook discovery,
 /// so this is the thin glue that picks them, read-only, on the active sheet of the front saved Numbers
 /// document (`NumbersSource`):
-/// - the table to type into is the one table whose last row is empty;
+/// - prefer an exact demonstrated transfer, else a single unfinished destination;
 /// - every other table that reads cleanly and has no empty row is a source (at most three);
 /// - a source's key is its leftmost column whose values are all filled and unique.
-/// Only an explicitly saved routine may offer a table mapping on the first observation.
+/// A full destination must have a proven mapping before offering to append rows.
 @MainActor
 final class TableWatcher {
     private struct Watch {
@@ -58,6 +60,7 @@ final class TableWatcher {
     private var watches: [Watch] = []
     private var lastClassified = Date.distantPast
     private var focusTask: Task<Void, Never>?
+    private var activationEpoch: UInt64 = 0
 
     /// The person's saved limit, read by the engine at every new offer.
     private let limit: @Sendable () -> AmountLimit?
@@ -65,9 +68,11 @@ final class TableWatcher {
     private let names: @Sendable () -> [String]
     /// The person switched this learned routine off: no offer for its tables.
     private let isOff: @Sendable (TableRun) -> Bool
-    /// Work Eti recognises from the last minute. It comes before learning from a typed row.
+    /// Work Eti recognises from the last minute. An explicit request takes priority.
     private let known: KnownWork
     private var hasOpenTable = false
+    private var lastAmbiguous: TablePlace?
+    private var missingLocation = false
     /// What became of work the person told Eti to do. true: it is offered now. false: nothing is left to fill in.
     var onTold: (Bool) -> Void = { _ in }
     /// Eti learned a kind of work from the person's own rows, or saw it once more.
@@ -98,9 +103,19 @@ final class TableWatcher {
         Log.write("tables: watching")
         focusTask = Task { [weak self] in
             let events = NSWorkspace.shared.notificationCenter.notifications(named: NSWorkspace.didActivateApplicationNotification)
-            for await _ in events {
+            for await event in events {
                 guard !Task.isCancelled, let self else { return }
-                if !self.source.isActive() { self.routine.leftVoiceWindow() }
+                // During activation the workspace snapshot can still name the previous app.
+                // Trust the notification identity, and discard already superseded events.
+                guard let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+                    if !self.source.isActive() { self.routine.leftVoiceWindow(reason: "unknownActivation") }
+                    continue
+                }
+                if NumbersApp.ids.contains(app.bundleIdentifier ?? "") { continue }
+                if !app.isActive && self.source.isActive() { continue }
+                guard self.place?.path.lowercased().hasSuffix(".numbers") == true else { continue }
+                self.activationEpoch &+= 1
+                self.routine.leftVoiceWindow(reason: "otherAppActivated")
             }
         }
         task = Task { [weak self] in
@@ -127,7 +142,7 @@ final class TableWatcher {
         guard let task else { return }
         focusTask?.cancel()
         focusTask = nil
-        routine.leftVoiceWindow()
+        routine.leftVoiceWindow(reason: "watchingStopped")
         if routine.stage == .working { routine.waveOff() }
         task.cancel()
         self.task = nil
@@ -163,7 +178,7 @@ final class TableWatcher {
     private func tick() async {
         guard !isSpokenTo() else { return }
         guard source.isActive() else {
-            routine.leftVoiceWindow()
+            routine.leftVoiceWindow(reason: "appInactive")
             guard routine.canObserve else { return }
             await known.glance()
             guard !Task.isCancelled else { return }
@@ -172,24 +187,60 @@ final class TableWatcher {
         }
         guard routine.canObserve || routine.watchingVoiceWindow else { return }
         let locate = source.locate
+        let epoch = activationEpoch
+        let prompt = routine.latest?.run.id
+        let stage = routine.stage
         let found = await Task.detached { locate() }.value
-        guard !Task.isCancelled, !isSpokenTo() else { return }
-        if found != place {
-            routine.leftVoiceWindow()
+        guard !Task.isCancelled, !isSpokenTo(), epoch == activationEpoch else { return }
+        guard source.isActive() else {
+            routine.leftVoiceWindow(reason: "inactiveDuringLookup")
+            return
+        }
+        // A failed Apple Event cannot prove that the window is still active.
+        // Cut the mic immediately but keep the approval identity for a retry.
+        if found == nil, place != nil, !missingLocation {
+            missingLocation = true
+            routine.leftVoiceWindow(reason: "locationUnavailable")
+            return
+        }
+        missingLocation = found == nil
+        let sameWindow = found != nil && found?.path == place?.path && found?.sheet == place?.sheet
+        if !sameWindow {
+            routine.leftVoiceWindow(reason: "documentChanged")
             if routine.stage == .result, routine.candidate != nil { routine.waveOff() }
-        } else if found != nil { routine.returnedToVoiceWindow() }
-        guard routine.canObserve, source.isActive() else { return }
-        if found != place || (watches.isEmpty && !hasOpenTable && Date().timeIntervalSince(lastClassified) > 5) {
+        } else if prompt == routine.latest?.run.id, stage == routine.stage {
+            routine.returnedToVoiceWindow()
+        }
+        guard routine.canObserve else { return }
+        // A changing selection can reorder the Apple Event enumeration. A new
+        // unrelated table must not tear down the microphone on a stable review.
+        let changedTables = Set(found?.tables ?? []) != Set(place?.tables ?? [])
+        let rescan = changedTables && routine.reviewID == nil
+        if (!sameWindow && found != place) || rescan ||
+           (found != nil && watches.isEmpty && routine.reviewID == nil &&
+            Date().timeIntervalSince(lastClassified) > (hasOpenTable ? 4 : 2)) {
             await settle(on: found)
             return
         }
         await learn()
         guard !Task.isCancelled, !routine.isBusy else { return }
+        // A visible offer owns its batch. Re-check it even if the original
+        // signal expired, and prefer a just-typed example over passive file work.
+        if routine.reviewID != nil, known.wanted == nil || routine.hasRoutinePrompt {
+            await routine.refreshReview(isOff: isOff)
+            return
+        }
+        if known.wanted == nil {
+            await observePairs()
+            guard !Task.isCancelled, routine.canObserve, routine.reviewID == nil else { return }
+        }
         if !routine.hasRoutinePrompt, let work = await known.recognise() {
             guard !Task.isCancelled, routine.canObserve, !routine.isBusy, !routine.hasRoutinePrompt else { return }
-            // An offer for other work makes room: the newest document decides.
-            if let shown = routine.batch, shown !== work.batch, routine.stage == .review { routine.withdraw() }
             if let review = await work.batch.observe(), review.phase == .review {
+                if let shown = routine.batch, shown !== work.batch, routine.stage == .review {
+                    guard work.wasTold else { return }
+                    routine.withdraw(reason: "newSpokenWork")
+                }
                 Log.write("tables: known work, review of \(review.preview.rows.count) row(s)")
                 routine.offer(review, from: work.batch, as: work)
                 if work.wasTold, routine.batch === work.batch {
@@ -204,14 +255,6 @@ final class TableWatcher {
                     onTold(false)
                 }
             }
-        }
-        await observePairs()
-        // The table changed under the review: the engine dropped it, so the pill drops it too.
-        // A correction or a rule may have replaced the review while the engine answered: ask about the
-        // one that is still on the pill, or a good offer would leave without a word.
-        if routine.canObserve, let id = routine.reviewID, let batch = routine.batch {
-            let pending = await batch.pendingReviewID
-            if pending != id, routine.canObserve, routine.reviewID == id { routine.withdraw() }
         }
         guard !Task.isCancelled else { return }
         say()
@@ -240,7 +283,7 @@ final class TableWatcher {
 
     /// A new document, sheet or set of tables: pick the pairs again and take a baseline of each.
     private func settle(on found: TablePlace?) async {
-        routine.withdraw()
+        routine.withdraw(reason: "newSheet")
         place = found
         lastClassified = Date()
         guard let found else {
@@ -265,15 +308,21 @@ final class TableWatcher {
             Watch(pair: pair, batch: makeBatch(pair))
         }
         Log.write("tables: \(found.tables.count) on the sheet, \(watches.count) source(s) to learn from")
-        // The baseline can itself be an offer when the person saved a routine.
-        await observePairs()
+        await observePairs(initial: true)
+        if watches.isEmpty, found.tables.count > 1, source.matchingPairs != nil,
+           lastAmbiguous != found, routine.canNudge {
+            lastAmbiguous = found
+            routine.nudge("Show me one complete row in the log, including its ID.")
+        }
     }
 
-    private func observePairs() async {
+    private func observePairs(initial: Bool = false) async {
         for watch in watches where routine.plan == nil {
             guard !Task.isCancelled, routine.canObserve else { return }
-            if routine.hasRoutinePrompt, routine.batch !== watch.batch { continue }
-            guard let review = await watch.batch.observe(), review.phase == .review else {
+            if routine.reviewID != nil, routine.batch !== watch.batch { continue }
+            let observed = initial && watch.pair.demonstratedFull
+                ? await watch.batch.prepare() : await watch.batch.observe()
+            guard let review = observed, review.phase == .review else {
                 if let summary = await watch.batch.nothingLeftSummary, !Task.isCancelled {
                     routine.nudge(summary)
                 }
@@ -303,13 +352,23 @@ enum NumbersSource {
             matchingPairs: { pairs(at: $0, saved: $1) })
     }
 
-    /// Every table with an empty last row, read once.
+    /// Known file work can append to a full log. Do not select the first of
+    /// several indistinguishable destinations with the same headers.
     static func open(at place: TablePlace) -> [OpenTable] {
         let file = URL(fileURLWithPath: place.path), id = bundleID
-        return place.tables.prefix(8).compactMap { name in
-            guard let doc = try? NumbersDocument(file: file, sheet: place.sheet, table: name), let state = try? doc.read(),
-                  state.rows.last?.allSatisfy(\.isEmpty) == true else { return nil }
-            return OpenTable(table: doc, name: name, headers: state.headers, bundleID: id)
+        let tables = place.tables.prefix(8).compactMap { name -> (NumbersDocument, TableState)? in
+            guard let doc = try? NumbersDocument(file: file, sheet: place.sheet, table: name),
+                  let state = try? doc.read() else { return nil }
+            return (doc, state)
+        }
+        let targets = choose(tables).map { $0.table }
+        return tables.compactMap { doc, state in
+            let same = tables.filter { $0.1.headers == state.headers }
+            if same.count > 1 {
+                guard !targets.isEmpty, let target = choose(same.map { ($0.1.table, $0.1) }).first,
+                      target.table == state.table else { return nil }
+            }
+            return OpenTable(table: doc, name: state.table, headers: state.headers, bundleID: id)
         }
     }
 
@@ -321,21 +380,28 @@ enum NumbersSource {
         return try? JSONDecoder().decode(TablePlace.self, from: data)
     }
 
-    /// Reads each table once through PipCore's adapter (which refuses formulas, non-text cells,
-    /// locked or large tables) and picks the pairs. See `TableWatcher`.
+    /// Discover each named pair once, including pairs beyond the ordinary scan
+    /// limit. A possible copy is only a reason to read: the engine requires an
+    /// empty target, exact schemas and one unambiguous routine before offering.
     static func bindings(at place: TablePlace, saved: [SavedRoutine]) -> [SavedRoutine] {
-        let file = URL(fileURLWithPath: place.path)
-        return saved.filter { routine in
-            routine.document == file.standardizedFileURL.path && routine.sheet == place.sheet &&
-            routine.sourceDocument == routine.document && routine.sourceSheet == routine.sheet &&
-            place.tables.contains(routine.sourceTable) && place.tables.contains(routine.table)
+        let path = URL(fileURLWithPath: place.path).standardizedFileURL.path
+        let available = Set(place.tables)
+        let candidates = saved.filter { routine in
+            (routine.document == path || routine.allowsCopies) &&
+            routine.document.lowercased().hasSuffix(".numbers") &&
+            routine.sourceDocument == routine.document && routine.sheet == place.sheet &&
+            routine.sourceSheet == routine.sheet && available.contains(routine.sourceTable) &&
+            available.contains(routine.table)
         }
+        let ordered = candidates.filter { $0.document == path } + candidates.filter { $0.document != path }
+        var seen = Set<[String]>()
+        return ordered.filter { seen.insert([$0.sourceTable, $0.table]).inserted }
     }
 
     static func pairs(at place: TablePlace, saved: [SavedRoutine] = []) -> [TablePair] {
         let file = URL(fileURLWithPath: place.path)
-        let exact = bindings(at: place, saved: saved)
-        let bound = exact.compactMap { routine -> TablePair? in
+        let candidates = bindings(at: place, saved: saved)
+        let bound = candidates.compactMap { routine -> TablePair? in
             guard let source = try? NumbersDocument(file: file, sheet: place.sheet, table: routine.sourceTable),
                   let table = try? NumbersDocument(file: file, sheet: place.sheet, table: routine.table) else { return nil }
             return TablePair(source: source, table: table, key: routine.key)
@@ -343,33 +409,49 @@ enum NumbersSource {
         // The adapter and TableBatch validate each exact binding when observed.
         // Discovery limits, blank-row guesses and other tables never displace it.
         var read: [(doc: NumbersDocument, state: TableState)] = []
+        var failures = Set<String>()
         for name in place.tables.prefix(8) {
-            guard let doc = try? NumbersDocument(file: file, sheet: place.sheet, table: name),
-                  let state = try? doc.read() else { continue }
-            read.append((doc, state))
+            do {
+                let doc = try NumbersDocument(file: file, sheet: place.sheet, table: name)
+                read.append((doc, try doc.read()))
+            } catch {
+                failures.insert(NumbersDocument.diagnostic(error))
+            }
         }
-        // The adapter refuses a table it cannot verify (formulas, a cell format it does not accept,
-        // locked, too large). Say how many, never which values.
-        let tried = min(place.tables.count, 8)
-        if read.count < tried { Log.write("tables: \(tried - read.count) of \(tried) could not be read by NumbersDocument") }
-        let learned = choose(read.map { ($0.doc, $0.state) }, excluding: exact)
-        return bound + learned.prefix(TableWatcher.maxSources).map {
-            TablePair(source: $0.source, table: $0.table, key: $0.key)
+        if !failures.isEmpty { Log.write("tables: unreadable " + failures.sorted().joined(separator: ", ")) }
+        let learned = choose(read.map { ($0.state.table, $0.state) }, excluding: candidates)
+        return bound + learned.prefix(TableWatcher.maxSources).compactMap { pair in
+            guard let source = read.first(where: { $0.state.table == pair.source }),
+                  let target = read.first(where: { $0.state.table == pair.table }) else { return nil }
+            let full = target.state.rows.last?.allSatisfy { !$0.isEmpty } == true
+            return TablePair(source: source.doc, table: target.doc, key: pair.key,
+                             demonstratedFull: full && TableBatch.canLearn(source: source.state, target: target.state, key: pair.key))
         }
     }
 
     /// The choice itself, on what was read. Shared with the made-up tables of `--demo-table`.
-    static func choose<T: TableWriter>(_ tables: [(T, TableState)], excluding saved: [SavedRoutine] = [])
+    static func choose<T>(_ tables: [(T, TableState)], excluding saved: [SavedRoutine] = [])
         -> [(source: T, table: T, key: String)] {
-        func blank(_ row: [String]) -> Bool { row.allSatisfy(\.isEmpty) }
-        let targets = tables.filter { $0.1.rows.last.map(blank) == true }
-        guard targets.count == 1, let target = targets.first else { return [] }
-        return tables.compactMap { candidate in
-            let state = candidate.1
-            guard !state.rows.isEmpty, !state.rows.contains(where: blank), let key = key(of: state) else { return nil }
-            guard !saved.contains(where: { $0.sourceTable == state.table && $0.table == target.1.table }) else { return nil }
-            return (candidate.0, target.0, key)
+        let sources = tables.compactMap { item -> (T, TableState, String)? in
+            guard !item.1.rows.isEmpty, !item.1.rows.contains(where: { $0.contains("") }),
+                  let key = key(of: item.1) else { return nil }
+            return (item.0, item.1, key)
         }
+        var demonstrated: [(T, T, String)] = []
+        var possible: [(T, T, String)] = []
+        for (destination, target) in tables {
+            for (reader, source, key) in sources where source.table != target.table {
+                guard !saved.contains(where: { $0.sourceTable == source.table && $0.table == target.table }) else { continue }
+                if TableBatch.canLearn(source: source, target: target, key: key) {
+                    demonstrated.append((reader, destination, key))
+                } else if target.rows.contains(where: { $0.contains("") }) {
+                    possible.append((reader, destination, key))
+                }
+            }
+        }
+        // Never guess a direction from table order, row count, or a name like "Log".
+        if !demonstrated.isEmpty { return demonstrated.count == 1 ? demonstrated : [] }
+        return possible.count == 1 ? possible : []
     }
 
     /// The leftmost column whose values are all filled and unique (ignoring case): the IDs.

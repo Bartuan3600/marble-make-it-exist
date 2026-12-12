@@ -25,6 +25,14 @@ struct SavedNumbersList: View {
                             .accessibilityLabel("Forget \(item.name)")
                     }
                     Quiet("\(item.sourceTable) to \(item.table), matched by \(item.key)")
+                    HStack(spacing: 8) {
+                        Text("Run automatically after 3 verified runs").font(Theme.small(.semibold))
+                        Spacer(minLength: 8)
+                        HoneySwitch(label: "Automatic runs for \(item.name)", isOn: Binding(
+                            get: { item.allowsAutomatic },
+                            set: { model.setRoutineAutomatic(item.id, allowed: $0) }))
+                    }
+                    Quiet(status(item))
                     rules(item.rules, id: item.id)
                 }
             }
@@ -36,6 +44,13 @@ struct SavedNumbersList: View {
             }
             if let error = model.routineError { Quiet(error) }
         }
+    }
+
+    private func status(_ item: SavedRoutine) -> String {
+        if model.isPaused(.tableFill) { return "Numbers routines are paused." }
+        if !item.allowsAutomatic { return "Eti asks before every run." }
+        if item.automatic { return "Automatic in the original workbook. Undo turns this back to asking first." }
+        return "\(item.verifiedRuns) of 3 verified in the original workbook. Eti asks first until then."
     }
 
     private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {

@@ -143,6 +143,11 @@ final class NumbersTests: XCTestCase {
             log.state.rows[0][2] = display
             if let raw { log.state.numbers = [0: [nil, nil, raw]] }
             let manual = log.state
+            let known = TableBatch(table: log, source: data, key: headers[0],
+                                   mapping: headers.map { .init(source: $0, destination: $0) })
+            let knownOffer = await known.observe()
+            XCTAssertEqual(knownOffer?.preview.rows.map(\.values), Array(rows.dropFirst()), display)
+            XCTAssertEqual(knownOffer?.preview.leftOut.isEmpty, expected, display)
             let offer = await batch.observe()
             XCTAssertEqual(offer != nil, expected, display)
             XCTAssertTrue(log.writes.isEmpty)

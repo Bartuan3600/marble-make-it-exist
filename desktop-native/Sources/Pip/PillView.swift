@@ -359,8 +359,9 @@ struct PillLabel: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .help("After 3 verified runs, Eti can fill this workbook automatically. Turn this off in Routines.")
                 .accessibilityLabel("Save routine")
-                .accessibilityHint("\(PillKey.yes.spoken) saves. Escape keeps the rows without saving a routine.")
+                .accessibilityHint("\(PillKey.yes.spoken) saves. Automatic after 3 verified runs. Escape keeps the rows without saving a routine.")
                 if !compact {
                     if face.accessory == .undo {
                         Button(action: scene.onUndo) {
