@@ -1,7 +1,7 @@
 import Foundation
 
 /// PREVIEW: plays one routine for the demo flags with made-up items. Nothing is read and nothing
-/// is written anywhere; every pill it shows carries the Demo tag.
+/// is written anywhere. The pill has no visible Demo tag: the window says "Demo. Nothing is written anywhere."
 ///
 /// This file stands in for PipCore until `PillFace.routine` exists there: the sample items, the
 /// order of the states and the pill's wording (`Wording`) all belong to PipCore later. The views

@@ -43,6 +43,7 @@ struct TeachEtiCard: View {
                         RefinementChip(text: note)
                     }
                 }
+                Quiet(RefinementNotes.unused)
             }
         }
         .padding(16)
@@ -349,7 +350,7 @@ struct TeachPillAccessory: View {
     }
 }
 
-/// On the routine card, under where it goes: "88% match · Instant"; open, the true signals as chips.
+/// On the routine card, under where it goes: "Sample · Instant" or "85% match · Instant"; open, the true signals as chips.
 struct ConfidenceStrip: View {
     var confidence: BlueprintConfidence
     var open: Bool
@@ -391,7 +392,7 @@ struct ConfidenceStrip: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(confidence.percent) percent match, \(confidence.executionMode.label). \(confidence.matchedSignals.joined(separator: ", "))")
+        .accessibilityLabel("\(confidence.badge), \(confidence.executionMode.label). \(confidence.matchedSignals.joined(separator: ", "))")
     }
 }
 
@@ -474,7 +475,7 @@ struct ChipFlow: Layout {
 }
 
 /// The click-to-talk mic on a Teach Eti offer or review pill. Same honey chip as the other mic,
-/// but a click, not a hold: first click listens, second click stops and saves the improvement.
+/// but a click, not a hold: first click listens, second click stops and keeps the words as a note.
 struct TeachMicButton: View {
     var voice: TeachVoiceLook
     var strong: Bool
@@ -506,14 +507,15 @@ struct TeachMicButton: View {
         .disabled(voice.settling)
         .onChange(of: voice.listening) { _, on in if on { since = Date() } }
         .animation(Theme.fade, value: voice.listening)
-        .accessibilityLabel(voice.listening ? "Microphone is on" : "Say an improvement")
+        .accessibilityLabel(voice.listening ? "Microphone is on" : "Say a note")
         .accessibilityHint(voice.listening ? "Click again to stop and save what you said."
-                                           : "Click, say an improvement or correction, click again.")
+                                           : "Click, say a note, click again. It is saved as a note and not applied.")
     }
 }
 
-/// Spoken improvements as warm note chips: honey tint, bronze edge, ink text.
+/// Spoken notes as warm chips: honey tint, bronze edge, ink text.
 struct RefinementNotes: View {
+    static let unused = "Saved as a note. Not applied."
     var notes: [String]
 
     var body: some View {
@@ -525,9 +527,13 @@ struct RefinementNotes: View {
                     RefinementChip(text: note)
                 }
             }
+            Text(Self.unused)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.quietInk)
+                .padding(.top, 4)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Your improvements: \(notes.joined(separator: ", "))")
+        .accessibilityLabel("Your notes: \(notes.joined(separator: ", ")). \(Self.unused)")
     }
 }
 

@@ -61,6 +61,9 @@ class TeachHost(unittest.TestCase):
     def test_expenses_and_paid_conflict(self):
         form = self.cli("plan", 3)["plan"]
         self.assertEqual(form["confidence"]["executionMode"], "local_form")
+        # Byte-identical bundled files are not a computed match: no percentage may appear.
+        self.assertEqual(form["confidence"]["label"], "Bundled example · exact files")
+        self.assertNotIn("percent", form["confidence"])
         self.assertEqual(sum(int(r[3].replace(",", "")) for r in form["rows"]) + 6249 + 6800, 37894)
         mail = self.cli("plan", 4)["plan"]["rows"]
         self.assertEqual(mail[0][1], "2026-12-15 14:00")
