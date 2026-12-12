@@ -4,7 +4,7 @@ a macOS notification, and a loopback feed for the desktop pill.
 Pure Python stdlib. No macOS calls except `osascript` in Notifier (injectable),
 so this file is tested on Linux. The watcher never executes anything: accept and
 dismiss are only recorded, exposed on the feed and forwarded to the API's
-outcome route (if it exists).
+outcome route; the feed caller hears the API's verdict.
 
 Shape follows the Chrome receiver in desktop-shell (PR #61): the current offer is
 {offer_id, revision, binding: "<session>/<case_id>", state} or null; an action names
@@ -78,7 +78,8 @@ class OfferBoard:
     foreground, still listed. Coming back to the same window with unchanged content
     makes it current again (no new model call; the watcher checks the fingerprint).
     An offer ends only when its window's content changed, it was accepted or
-    dismissed, it is older than max_age_s, too many are parked, or the watcher quits.
+    dismissed, it is older than max_age_s, too many are parked, the watcher sent a newer
+    notice (the API then holds a newer proposal for this session), or the watcher quits.
 
     `revision` is the board's change counter (never resets in one run; for long-poll).
     Each offer keeps the revision it was published at: an action must name
@@ -87,8 +88,10 @@ class OfferBoard:
 
     def __init__(self, session: Optional[str] = None, clock_s: Callable[[], float] = time.monotonic,
                  max_age_s: float = DEFAULT_MAX_AGE_S, max_parked: int = DEFAULT_MAX_PARKED,
-                 log: Callable[[str], None] = print):
+                 log: Callable[[str], None] = print,
+                 cancel: Optional[Callable[[str], None]] = None):
         self.session = session or str(uuid.uuid4())
+        self.cancel = cancel
         self.clock_s = clock_s
         self.max_age_s = max(1.0, float(max_age_s))
         self.max_parked = max(0, int(max_parked))
@@ -202,24 +205,60 @@ class OfferBoard:
                     return dict(off)
         return None
 
+    def _cancel_stale(self, offer: Optional[Dict[str, object]]) -> None:
+        # Always drop the revision first. Never block feed reads on a loopback request.
+        if not offer or not self.cancel:
+            return
+        pid = offer["proposal"]["proposal_id"]
+        if pid:
+            try:
+                self.cancel(pid)
+            except Exception as exc:
+                self.log(f"[feed] cancellation not confirmed: {type(exc).__name__}")
+
     def invalidate(self, offer_id: str, reason: str) -> bool:
         with self._cond:
-            return self._drop(offer_id, reason) is not None
+            offer = self._drop(offer_id, reason)
+        self._cancel_stale(offer)
+        return offer is not None
+
+    def retire_all(self, reason: str) -> int:
+        """End every offer (current and parked). -> how many.
+
+        The API keeps ONE live proposal per session: each new notice from this watcher replaces
+        the previous one there (executor/runner.py `notice`), so feedback on an older offer would
+        be refused (409). The watcher calls this just before it posts a notice, so the feed never
+        lists an offer the API would call stale."""
+        with self._cond:
+            ids = list(self.offers)
+            for oid in ids:
+                self._drop(oid, reason)
+        return len(ids)
+
+    def record_outcome(self, case_id: str, proposal_id: str, mode: str) -> None:
+        """An answer the API took (or could not be asked about). Ids only."""
+        with self._cond:
+            self.outcomes.append((case_id, proposal_id, mode))
 
     def expire(self) -> int:
         """Drop offers older than max_age_s. -> how many."""
         now = self.clock_s()
         with self._cond:
             old = [oid for oid, off in self.offers.items() if now - float(off["since_s"]) > self.max_age_s]
-            for oid in old:
-                self._drop(oid, "max_age")
+            expired = [self._drop(oid, "max_age") for oid in old]
+        for offer in expired:
+            self._cancel_stale(offer)
         return len(old)
 
     def act(self, action: object, offer_id: object, revision: object) -> Tuple[int, Dict[str, object]]:
-        """-> (http status, body). Only a live offer named by its exact offer_id + revision counts."""
+        """-> (http status, body). Only a live offer named by its exact offer_id + revision counts.
+
+        200 here only claims the offer (it ends at once, so a second click is 409). The feed then
+        asks the API (see outcome_verdict) and answers the caller with the API's verdict."""
         mode = ACTIONS.get(action) if isinstance(action, str) else None
         if mode is None or not isinstance(offer_id, str) or type(revision) is not int:
             return 400, {"error": "expected {action: accept|dismiss, offer_id: str, revision: int}"}
+        self.expire()  # A click can arrive between watcher ticks.
         with self._cond:
             off = self.offers.get(offer_id)
             if off is None or off["revision"] != revision or self.closed:
@@ -228,7 +267,6 @@ class OfferBoard:
             else:
                 self._drop(offer_id, mode)
                 proposal = dict(off["proposal"])
-                self.outcomes.append((proposal["case_id"], proposal["proposal_id"], mode))
                 live = self.revision
         if off is None:
             self.log(f"[feed] {action} {offer_id} rev={revision} refused: stale")
@@ -238,10 +276,11 @@ class OfferBoard:
 
     def close(self, reason: str = "quit") -> None:
         with self._cond:
-            for oid in list(self.offers):
-                self._drop(oid, reason)
+            pending = [self._drop(oid, reason) for oid in list(self.offers)]
             self.closed = True
             self._cond.notify_all()
+        for offer in pending:
+            self._cancel_stale(offer)
 
     # -- reads
     def snapshot(self) -> Dict[str, object]:
@@ -338,8 +377,28 @@ class Notifier:
 # ---------------------------------------------------------------- outcome forwarding
 
 
+def outcome_verdict(api_status: Optional[int], body: Dict[str, object],
+                    revision: int) -> Tuple[int, Dict[str, object]]:
+    """What the feed caller hears after the API was asked about an answer.
+
+    2xx -> 200 forwarded. No API configured, unreachable (None) or an API without the route (404)
+    -> 200 with forwarded: false (recorded locally only). 409 -> 409 stale: the API no longer
+    takes feedback for that proposal. Anything else -> 502. The feed never says 200 for an answer
+    the API refused."""
+    if api_status is not None and 200 <= api_status < 300:
+        return 200, dict(body, forwarded=True, api_status=api_status)
+    if api_status is None or api_status == 404:
+        return 200, dict(body, forwarded=False, api_status=api_status)
+    if api_status == 409:
+        return 409, {"error": "stale", "revision": revision, "api_status": 409}
+    return 502, {"error": "api_rejected", "revision": revision, "api_status": api_status}
+
+
 class OutcomePoster:
-    """POST /api/v1/outcome (contracts OutcomeEvent). A missing route (404) is fine today."""
+    """POST /api/v1/outcome (contracts OutcomeEvent). -> HTTP status, or None if unreachable.
+
+    The API answers 200 when it recorded the feedback and 409 when the proposal is no longer the
+    session's live one (stale approval). A 404 (older API without the route) is tolerated."""
 
     def __init__(self, base_url: str, timeout_s: float = 5.0, log: Callable[[str], None] = print):
         self.url = base_url.rstrip("/") + "/api/v1/outcome"
@@ -360,7 +419,7 @@ class OutcomePoster:
         except (OSError, ValueError) as exc:
             self.log(f"[feed] outcome {case_id} not forwarded: {type(exc).__name__}")
             return None
-        note = " (route missing; recorded locally only)" if status == 404 else ""
+        note = {404: " (route missing; recorded locally only)", 409: " (refused: stale proposal)"}.get(status, "")
         self.log(f"[feed] outcome {case_id} {body['kind']} -> HTTP {status}{note}")
         return status
 
@@ -377,8 +436,13 @@ def _loopback_origin(origin: str) -> bool:
     return parts.scheme in ("http", "https") and parts.hostname in ("127.0.0.1", "localhost", "::1")
 
 
-def make_handler(board: OfferBoard, on_act: Callable[[int, Dict[str, object]], None],
+Verdict = Optional[Tuple[int, Dict[str, object]]]
+
+
+def make_handler(board: OfferBoard, on_act: Callable[[int, Dict[str, object]], Verdict],
                  log: Callable[[str], None] = print):
+    """on_act(200, claim) runs after the board accepted an answer (the offer has ended). It returns
+    the final (status, body) for the caller (the API's verdict), or None to keep the board's 200."""
     class FeedHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "pip-watch-feed"
@@ -451,9 +515,20 @@ def make_handler(board: OfferBoard, on_act: Callable[[int, Dict[str, object]], N
                 self._send(400, {"error": "expected a JSON object"})
                 return
             status, out = board.act(body.get("action"), body.get("offer_id"), body.get("revision"))
-            self._send(status, out)
             if status == 200:
-                on_act(status, out)
+                claim = out
+                try:
+                    verdict = on_act(status, claim)
+                except Exception as exc:  # the answer was taken; never leave the caller hanging
+                    log(f"[feed] answer for {claim['offer_id']} failed: {type(exc).__name__}")
+                    verdict = (500, {"error": "internal", "revision": board.revision})
+                if verdict is not None:
+                    status, out = verdict
+                if status == 200:
+                    board.record_outcome(str(claim["case_id"]), str(claim["proposal_id"]), str(claim["mode"]))
+                else:
+                    log(f"[feed] {claim['mode']} {claim['offer_id']} refused by the API: HTTP {out.get('api_status', status)}")
+            self._send(status, out)
 
         def do_OPTIONS(self):  # noqa: N802  (no CORS preflight is ever granted)
             self._send(405, {"error": "no cross-origin access"})
@@ -467,7 +542,7 @@ def make_handler(board: OfferBoard, on_act: Callable[[int, Dict[str, object]], N
 class FeedServer:
     """Loopback-only HTTP feed. Port 0 picks a free port (see .port)."""
 
-    def __init__(self, board: OfferBoard, port: int, on_act: Callable[[int, Dict[str, object]], None] = lambda s, b: None,
+    def __init__(self, board: OfferBoard, port: int, on_act: Callable[[int, Dict[str, object]], Verdict] = lambda s, b: None,
                  log: Callable[[str], None] = print):
         self.board = board
         self.httpd = ThreadingHTTPServer(("127.0.0.1", int(port)), make_handler(board, on_act, log))

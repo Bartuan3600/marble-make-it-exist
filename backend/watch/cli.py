@@ -145,7 +145,9 @@ def main(
         hints=parse_hints(args.hint),
     )
     shot = ScreencaptureShot(args.max_px, args.jpeg_quality) if (screen_ok and not args.no_screenshots) else None
-    board = OfferBoard(max_age_s=args.offer_max_age_s, log=log) if args.feed_port is not None else None
+    poster = HttpPoster(base_url)
+    board = (OfferBoard(max_age_s=args.offer_max_age_s, log=log, cancel=poster.cancel)
+             if args.feed_port is not None else None)
     notifier = None
     if args.notify:
         notifier = Notifier(run=notify_run or subprocess.run, gap_s=args.notify_gap_s, log=log)
@@ -156,7 +158,7 @@ def main(
         clock_ms=lambda: int(time.monotonic() * 1000),
         wall_ms=lambda: int(time.time() * 1000),
         screenshot=shot,
-        poster=HttpPoster(base_url),
+        poster=poster,
         log=log,
         board=board,
         notifier=notifier,

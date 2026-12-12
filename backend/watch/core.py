@@ -19,7 +19,7 @@ from typing import Callable, Deque, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from backend.watch.axtext import TextBounds, TextResult, fingerprint, preview, want_screenshot
-from backend.watch.offers import content_fingerprint
+from backend.watch.offers import content_fingerprint, outcome_verdict
 
 DEFAULT_PAUSE_MS = 2000  # rollouts: people pause ~2.58 s after reading; fire a bit earlier
 FLOOR_MS = 600  # below this the user is typing or moving: never fire
@@ -314,7 +314,15 @@ class HttpPoster:
 
     def __init__(self, base_url: str, timeout_s: float = 20.0):
         self.url = base_url.rstrip("/") + "/api/v1/notice"
+        self.cancel_url = base_url.rstrip("/") + "/api/v1/cancel"
         self.timeout_s = timeout_s
+
+    def cancel(self, proposal_id: str) -> None:
+        """Retire only this proposal. A later notice can already be live in the same session."""
+        req = urllib.request.Request(self.cancel_url, data=json.dumps({"proposal_id": proposal_id}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=min(2.0, self.timeout_s)):  # noqa: S310 (loopback checked)
+            pass
 
     def __call__(self, event: Dict[str, object]) -> Dict[str, object]:
         data = json.dumps(event).encode("utf-8")
@@ -441,7 +449,7 @@ class Watcher:
       reader.key_idle_ms()  -> ms since the last key press (optional; typing parks an offer)
       board                 -> offers.OfferBoard: current + parked offers for the feed (optional)
       notifier(result)      -> shows an offer on screen (optional)
-      outcome(session, case, proposal, mode) -> forwards accept/dismiss (optional)
+      outcome(session, case, proposal, mode) -> HTTP status of the forwarded accept/dismiss, None if unreachable (optional)
     """
 
     def __init__(
@@ -494,6 +502,7 @@ class Watcher:
         self._seq = 0
         self._latest: "OrderedDict[Tuple[str, str], int]" = OrderedDict()  # window -> newest notice seq
         self._checked: Optional[Tuple[str, str]] = None  # window whose parked offer was re-checked
+        self._offer_input_ms: Optional[int] = None  # last input already compared against the current offer
 
     def wave_off(self, case_id: str) -> None:
         if case_id:
@@ -537,7 +546,8 @@ class Watcher:
         idle = int(self.idle_ms())
         focus = self.reader.focused(window.pid) if (window and allowed) else None
         self.steps.observe(window, allowed, focus)
-        self._guard_offer(window if allowed else None)
+        now = self.clock_ms()
+        self._guard_offer(window if allowed else None, now - max(0, idle), idle)
         case_id = ""
         if window and allowed:
             case_id = extract_case_id(window.title, self.regex) or fallback_case_id(window)
@@ -545,7 +555,7 @@ class Watcher:
             return fingerprint(self._read_content(window).text, focus) != self._fp_at_notice
 
         verdict = self.detector.update(
-            self.clock_ms(), window, idle, allowed, case_id, self.waved_off, changed if window else None
+            now, window, idle, allowed, case_id, self.waved_off, changed if window else None
         )
         if self.config.verbose and verdict.reason != self._last_reason:
             self.log(f"[watch] {verdict.reason} app={window.app if window else '-'} idle={idle}ms")
@@ -564,10 +574,15 @@ class Watcher:
         except Exception:
             return False
 
-    def _guard_offer(self, window: Optional[WindowState]) -> None:
+    def _guard_offer(self, window: Optional[WindowState], last_input_ms: int, idle: int) -> None:
         """Every tick. Park the current offer when its window is left or typed in; when the user is
         back in a window with a parked offer (and not typing), check the content once: unchanged ->
-        current again (no new model call); changed -> the offer ends."""
+        current again (no new model call); changed -> the offer ends.
+
+        While an offer is current, its window is re-read once after each new input has settled
+        (idle >= floor): a click can show another case in the same window and title. Changed ->
+        the offer ends at once (its revision is refused), independent of the notice cooldown and
+        without a notice; the detector decides on its own when a new notice may go out."""
         key = window.key if window is not None else None
         typing = self._typing(key)
         if self.board is None:
@@ -576,12 +591,26 @@ class Watcher:
         self.board.park_unless(key, typing)
         if typing or key != self._checked:
             self._checked = None
-        if window is None or typing or self.board.current_id is not None or self._checked == key:
+        if window is None or typing:
+            return
+        current = self.board.current_id
+        if current is not None:  # park_unless kept it: its window is in front
+            seen = self._offer_input_ms
+            if idle < self.detector.floor_ms or (seen is not None and last_input_ms <= seen + INPUT_JITTER_MS):
+                return
+            self._offer_input_ms = last_input_ms
+            off = self.board.find(key)
+            if off is not None and off["offer_id"] == current and \
+                    content_fingerprint(self._read_content(window).text) != off["content_fp"]:
+                self.board.invalidate(current, "content_changed")
+            return
+        if self._checked == key:
             return
         off = self.board.find(key)
         if off is None:
             return
         self._checked = key
+        self._offer_input_ms = last_input_ms
         if content_fingerprint(self._read_content(window).text) == off["content_fp"]:
             self.board.unpark(str(off["offer_id"]))
         else:
@@ -606,20 +635,23 @@ class Watcher:
             except Exception as exc:  # a notification must never stop the loop
                 self.log(f"[notify] failed: {type(exc).__name__}")
 
-    def on_feed_action(self, status: int, body: Dict[str, object]) -> None:
-        """Called by the feed after a valid accept/dismiss. Records only; never executes."""
+    def on_feed_action(self, status: int, body: Dict[str, object]) -> Tuple[int, Dict[str, object]]:
+        """Called by the feed (its own thread) after the board took a valid accept/dismiss.
+        Forwards it to the API and returns the API's verdict for the feed caller (outcome_verdict).
+        Records only; never executes. A refused answer changes nothing here."""
         case_id, mode = str(body.get("case_id") or ""), str(body.get("mode") or "")
-        if mode == "dismissed":
-            self.wave_off(case_id)  # same as a wave-off on the web desk: Pip leaves this case alone
+        api_status: Optional[int] = None
         if self.outcome is not None:
-            args = (self.config.session_id, case_id, str(body.get("proposal_id") or ""), mode)
-            threading.Thread(target=self._forward_outcome, args=args, daemon=True).start()
-
-    def _forward_outcome(self, *args) -> None:
-        try:
-            self.outcome(*args)
-        except Exception as exc:
-            self.log(f"[feed] outcome not forwarded: {type(exc).__name__}")
+            try:
+                got = self.outcome(self.config.session_id, case_id, str(body.get("proposal_id") or ""), mode)
+                api_status = got if type(got) is int else None
+            except Exception as exc:
+                self.log(f"[feed] outcome not forwarded: {type(exc).__name__}")
+        revision = self.board.revision if self.board is not None else 0
+        verdict = outcome_verdict(api_status, body, revision)
+        if verdict[0] == 200 and mode == "dismissed":
+            self.wave_off(case_id)  # same as a wave-off on the web desk: Pip leaves this case alone
+        return verdict
 
     def _notice(
         self, window: WindowState, idle: int, case_id: str, focus: Optional[Tuple[str, str]] = None
@@ -682,10 +714,19 @@ class Watcher:
             if not self._posting.acquire(blocking=False):
                 self.log("[watch] previous notice still in flight; skipped")
                 return event
+            self._retire_offers()
             threading.Thread(target=self._post, args=(*args, True), daemon=True).start()
         else:
+            self._retire_offers()
             self._post(*args, False)
         return event
+
+    def _retire_offers(self) -> None:
+        """Just before a notice goes out. The API keeps one live proposal per session and replaces
+        it on every notice (even a silent answer), so feedback on any offer shown so far would be
+        refused there (409). End them now: the feed answers 409 stale instead of a false 200."""
+        if self.board is not None and self.board.retire_all("superseded") and self.config.verbose:
+            self.log("[watch] earlier offers ended: a newer notice replaces them at the API")
 
     def _post(self, event: Dict[str, object], seq: int, content_fp: str, release: bool) -> None:
         try:

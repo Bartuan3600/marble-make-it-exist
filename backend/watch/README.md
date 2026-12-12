@@ -55,6 +55,17 @@ at the notice. At most one is **current** (its window is in front and you are no
   the feed's `parked` list (newest first, at most 5).
 - Coming back to that window, or stopping typing, re-reads the window once. Same text: the offer
   is current again, with no new model call and no second notification. Changed text: it ends.
+- While an offer is current, its window is re-read once after each mouse or key input has
+  settled (600 ms). If a click shows other content (another case in the same window and title),
+  the offer ends at once: its revision gets `409`, even inside the notice cooldown. This sends no
+  extra notice. The cooldown still decides when the next one may go out.
+- When the contents change, an offer expires or the feed closes, the watcher also posts the
+  proposal ID to the local `/api/v1/cancel` endpoint. A failed cancellation logs only the error
+  type. The feed still refuses the old revision. The API must be reachable to revoke its ID.
+- The API keeps ONE live proposal per watcher session and replaces it on every notice (also when
+  the answer is silent). So every offer, current or parked, ends the moment the watcher posts a
+  new notice. Parked offers therefore survive switches that send no notice (other apps, the
+  cooldown, an unchanged window), and can be answered from the list until then.
 - An offer also ends when it is accepted or dismissed, after `--offer-max-age-s` (30 min), when
   more than 5 are parked (oldest first), or when the watcher quits (Ctrl-C or SIGTERM).
 - An answer that arrives after you left the window is kept as parked; an answer for an older
@@ -96,11 +107,20 @@ every change (publish, park, un-park, end); an offer's own `revision` is fixed a
 
 `POST /v1/act` with `{"action": "accept" | "dismiss", "offer_id": "...", "revision": <offer revision>}`
 (`waveOff` = `dismiss`, as in the Chrome receiver). Current or parked offers can be answered.
-`200 {"ok": true, "mode": "accepted" | "dismissed", ...}`; an unknown or ended offer, a wrong
-revision or a second click is `409 {"error": "stale"}`; a bad body is `400`. An answer only ends
-the offer and is recorded: dismiss also waves the case off for this run (it goes into
-`waved_off_cases`), and both are forwarded to `POST /api/v1/outcome` (`OutcomeEvent`, kind
-`accepted` / `waved_off`). That route does not exist yet (404); the watcher logs it and goes on.
+An unknown or ended offer, a wrong revision or a second click is `409 {"error": "stale"}` and is
+not forwarded; a bad body is `400`. A valid answer ends the offer at once and is forwarded,
+before the feed replies, to `POST /api/v1/outcome` (`OutcomeEvent`: this run's `session_id`,
+`case_id`, `proposal_id`, kind `accepted` / `waved_off`). The feed caller gets the API's verdict:
+
+- API `200` -> `200 {"ok": true, "mode": ..., "forwarded": true, "api_status": 200, ...}`.
+- API `409` (that proposal is no longer the session's live one: stale approval) ->
+  `409 {"error": "stale", "api_status": 409}`.
+- API unreachable, or an older API without the route (`404`) -> `200` with `"forwarded": false`
+  (recorded locally only; `api_status` is `null` or `404`).
+- Any other API status -> `502 {"error": "api_rejected", "api_status": N}`.
+
+Only a `200` is recorded, and only then does dismiss wave the case off for this run (it goes into
+`waved_off_cases`). The answer is feedback only: the watcher never executes, saves or sends.
 
 Mapping to the Chrome receiver (desktop-shell PR #61): `current` is its view
 (`binding` = `session/case_id`, `revision`), `null` clears the pill, and `act(action, revision,

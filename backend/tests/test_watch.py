@@ -1041,7 +1041,7 @@ class BoardTests(unittest.TestCase):
         status, body = b.act("accept", oid, rev)
         self.assertEqual((status, body["mode"], body["case_id"]), (200, "accepted", "INV-204"))
         self.assertEqual(b.act("accept", oid, rev)[0], 409)  # duplicate click
-        self.assertEqual(b.outcomes, [("INV-204", "prop-1", "accepted")])
+        self.assertEqual(b.outcomes, [])  # recorded by the feed only after the API's verdict
         oid2 = b.publish(OFFER, *W, FP, front=True)
         self.assertEqual(b.act("waveOff", oid2, b.offers[oid2]["revision"])[1]["mode"], "dismissed")
 
@@ -1192,18 +1192,32 @@ class OfferLoopTests(unittest.TestCase):
 
     def test_dismiss_waves_off_and_forwards_outcome(self):
         sent = []
-        self.w.outcome = lambda *a: sent.append(a)
+        self.w.outcome = lambda *a: sent.append(a) or 200
         self.pause()
         self.tick()
         cur = self.current()
         status, body = self.board.act("dismiss", cur["offer_id"], cur["revision"])
-        self.w.on_feed_action(status, body)
-        for _ in range(50):
-            if sent:
-                break
-            threading.Event().wait(0.01)
+        status, body = self.w.on_feed_action(status, body)
+        self.assertEqual((status, body["forwarded"], body["api_status"]), (200, True, 200))
         self.assertIn("INV-204", self.w.waved_off)
         self.assertEqual(sent, [("s-test", "INV-204", "prop-1", "dismissed")])
+
+    def test_api_verdict_reaches_the_feed_caller(self):
+        for api, want in ((200, 200), (None, 200), (404, 200), (409, 409), (400, 502), (500, 502)):
+            with self.subTest(api=api):
+                self.w.waved_off = set()
+                self.w.outcome = lambda *a: api
+                status, body = self.w.on_feed_action(200, {"ok": True, "mode": "dismissed", "offer_id": "offer-x",
+                                                           "case_id": "INV-204", "proposal_id": "prop-1"})
+                self.assertEqual((status, body["api_status"]), (want, api))
+                if want == 200:
+                    self.assertEqual(body["forwarded"], api == 200)
+                    self.assertIn("INV-204", self.w.waved_off)
+                else:
+                    self.assertEqual(body["error"], "stale" if api == 409 else "api_rejected")
+                    self.assertNotIn("INV-204", self.w.waved_off)  # a refused answer changes nothing
+        self.w.outcome = None  # no API configured: recorded locally only
+        self.assertEqual(self.w.on_feed_action(200, {"mode": "accepted", "case_id": "C"})[1]["forwarded"], False)
 
     def test_run_end_clears_the_feed(self):
         self.pause()
@@ -1347,3 +1361,277 @@ class CliFeedTests(unittest.TestCase):
         self.assertTrue(seen[1].board.closed)
         self.assertTrue(any("Offer feed: http://127.0.0.1:" in line for line in logs))
         self.assertTrue(any("notifications on, feed on" in line for line in logs))
+
+
+# ---------------------------------------------------------------- #89: parked offers vs the real API
+
+from unittest.mock import patch  # noqa: E402
+
+from backend.watch.core import HttpPoster  # noqa: E402
+
+DEFINITE = "Thanks for checking on INV-204. We will pay this Friday, 11 December. Best, Fern Workshop"
+VAGUE = "Hi, we are looking into this and expect to pay soon. Regards, Alder Studio, about INV-118"
+PAID = "About INV-118: we have already paid this invoice last week. Regards, Alder Studio"
+PRIVATE = ("pay this Friday", "Fern Workshop", "looking into this", "Alder Studio", "already paid",
+           "Fern letter.rtf", "Alder letter.rtf", "Mail.rtf")
+
+
+class Desk(TextSystem):
+    """Fake window reader: TextEdit windows by title, each with its own text; key idle for typing."""
+
+    def __init__(self, windows):
+        super().__init__(app="TextEdit", title=next(iter(windows)))
+        self.windows = dict(windows)
+        self.key_idle = 60_000
+
+    @property
+    def text(self):
+        return self.windows.get(self.title, "")
+
+    @text.setter
+    def text(self, value):
+        if hasattr(self, "windows"):
+            self.windows[self.title] = value
+
+    def key_idle_ms(self):
+        return self.key_idle
+
+    def show(self, title, app="TextEdit"):
+        self.app, self.title = app, title
+
+
+class ParkedOfferApiTests(unittest.TestCase):
+    """Watcher + feed + real in-process PipApp (mock mode, in-memory diary) on loopback HTTP.
+
+    Fake window reader only: no screen is read, nothing is opened, nothing executes."""
+
+    def setUp(self):
+        env = patch.dict(os.environ, {"MOCK_MODE": "true", "PIP_DB_PATH": ":memory:",
+                                      "PIP_DIARY_PATH": ":memory:", "PIP_LEARNED_PATH": ":memory:"})
+        env.start()
+        self.addCleanup(env.stop)
+        from backend.api.server import PipApp, create_server
+        from backend.recall.diary import SessionDiary
+        from backend.recall.learning import LearningOverlay
+
+        self.app = PipApp()
+        self.app.recall.diary = SessionDiary(":memory:")
+        self.app.recall.learning = LearningOverlay(":memory:")
+        self.api = create_server(port=0, app=self.app)
+        threading.Thread(target=self.api.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        self.addCleanup(self.api.server_close)
+        self.addCleanup(self.api.shutdown)
+        base = f"http://127.0.0.1:{self.api.server_port}"
+        self.notices, self.forwards, self.logs = [], [], []
+        notice, forward = HttpPoster(base), OutcomePoster(base, log=self.logs.append)
+        self.cancel = notice.cancel
+        self.poster = lambda ev: self.notices.append(ev["case_id"]) or notice(ev)
+        self.outcome = lambda *a: self.forwards.append(a) or forward(*a)
+
+    def start(self, windows, cooldown_ms=0, max_age_s=1800.0):
+        self.desk, self.clock = Desk(windows), FakeClock(1_000)
+        self.board = OfferBoard(clock_s=lambda: self.clock.t / 1000, max_age_s=max_age_s, log=self.logs.append,
+                                cancel=self.cancel)
+        self.w, wlogs, _ = make_watcher(self.desk, self.clock, apps=("TextEdit",), cooldown_ms=cooldown_ms,
+                                        hint="TextEdit=invoice-follow-up", board=self.board,
+                                        poster=self.poster, outcome=self.outcome)
+        self.wlogs = wlogs
+        self.feed = FeedServer(self.board, 0, on_act=self.w.on_feed_action, log=self.logs.append).start()
+        self.addCleanup(self.feed.stop)
+
+    # -- helpers
+    def pause(self):
+        drive(self.w, self.desk, self.clock, pause_after_typing())
+
+    def tick(self, n=1, idle=5000):
+        drive(self.w, self.desk, self.clock, [idle] * n)
+
+    def current(self):
+        return self.board.snapshot()["current"]
+
+    def act(self, action, offer):
+        conn = http.client.HTTPConnection("127.0.0.1", self.feed.port, timeout=10)
+        body = json.dumps({"action": action, "offer_id": offer["offer_id"], "revision": offer["revision"]})
+        conn.request("POST", "/v1/act", body=body, headers={"Host": f"127.0.0.1:{self.feed.port}",
+                                                            "Content-Type": "application/json"})
+        resp = conn.getresponse()
+        out = resp.status, json.loads(resp.read())
+        conn.close()
+        return out
+
+    def api_has(self, proposal_id):
+        """The API still takes feedback for this proposal (it is the session's live one)."""
+        return self.app.executor.current.get(self.w.config.session_id) == proposal_id
+
+    def offer_in(self, title):
+        self.desk.show(title)
+        self.pause()
+        self.tick()
+        cur = self.current()
+        self.assertIsNotNone(cur, title)
+        return cur
+
+    def assert_feedback_only(self):
+        ex = self.app.executor
+        self.assertEqual((ex.records, ex.outbox, ex.runs), ({}, {}, {}))  # no save, no outbox, no run
+        self.assertFalse(any(o["busy"] for o in ex.offers.values()))
+        self.assertIsNone(self.w._content)  # window text is not kept between ticks
+        kept = repr(vars(self.w)) + json.dumps(self.board.snapshot(), ensure_ascii=False) + repr(self.board.offers)
+        logged = "\n".join(self.logs + self.wlogs)
+        for private in PRIVATE:
+            self.assertNotIn(private, logged)
+            if private.endswith(".rtf"):
+                continue  # titles live in the in-memory step list by design; window text never does
+            self.assertNotIn(private, kept)
+
+    # -- the reported sequence
+    def test_two_windows_parked_offer_is_retired_and_feed_reports_stale(self):
+        self.start({"Fern letter.rtf": DEFINITE, "Alder letter.rtf": VAGUE})
+        a = self.offer_in("Fern letter.rtf")
+        a_pid = a["state"]["proposal"]["proposal_id"]
+        self.assertTrue(self.api_has(a_pid))
+        b = self.offer_in("Alder letter.rtf")
+        b_pid = b["state"]["proposal"]["proposal_id"]
+        self.assertEqual((b["state"]["proposal"]["case_id"], self.notices), ("INV-118", ["INV-204", "INV-118"]))
+        # The API replaced A with B for this session, so the feed must not list or accept A any more.
+        self.assertFalse(self.api_has(a_pid))
+        self.assertEqual(self.board.snapshot()["parked"], [])
+        status, body = self.act("dismiss", a)
+        self.assertEqual((status, body["error"]), (409, "stale"))
+        self.assertEqual(self.forwards, [])  # never forwarded, so never a 409 behind a 200
+        self.assertNotIn("INV-204", self.w.waved_off)
+        status, body = self.act("dismiss", b)
+        self.assertEqual((status, body["forwarded"], body["api_status"], body["proposal_id"]), (200, True, 200, b_pid))
+        self.assertEqual(self.forwards, [(self.w.config.session_id, "INV-118", b_pid, "dismissed")])
+        self.assertEqual(self.act("dismiss", b)[0], 409)  # duplicate action: refused, not forwarded again
+        self.assertEqual(len(self.forwards), 1)
+        self.assertEqual(self.board.outcomes, [("INV-118", b_pid, "dismissed")])
+        self.assertIn("INV-118", self.w.waved_off)
+        self.assert_feedback_only()
+
+    def test_feed_surfaces_an_api_409_even_if_the_board_still_had_the_offer(self):
+        self.start({"Fern letter.rtf": DEFINITE})
+        a = self.offer_in("Fern letter.rtf")
+        a_pid = a["state"]["proposal"]["proposal_id"]
+        self.app.executor.cancel(a_pid)  # the API dropped it behind the watcher's back
+        status, body = self.act("accept", a)
+        self.assertEqual((status, body["error"], body["api_status"]), (409, "stale", 409))
+        self.assertEqual(self.board.outcomes, [])
+        self.assertEqual(len(self.forwards), 1)
+        self.assertIsNone(self.current())
+        self.assert_feedback_only()
+
+    def test_unchanged_return_keeps_the_parked_offer_bound_to_its_proposal(self):
+        self.start({"Fern letter.rtf": DEFINITE, "Alder letter.rtf": VAGUE}, cooldown_ms=20_000)
+        a = self.offer_in("Fern letter.rtf")
+        a_pid = a["state"]["proposal"]["proposal_id"]
+        self.desk.show("Alder letter.rtf")  # inside the cooldown: no notice, A stays parked
+        self.pause()
+        self.desk.show("Messages", app="Messages")  # not allowed: nothing read
+        self.tick(3, idle=100)
+        self.assertEqual(self.notices, ["INV-204"])
+        self.assertEqual([p["offer_id"] for p in self.board.snapshot()["parked"]], [a["offer_id"]])
+        self.desk.show("Fern letter.rtf")
+        self.pause()
+        self.assertEqual(self.current()["offer_id"], a["offer_id"])  # same offer, same revision
+        self.assertEqual(self.current()["revision"], a["revision"])
+        self.assertEqual(self.notices, ["INV-204"])  # no new model call
+        self.desk.show("Messages", app="Messages")
+        self.tick(2, idle=100)
+        self.assertIsNone(self.current())
+        status, body = self.act("accept", a)  # answered from the parked list
+        self.assertEqual((status, body["forwarded"], body["api_status"]), (200, True, 200))
+        self.assertEqual(self.forwards, [(self.w.config.session_id, "INV-204", a_pid, "accepted")])
+        self.assert_feedback_only()
+
+    def test_an_edit_ends_the_offer_without_forwarding(self):
+        self.start({"Fern letter.rtf": DEFINITE})
+        a = self.offer_in("Fern letter.rtf")
+        self.desk.key_idle = 100
+        self.tick(1, idle=100)
+        self.desk.text = DEFINITE.replace("this Friday, 11 December", "next month")
+        self.desk.key_idle = 5000
+        self.tick(1)
+        self.assertNotIn(a["offer_id"], self.board.offers)
+        self.assertEqual(self.act("accept", a)[0], 409)
+        self.assertFalse(self.api_has(a["state"]["proposal"]["proposal_id"]))
+        self.assertEqual(self.forwards, [])
+        self.assert_feedback_only()
+
+    def test_expired_click_between_ticks_revokes_only_the_old_proposal(self):
+        self.start({"Fern letter.rtf": DEFINITE}, max_age_s=60)
+        a = self.offer_in("Fern letter.rtf")
+        pid = a["state"]["proposal"]["proposal_id"]
+        self.assertTrue(self.api_has(pid))
+        self.clock.t += 61_000
+        self.assertEqual(self.act("accept", a)[0], 409)
+        self.assertFalse(self.api_has(pid))
+        self.assertNotIn(pid, self.app.executor.offers)
+        self.assert_feedback_only()
+
+    def test_feed_close_retires_unanswered_proposal_even_if_api_is_unavailable(self):
+        self.start({"Fern letter.rtf": DEFINITE})
+        a = self.offer_in("Fern letter.rtf")
+        self.board.cancel = unittest.mock.Mock(side_effect=TimeoutError("private message"))
+        self.board.close()
+        self.board.cancel.assert_called_once_with(a["state"]["proposal"]["proposal_id"])
+        self.assertEqual(self.act("accept", a)[0], 409)
+        self.assertNotIn("private message", " ".join(self.logs))
+        self.assert_feedback_only()
+
+    def test_expiry_ends_the_offer_without_forwarding(self):
+        self.start({"Fern letter.rtf": DEFINITE}, max_age_s=60)
+        a = self.offer_in("Fern letter.rtf")
+        self.clock.t += 61_000
+        self.tick(1)
+        self.assertEqual(self.board.offers, {})
+        self.assertEqual(self.act("dismiss", a)[0], 409)
+        self.assertEqual(self.forwards, [])
+        self.assertNotIn("INV-204", self.w.waved_off)
+        self.assert_feedback_only()
+
+    def test_an_unrelated_session_does_not_touch_the_watchers_offer(self):
+        self.start({"Fern letter.rtf": DEFINITE})
+        a = self.offer_in("Fern letter.rtf")
+        tab = build_notice_event("browser-tab-7", WindowState("Chrome", "INV-118"), 2500, "INV-118",
+                                 visible_text=VAGUE, routine_hint="invoice-follow-up")
+        status, other = self.app.handle("POST", "/api/v1/notice", tab)
+        self.assertEqual((status, other["decision"]), (200, "offer"))
+        status, body = self.act("dismiss", a)
+        self.assertEqual((status, body["forwarded"], body["api_status"]), (200, True, 200))
+        self.assertEqual(self.app.executor.current.get("browser-tab-7"), other["proposal_id"])  # untouched
+        self.assert_feedback_only()
+
+    def test_same_window_new_case_ends_the_offer_inside_the_cooldown(self):
+        self.start({"Mail.rtf": DEFINITE}, cooldown_ms=20_000)
+        a = self.offer_in("Mail.rtf")
+        fired_at = self.w.detector.last_fire_ms
+        self.desk.key_idle = 60_000
+        self.tick(1, idle=100)  # a click that changes nothing
+        self.tick(2)
+        self.assertEqual(self.current()["offer_id"], a["offer_id"])  # unchanged content: still offered
+        self.tick(1, idle=100)  # a click shows an already-paid INV-118 in the same window and title
+        self.desk.text = PAID
+        self.tick(1, idle=700)  # input settled: re-read once
+        self.assertLess(self.clock.t - fired_at, 20_000)
+        self.assertNotIn(a["offer_id"], self.board.offers)
+        self.assertGreater(self.board.revision, a["revision"])
+        status, body = self.act("accept", a)  # the old revision, still inside the cooldown
+        self.assertEqual((status, body["error"]), (409, "stale"))
+        self.assertEqual(self.forwards, [])
+        self.assertEqual(self.notices, ["INV-204"])  # no extra notice during the cooldown
+        pid = a["state"]["proposal"]["proposal_id"]
+        self.assertFalse(self.api_has(pid))
+        status, receipt = self.app.handle("POST", "/api/v1/execute", {
+            "proposal_id": pid, "case_id": "INV-204", "workflow_id": "invoice-follow-up",
+            "action_type": "schedule_followup",
+        })
+        self.assertEqual((status, receipt["status"]), (200, "failed"))
+        self.assertNotIn(pid, self.app.executor.offers)
+        while self.clock.t - fired_at < 20_000:
+            self.tick(1)
+            self.assertEqual(self.notices, ["INV-204"])
+        self.tick(1)
+        self.assertEqual(self.notices, ["INV-204", "INV-118"])  # after the cooldown: one fresh notice
+        self.assertIsNone(self.current())  # paid: the brain stays silent
+        self.assert_feedback_only()
