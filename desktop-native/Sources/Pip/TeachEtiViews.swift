@@ -72,7 +72,16 @@ struct TeachEtiCard: View {
             .disabled(!teach.canStart)
             Quiet(bridge.message.isEmpty ? "Use the bundled examples or drop demo-kit files here. Review before running." : bridge.message)
             if !bridge.names.isEmpty {
-                Quiet("Recorded here · \(bridge.names.prefix(2).joined(separator: ", "))")
+                HStack {
+                    Quiet("Recorded here · \(bridge.names.prefix(2).joined(separator: ", "))")
+                    Spacer()
+                    if bridge.matching {
+                        Button("Stop") { bridge.cancel() }
+                    } else {
+                        Button("Match recording") { bridge.match() }
+                            .disabled(!teach.canStart || bridge.apps.isEmpty)
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

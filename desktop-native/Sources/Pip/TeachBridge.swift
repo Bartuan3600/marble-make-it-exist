@@ -36,6 +36,15 @@ final class TeachBridge {
     var names: [String] = []
     var example = 1
     var busy = false
+    var matching = false
+
+    func match() {
+        guard model?.canStart == true, model?.live == true, !apps.isEmpty else { return }
+        selection = []
+        matching = true
+        message = "Repeat the first click or copy in your selected apps within 45 seconds. Only example files will run."
+        request("match")
+    }
     var apps: [String] { allowed() }
 
     init(_ model: TeachEtiModel, root: URL, repo: @escaping () -> URL?, allowed: @escaping () -> [String]) {
@@ -125,6 +134,7 @@ final class TeachBridge {
     }
 
     func cancel() {
+        matching = false
         job?.cancel()
         job = nil
         try? input?.fileHandleForWriting.close() // recorder discards the private temporary session on EOF
@@ -163,7 +173,7 @@ final class TeachBridge {
             process.currentDirectoryURL = repo
             process.arguments = ["-B", "-s", "-u", "-m", "backend.watch.teach_host", String(decoding: json, as: UTF8.self)]
             process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory(),
-                                   "PYTHONUTF8": "1", "MOCK_MODE": action == "record" ? "false" : "true"]
+                                   "PYTHONUTF8": "1", "MOCK_MODE": ["record", "match"].contains(action) ? "false" : "true"]
             process.standardInput = commands
             process.standardOutput = stream
             process.standardError = FileHandle.nullDevice
@@ -185,6 +195,7 @@ final class TeachBridge {
                     child = nil
                     input = nil
                     busy = false
+                    matching = false
                     if let error = reply.error { fail(error) }
                     else if let name = reply.saved {
                         loadNames()
@@ -194,14 +205,15 @@ final class TeachBridge {
                         offer(plan)
                     } else if let path = reply.output {
                         let url = URL(fileURLWithPath: path)
-                        result = (url, try SHA256.hash(data: Data(contentsOf: url)))
+                        guard let data = try? Data(contentsOf: url) else { fail("Could not read the verified copy."); return }
+                        result = (url, SHA256.hash(data: data))
                         let count = current?.rows.count ?? 0
                         verified(current?.kind == 1 ? "\(count) rows checked" : "\(count * 5) fields checked")
                         NSWorkspace.shared.activateFileViewerSelecting([url])
                     } else { fail("Unexpected reply from the local engine.") }
                 }
             } catch {
-                if child === process || (child == nil && busy) { fail("Could not read the local result.") }
+                if child === process { fail("Could not read the local result.") }
             }
             if child === process { fail("The local engine stopped. Check the packaged Python runtime.") }
         }
@@ -210,6 +222,7 @@ final class TeachBridge {
     private func offer(_ plan: Plan) {
         guard let model, model.canStart, !model.ownsPill else { message = "Finish the other offer first."; return }
         current = plan
+        example = plan.kind
         let items = plan.items.enumerated().map {
             RoutineLook.Item(id: String($0.offset), label: $0.element[0], detail: $0.element[1])
         }

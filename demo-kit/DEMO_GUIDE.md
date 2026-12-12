@@ -1,5 +1,27 @@
 # Etc. Demo-Kit – Aufnahme-Anleitung
 
+## Aktueller Ablauf in der App
+
+Unter **Teach Eti → On this Mac** einen Fall wählen, **Review files** drücken
+und die Karte mit Ctrl–Return bestätigen. Alternativ die unveränderten
+Beispieldateien auf die Karte ziehen. Die folgenden Drehbuchszenen beschreiben
+den Zielablauf. Für den aktuellen Build gelten diese Unterschiede.
+
+- Excel und Word erhalten je eine neue, geprüfte Kopie inklusive des ersten Beispiels.
+  Finder zeigt sie nach dem Lauf. Die offenen Originale bleiben unverändert.
+- ClearLedger läuft in einem eigenen lokalen Formular mit vier Eingaben. Die
+  Steuerung erfolgt im Formular selbst. Der Systemmauszeiger bewegt sich dabei nicht.
+- Erinnerungen benötigt die Liste „Etc Demo“. Bei bereits angelegtem ersten
+  Beispiel nur die zweite und dritte Mail ablegen. Das Abhaken separat bestätigen.
+- Eine Aufnahme ist optional. In den Einstellungen die beteiligten Apps auswählen,
+  die Beobachtung starten, die Routine aufnehmen und vor Ablauf von zwei Minuten
+  speichern. **Match recording** prüft für 45 Sekunden den ersten Klick oder
+  Kopiervorgang und bietet bei einem eindeutigen Treffer den passenden Beispielsatz an.
+  Der Prozentwert ergibt sich aus dem Treffer. Eine Korrektur wird nur in der
+  gekennzeichneten Vorschau absichtlich vorgeführt.
+
+## Drehbuch
+
 Für Sparsh & Mert. Einfach von oben nach unten abarbeiten.
 Alle Dateien liegen im Ordner `etc-demo-kit`.
 

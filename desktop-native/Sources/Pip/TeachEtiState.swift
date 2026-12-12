@@ -385,7 +385,7 @@ enum TeachEtiDemoFixtures {
     }
 
     /// The item the PDF scenario fixes: the amount went into the date column on the first try.
-    static let healedItemID = "INV-903"
+    static let healedItemID = "INV-902"
 }
 
 // MARK: - The model the window and the pill read
@@ -739,7 +739,7 @@ final class TeachEtiModel {
                 } else if case .selfHealing = step,
                           let bad = routine.items.firstIndex(where: { $0.id == TeachEtiDemoFixtures.healedItemID }) {
                     routine.items[bad].state = .failed
-                    routine.items[bad].detail = "€2,075.00 → Amount · D8 (was in Due)"
+                    routine.items[bad].detail = "€2,075.00 → Amount · C9 (was in Due)"
                     self?.routine = routine
                 }
                 self?.display(step)
