@@ -130,6 +130,21 @@ enum RoutineKind: String, CaseIterable, Identifiable {
         }
     }
 
+    /// When it speaks up, in a few words.
+    var trigger: String {
+        switch self {
+        case .tableFill: return "After you fill in one row"
+        case .reminders: return "When a mail names a pay day"
+        }
+    }
+
+    var example: String {
+        switch self {
+        case .tableFill: return "You fill in one row in Numbers. Eti offers the rest from the table it came from, checks every row, and can take them back."
+        case .reminders: return "A mail says when an invoice will be paid. Eti offers a reminder for the next workday, in Reminders, and can take it back."
+        }
+    }
+
     /// From where to where, and that it asks first. Nothing runs alone yet.
     var detail: String {
         switch self {

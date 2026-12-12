@@ -24,7 +24,7 @@ enum Log {
 
 /// What the window shows: the run's story, Settings, or the first-start screen.
 enum Tab: Equatable {
-    case story, settings, welcome
+    case story, knows, activity, routines, settings, welcome
 }
 
 /// Everything the window, the menu-bar item and the pill share. Lives on the main actor.
@@ -150,6 +150,9 @@ final class AppModel {
         // `--window=settings` (or welcome) opens the window on that screen, for demos and checks.
         switch CommandLine.arguments.first(where: { $0.hasPrefix("--window=") })?.dropFirst("--window=".count) {
         case "settings": tab = .settings
+        case "knows": tab = .knows
+        case "activity": tab = .activity
+        case "routines": tab = .routines
         case "welcome": tab = .welcome
         default: tab = welcomed ? .story : .welcome
         }
@@ -678,7 +681,28 @@ final class AppModel {
         }
     }
 
+    /// What Eti looks at right now, from the real state: the table routine and the mail watcher.
+    var watchingTitle: String {
+        guard watching else { return "Eti is paused" }
+        var apps: [String] = []
+        if !tableFillPaused { apps.append("Numbers") }
+        if case .watching(let watched) = backend, !remindersPaused { apps.append(watched) }
+        return apps.isEmpty ? "Eti is watching nothing" : "Eti is watching \(apps.formatted(.list(type: .and)))"
+    }
+
+    /// The mail watcher needs the person. The details and the button are in Settings.
+    var mailHint: String? {
+        guard watching, !remindersPaused else { return nil }
+        switch backend {
+        case .needsAccessibility: return "Needs Accessibility ›"
+        case .noRepo, .serverStopped, .watcherStopped, .failed: return "Mail is not watched ›"
+        case .off, .paused, .starting, .watching: return nil
+        }
+    }
+
     // MARK: The rule and the lessons
+
+    var lessons: [LearnedItem] { learned.filter { $0.status == "pending" || $0.status == "active" } }
 
     /// nil: saved. Otherwise one line that says what Eti can take.
     func addRule(_ text: String) -> String? {
