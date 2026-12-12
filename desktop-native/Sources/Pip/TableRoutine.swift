@@ -33,8 +33,13 @@ final class TableRoutine {
     private(set) var stage = Stage.off
     private(set) var batch: TableBatch?
     private var run: TableRun? {
-        // The window's copy follows every step of the run on the pill.
-        didSet { if let run, let batch { latest = Latest(run: run, batch: batch) } }
+        // The window keeps the last approved run, with the batch that holds its rows. An offer never
+        // replaces it: a later review that is only asked (then withdrawn or waved off) must not take
+        // the earlier run's Undo away.
+        didSet {
+            guard let run, let batch, stage != .off, stage != .review else { return }
+            if kept?.run.id == run.id { kept?.run = run } else { kept = Latest(run: run, batch: batch) }
+        }
     }
     /// The newest run for the window. It stays after the pill left, with the batch that made it:
     /// that batch still holds the run, so Undo keeps working from the window.
@@ -46,7 +51,13 @@ final class TableRoutine {
         /// The closing line of an Undo that left something to look at.
         var note: String?
     }
-    private(set) var latest: Latest?
+    /// The last approved run and its Undo. It outlives the pill and any later offer.
+    private(set) var kept: Latest?
+    /// What the window tells: the review on the pill while one is asked, else the last approved run.
+    var latest: Latest? {
+        if stage == .review, let run, let batch { return Latest(run: run, batch: batch) }
+        return kept
+    }
     private var note: PillLook?
     private var whyPinned = false
     private var hovering = false
@@ -173,7 +184,6 @@ final class TableRoutine {
                 guard self.stage == .review, self.run?.id == id else { return }
                 guard let dismissed else { return self.leave(finished: false) }
                 self.wavedOff = true
-                self.latest = nil            // nothing was written and nothing is asked: no run to show
                 self.show(note: PillLook(dismissed.face))
             }
         case .working:
@@ -211,7 +221,7 @@ final class TableRoutine {
     func undo() {
         guard stage == .result, let batch, let done = run, done.face.accessory == .undo else { return }
         stage = .undoing
-        latest?.note = nil
+        kept?.note = nil
         step()
         publish()
         Task {
@@ -240,29 +250,29 @@ final class TableRoutine {
     /// Undo from the window. It also works after the pill left: the run goes back on the pill as
     /// its result, and from there it is the same Undo, with the same checks by the engine.
     func undoLatest() {
-        guard let latest, !latest.undone else { return }
+        guard let kept, !kept.undone else { return }
         if stage == .off {
             guard mayShow() else { return }
-            batch = latest.batch
-            run = latest.run
             stage = .result
+            batch = kept.batch
+            run = kept.run
         }
-        guard run?.id == latest.run.id else { return }
+        guard run?.id == kept.run.id else { return }
         undo()
     }
 
     /// What the window keeps of an Undo's outcome.
     private func tell(_ outcome: TableUndo, about done: TableRun) {
-        guard latest?.run.id == done.id else { return }
+        guard kept?.run.id == done.id else { return }
         switch outcome {
         case .removed:
-            latest?.undone = true
+            kept?.undone = true
             let unchecked = done.preview.rows.filter { $0.state == .failed || $0.state == .written }.map(\.range)
-            latest?.note = unchecked.isEmpty ? nil : "Look at \(unchecked.joined(separator: ", "))."
+            kept?.note = unchecked.isEmpty ? nil : "Look at \(unchecked.joined(separator: ", "))."
         case .refused:
-            latest?.note = "A row was changed, so I left them."
+            kept?.note = "A row was changed, so I left them."
         case .unverified:
-            latest?.note = "Couldn't check the undo. Look at the table."
+            kept?.note = "Couldn't check the undo. Look at the table."
         }
     }
 
@@ -334,7 +344,6 @@ final class TableRoutine {
         guard stage == .working else { return }
         guard let result else {
             // The approval no longer matched the engine's review. The engine wrote nothing.
-            latest = nil
             return show(note: PillLook(text: "That review ended. Nothing was written.", accessory: .none,
                                        dog: .leaving, demo: false))
         }
@@ -364,7 +373,6 @@ final class TableRoutine {
     private func leave(finished: Bool) {
         let used = batch
         let renew = finished && !wavedOff
-        if !finished { latest = nil }    // it was only an offer, and it is gone
         step()
         stage = .off
         run = nil
