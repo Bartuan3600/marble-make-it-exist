@@ -2,6 +2,83 @@ import XCTest
 @testable import PipCore
 
 final class OfferInputTests: XCTestCase {
+    @MainActor func testSwitchWhileDisplayingFinalTranscriptRetiresTheInstruction() async throws {
+        let mic = FakeVoice()
+        let input = OfferInput(voice: mic)
+        input.show(try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.current))))
+        input.onInstruction = { _ in XCTFail("No instruction after losing the review") }
+        input.onStatus = { [weak input] status in
+            if status.heardFinal { input?.show(nil) }
+        }
+        input.press()
+        input.release()
+        let deliver = try XCTUnwrap(mic.completion)
+        deliver("Use Wednesday")
+        deliver("Stop")
+        XCTAssertNil(input.status.heard)
+        XCTAssertNil(input.status.intent)
+        XCTAssertFalse(input.status.listening)
+    }
+
+    @MainActor func testPauseWhileTypingCannotSendTextToAnOldReview() async throws {
+        let input = OfferInput(voice: FakeVoice())
+        let key = try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.current)))
+        input.show(key)
+        input.press()
+        input.onInstruction = { _ in XCTFail("No instruction after pausing") }
+        input.onStatus = { [weak input] status in
+            if !status.listening { input?.show(nil) }
+        }
+        input.type("Stop", for: key)
+        XCTAssertFalse(input.status.listening)
+    }
+
+    @MainActor func testPartialSpeechIsVisibleOnlyDuringItsCaptureAndNeverAuthorizes() async throws {
+        let mic = FakeVoice()
+        let input = OfferInput(voice: mic)
+        var sample = Samples.snapshot(Samples.current)
+        let key = try XCTUnwrap(ReviewTarget(snapshot: sample))
+        var notes = [Instruction]()
+        input.onInstruction = { notes.append($0) }
+        input.show(key)
+        XCTAssertFalse(input.status.listening)
+        input.press()
+        let old = try XCTUnwrap(mic.onPreview)
+        XCTAssertTrue(input.status.listening && input.status.micAvailable)
+        XCTAssertNotNil(input.status.listenEndsAt)
+        old(.level(2.5))
+        XCTAssertEqual(input.status.level, 1)
+        old(.level(.nan))
+        XCTAssertEqual(input.status.level, 0)
+        old(.partial("Yes"))
+        XCTAssertEqual(input.status.heard, "Yes")
+        XCTAssertFalse(input.status.heardFinal)
+        XCTAssertNil(input.status.intent)
+        XCTAssertTrue(notes.isEmpty)
+        input.release()
+        XCTAssertFalse(input.status.listening)
+        XCTAssertNil(input.status.listenEndsAt)
+        old(.partial("Cancel"))
+        XCTAssertEqual(input.status.heard, "Yes")
+        mic.completion?("Yes, but only the first two")
+        XCTAssertEqual(input.status.intent, .edit("only the first two"))
+        XCTAssertTrue(input.status.heardFinal)
+        XCTAssertEqual(notes.map(\.intent), [.edit("only the first two")])
+        sample.current?.revision += 1
+        input.show(ReviewTarget(snapshot: sample))
+        XCTAssertNil(input.status.heard)
+        input.press()
+        old(.partial("Stop"))
+        XCTAssertNil(input.status.heard)
+        input.cancel()
+        XCTAssertNil(input.status.intent)
+        XCTAssertEqual(notes.count, 1)
+        mic.allowed = false
+        input.press()
+        XCTAssertFalse(input.status.micAvailable)
+        XCTAssertFalse(input.status.listening)
+    }
+
     @MainActor func testSilentByDefaultAndOnlySafePhrases() async throws {
         let mic = FakeVoice()
         let input = OfferInput(voice: mic)
@@ -193,6 +270,8 @@ final class OfferInputTests: XCTestCase {
     var utterances = [String]()
     var starts = 0
     var allowed = true
+    var isAvailable: Bool { allowed }
+    var onPreview: (@MainActor @Sendable (VoicePreview) -> Void)?
     var completion: (@MainActor (String?) -> Void)?
     func speak(_ cue: OfferCue) { utterances.append(cue.phrase) }
     func begin(_ result: @escaping @MainActor (String?) -> Void) -> Bool {

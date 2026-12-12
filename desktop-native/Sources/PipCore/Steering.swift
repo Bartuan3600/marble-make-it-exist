@@ -17,11 +17,11 @@ public enum ReviewTarget: Equatable, Sendable {
 
 /// No instruction, including a spoken "yes", has an approval action.
 public struct Instruction: Sendable, Equatable {
-    enum Intent: Equatable, Sendable {
+    public enum Intent: Equatable, Sendable {
         case why, stop, confirmManually, edit(String)
     }
     public let target: ReviewTarget
-    let intent: Intent
+    public let intent: Intent
 
     public init?(_ text: String, for target: ReviewTarget) {
         guard text.unicodeScalars.count <= 280,

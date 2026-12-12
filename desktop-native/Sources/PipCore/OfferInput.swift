@@ -1,3 +1,5 @@
+import Foundation
+
 /// Speech output never accepts document text, names, amounts or a transcript.
 public enum OfferCue: Equatable, Sendable {
     case followUp, rows(Int), reviewReady
@@ -14,7 +16,11 @@ public enum OfferCue: Equatable, Sendable {
     }
 }
 
+public enum VoicePreview: Sendable { case level(Double), partial(String) }
+
 @MainActor public protocol LocalVoice: AnyObject {
+    var isAvailable: Bool { get }
+    var onPreview: (@MainActor @Sendable (VoicePreview) -> Void)? { get set }
     func speak(_ cue: OfferCue)
     /// Return false if permission or strictly local recognition is unavailable.
     func begin(_ result: @escaping @MainActor (String?) -> Void) -> Bool
@@ -22,11 +28,34 @@ public enum OfferCue: Equatable, Sendable {
     func cancel()
 }
 
+// A final-only adapter does not claim support for microphone feedback.
+public extension LocalVoice {
+    var isAvailable: Bool { false }
+    var onPreview: (@MainActor @Sendable (VoicePreview) -> Void)? {
+        get { nil }
+        set {}
+    }
+}
+
 /// View-independent input lifetime. A recording only becomes a note after release.
 /// Call show(nil) on pause, leaving the task or closing a review.
 @MainActor public final class OfferInput {
-    public enum State: Equatable { case idle, listening, finishing, unavailable }
-    public private(set) var state = State.idle
+    public enum State: Equatable, Sendable { case idle, listening, finishing, unavailable }
+    public struct Status: Equatable, Sendable {
+        public fileprivate(set) var state: State = .idle
+        public fileprivate(set) var level = 0.0
+        public fileprivate(set) var listenEndsAt: Date?
+        public fileprivate(set) var heard: String?
+        public fileprivate(set) var intent: Instruction.Intent?
+        public fileprivate(set) var micAvailable = false
+        public var listening: Bool { state == .listening }
+        public var heardFinal: Bool { intent != nil }
+    }
+    public private(set) var status = Status() {
+        didSet { if oldValue != status { onStatus?(status) } }
+    }
+    public var state: State { status.state }
+    public var onStatus: ((Status) -> Void)?
     public var speakOffers = false {
         didSet { if !speakOffers { cancel() } }
     }
@@ -40,49 +69,78 @@ public enum OfferCue: Equatable, Sendable {
 
     public func show(_ target: ReviewTarget?, cue: OfferCue? = nil) {
         guard current != target else { return }
-        cancel()
         current = target
-        if target != nil, speakOffers, let cue { voice.speak(cue) }
+        cancel()
+        if current == target, target != nil, speakOffers, let cue { voice.speak(cue) }
     }
 
     /// The host captures the target when editing starts. Cancel on the first keystroke.
     public func type(_ text: String, for target: ReviewTarget) {
         guard target == current else { return }
-        cancel()
+        resetCapture()
+        let token = generation
+        status = Status(micAvailable: voice.isAvailable)
+        guard target == current, token == generation else { return }
         if let note = Instruction(text, for: target) { onInstruction?(note) }
     }
 
     public func press() {
         guard let target = current, state != .listening, state != .finishing else { return }
-        cancel()
+        resetCapture()
         let token = generation
-        state = .listening
+        voice.onPreview = { [weak self] preview in
+            guard let self, self.generation == token, self.current == target, self.state == .listening else { return }
+            switch preview {
+            case .level(let value):
+                self.status.level = value.isFinite ? min(1, max(0, value)) : 0
+            case .partial(let text):
+                guard text.unicodeScalars.count <= 280,
+                      !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+                else { self.status.heard = nil; return }
+                self.status.heard = text
+            }
+        }
         let started = voice.begin { [weak self] text in
             guard let self, self.generation == token, self.current == target else { return }
             guard self.state == .finishing, let text, let note = Instruction(text, for: target) else {
-                self.cancel()
-                self.state = .unavailable
+                self.unavailable()
                 return
             }
-            self.cancel()
+            self.resetCapture()
+            let finished = self.generation
+            self.status = Status(heard: text, intent: note.intent, micAvailable: self.voice.isAvailable)
+            guard self.current == target, self.generation == finished else { return }
             self.onInstruction?(note)
         }
-        guard started else { cancel(); state = .unavailable; return }
-        if state == .listening { expire(after: .seconds(12)) }
+        guard generation == token else { return }
+        guard started else { unavailable(); return }
+        expire(after: .seconds(12))
+        status = Status(state: .listening, listenEndsAt: Date().addingTimeInterval(12), micAvailable: true)
     }
 
     public func release() {
         guard state == .listening else { return }
-        state = .finishing
+        let token = generation
         expire(after: .seconds(3))
-        voice.end()
+        status = Status(state: .finishing, heard: status.heard, micAvailable: true)
+        if token == generation { voice.end() }
     }
 
     public func cancel() {
+        resetCapture()
+        status = Status(micAvailable: voice.isAvailable)
+    }
+
+    private func unavailable() {
+        resetCapture()
+        status = Status(state: .unavailable, micAvailable: voice.isAvailable)
+    }
+
+    private func resetCapture() {
         generation &+= 1
         timeout?.cancel()
         timeout = nil
-        state = .idle
+        voice.onPreview = nil
         voice.cancel()
     }
 
@@ -92,8 +150,7 @@ public enum OfferCue: Equatable, Sendable {
         timeout = Task { [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }
             guard let self, self.generation == token else { return }
-            self.cancel()
-            self.state = .unavailable
+            self.unavailable()
         }
     }
 }

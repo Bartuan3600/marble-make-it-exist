@@ -66,6 +66,11 @@ review. Only short built-in phrases can be spoken. Press starts one recording.
 Release ends capture. Cancel on the first keystroke. A cancelled, early, old or
 low-confidence transcript cannot edit a proposal.
 
+Read `OfferInput.status` or subscribe to `onStatus` for listening, level, cutoff
+time and partial text. Only a final result can carry an instruction. A spoken
+“yes” asks for manual confirmation. Clear the review with `show(nil)` when
+leaving. Keep transcripts out of logs.
+
 [MacVoice](Sources/PipCore/MacVoice.swift) requires the microphone and speech
 usage descriptions in the app bundle, both permissions and on-device US English
 recognition. The app must request access separately from a press. If unavailable,
@@ -73,7 +78,9 @@ use typing. Unit tests use a fake microphone and never request access.
 
 Both paths produce an [Instruction](Sources/PipCore/Steering.swift) tied to the
 original offer. For three rows, “Yes, but skip the last one and use Wednesday”
-previews two rows. It requires one unambiguous ISO date column named Date, Due
+previews two rows. “Only the first two” also narrows a review. The revised
+items and their read-back state are in `TableRun.face.routine`. A date change
+requires one unambiguous ISO date column named Date, Due
 or Due date. A weekday means its next occurrence. The same weekday as today
 needs clarification. A new review invalidates the old approval. Only a fresh
 click or key can save.
