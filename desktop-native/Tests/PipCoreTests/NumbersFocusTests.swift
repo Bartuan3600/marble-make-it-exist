@@ -222,4 +222,19 @@ final class NumbersFocusTests: XCTestCase {
         let undo = await batch.undo(id)
         XCTAssertEqual(undo, .refused)
     }
+
+    func testReadDiagnosticsNeverIncludeWorkbookOrCellData() async throws {
+        for code in ["locked", "header", "dimensions", "formula", "format", "value", "numeric", "bridge", "changed"] {
+            let sheet = try NumbersDocument(file: URL(fileURLWithPath: "/tmp/Private.numbers"),
+                                            sheet: "Ledger", table: "Private") { _ in
+                try JSONEncoder().encode(code)
+            }
+            XCTAssertThrowsError(try sheet.read()) { error in
+                XCTAssertEqual(NumbersDocument.diagnostic(error), code)
+            }
+        }
+        let privateError = NSError(domain: "Private", code: 123, userInfo: [NSLocalizedDescriptionKey: "Private data"])
+        XCTAssertEqual(NumbersDocument.diagnostic(privateError), "bridge")
+        XCTAssertEqual(NumbersDocument.diagnostic(TableFocusLoss.beforeWrite), "focus")
+    }
 }

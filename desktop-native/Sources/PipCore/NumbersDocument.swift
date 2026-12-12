@@ -38,6 +38,26 @@ public struct NumbersDocument: TableWriter {
     public var canAppendRows: Bool { true }
     public enum Failure: Error { case unavailable, changed, invalid, unverified }
 
+    private enum ReadFailure: String, Error {
+        case locked, header, dimensions, formula, format, value, numeric, changed, bridge
+    }
+
+    /// The watcher may log only these fixed codes. No filenames, cell contents or event errors.
+    public static func diagnostic(_ error: Error) -> String {
+        if let failure = error as? ReadFailure { return failure.rawValue }
+        if error is TableFocusLoss { return "focus" }
+        if error is DecodingError { return "decode" }
+        if let failure = error as? Failure {
+            switch failure {
+            case .unavailable: return "unavailable"
+            case .changed: return "changed"
+            case .invalid: return "invalid"
+            case .unverified: return "unverified"
+            }
+        }
+        return "bridge"
+    }
+
     private struct Request: Encodable {
         let path: String
         let sheet: String
@@ -99,6 +119,7 @@ public struct NumbersDocument: TableWriter {
     private func decoded(_ request: Request) throws -> TableState {
         let response = try call(JSONEncoder().encode(request))
         if let status = try? JSONDecoder().decode(String.self, from: response) {
+            if let reason = ReadFailure(rawValue: status) { throw reason }
             if status == "notFront" { throw TableFocusLoss.beforeWrite }
             if status == "awaitReadback", request.expected != nil { throw TableFocusLoss.afterWrite }
             if status.hasPrefix("partial:"), let count = Int(status.dropFirst(8)),
@@ -115,7 +136,7 @@ public struct NumbersDocument: TableWriter {
         for (row, raw) in verified.numbers ?? [:] {
             guard verified.rows.indices.contains(row), raw.count == verified.headers.count else { throw Failure.invalid }
             for (column, value) in raw.enumerated() where value != nil {
-                guard CellAmount(verified.rows[row][column], raw: value) != nil else { throw Failure.invalid }
+                guard CellAmount(verified.rows[row][column], raw: value) != nil else { throw ReadFailure.numeric }
             }
         }
         return verified
@@ -246,7 +267,13 @@ public struct NumbersDocument: TableWriter {
         const input = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
         const request = JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(input, $.NSUTF8StringEncoding)))
         const app = Application('com.apple.Numbers')
-        function check(ok) { if (!ok) throw Error('Cannot verify the selected table') }
+        function check(ok, reason = 'changed') {
+            if (!ok) {
+                const failure = Error('Cannot verify the selected table')
+                failure.codeName = reason
+                throw failure
+            }
+        }
         function focused() {
             check(app.running())
             const front = ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier)
@@ -264,22 +291,23 @@ public struct NumbersDocument: TableWriter {
             const sheet = doc.activeSheet()
             check(sheet.name() === request.sheet)
             const table = sheet.tables.byName(name)
-            check(table.name() === name && !table.locked())
-            check(table.headerRowCount() === 1 && table.footerRowCount() === 0)
+            check(table.name() === name)
+            check(!table.locked(), 'locked')
+            check(table.headerRowCount() === 1 && table.footerRowCount() === 0, 'header')
             return table
         }
         function decoded(v, format, formula, text, header) {
-            check(formula === null || formula === undefined || formula === '')
+            check(formula === null || formula === undefined || formula === '', 'formula')
+            check(format === undefined || ['text', 'automatic', 'number', 'currency'].includes(format), 'format')
             if (header) format = 'text'
-            check(format === undefined || ['text', 'automatic', 'number', 'currency'].includes(format))
             if (v == null || typeof v === 'string') return {text: v || '', raw: null, format}
-            check(!header && format !== 'text' && typeof v === 'number' && Number.isFinite(v))
-            check(typeof text === 'string' && text.length > 0)
+            check(!header && format !== 'text' && typeof v === 'number' && Number.isFinite(v), 'value')
+            check(typeof text === 'string' && text.length > 0, 'numeric')
             return {text, raw: v, format}
         }
         function value(cell, header) {
             const v = cell.value()
-            return decoded(v, header ? 'text' : cell.format(), cell.formula(),
+            return decoded(v, cell.format(), cell.formula(),
                            typeof v === 'number' ? cell.formattedValue() : null, header)
         }
         // Ask Numbers for one column per property. Some versions omit empty
@@ -303,7 +331,7 @@ public struct NumbersDocument: TableWriter {
         function read(name = request.table) {
             const table = locate(name)
             const height = table.rowCount(), width = table.columnCount()
-            check(width >= 2 && width <= 26 && height >= 2 && height * width <= 512)
+            check(width >= 2 && width <= 26 && height >= 2 && height * width <= 512, 'dimensions')
             const columns = []
             for (let c = 0; c < width; ++c) columns.push(column(table, c, height))
             const rows = [], numbers = {}
@@ -312,7 +340,18 @@ public struct NumbersDocument: TableWriter {
                 rows.push(cells.map(x => x.text))
                 if (cells.some(x => x.raw !== null)) numbers[r - 1] = cells.map(x => x.raw)
             }
+            // Project only a contiguous, genuinely empty right edge after validating every
+            // physical cell. A formula, whitespace, zero or unsupported format is not empty.
+            // Source checks, preflight, read-back and Undo all use this same projection.
             const headers = rows.shift()
+            let used = width
+            while (used > 0 && headers[used - 1] === '' && rows.every(row => row[used - 1] === '')) --used
+            headers.length = used
+            check(used >= 2 && headers.every(name => name.trim().length > 0), 'header')
+            if (used < width) {
+                rows.forEach(row => { row.length = used })
+                Object.keys(numbers).forEach(key => { numbers[key].length = used })
+            }
             return {documentID: request.path, sheet: request.sheet, table: name, headers, rows,
                     numbers: Object.keys(numbers).length ? numbers : undefined}
         }
@@ -353,7 +392,7 @@ public struct NumbersDocument: TableWriter {
                 if (request.append) {
                     const table = locate()
                     check(i === old.rows.length && table.rowCount() === i + 1 &&
-                          (i + 2) * old.headers.length <= 512)
+                          (i + 2) * table.columnCount() <= 512, 'dimensions')
                     if (!focused()) return JSON.stringify('notFront')
                     assigning = true
                     table.rowCount = i + 2
@@ -401,7 +440,8 @@ public struct NumbersDocument: TableWriter {
         } catch (error) {
             if (interrupted() === 'awaitReadback') return JSON.stringify('awaitReadback')
             if (!focused()) return JSON.stringify(interrupted())
-            throw error
+            const reasons = ['locked', 'header', 'dimensions', 'formula', 'format', 'value', 'numeric', 'changed']
+            return JSON.stringify(reasons.includes(error.codeName) ? error.codeName : 'bridge')
         }
     }
     """#

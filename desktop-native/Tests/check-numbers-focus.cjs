@@ -88,3 +88,62 @@ for (const mode of ["normal", "otherFile", "otherSheet", "otherApp", "blank", "m
     scenario(mode);
 }
 console.log("Numbers JXA simulation: 9 scenarios passed.");
+
+// A physical fourth column must never be selected for writes. Read a numeric third
+// column too, so trimming raw numeric sidecars is exercised alongside the display.
+function trailing(mode) {
+    const cells = [["ID", "Vendor", "Total", ""], ["A1", "Blue", 1840, ""], ["", "", "", ""]];
+    const writes = [];
+    if (mode === "two") cells.forEach(r => r.push(""));
+    if (mode === "interior") cells[0][1] = "";
+    if (mode === "text") cells[1][3] = "unrelated";
+    if (mode === "space") cells[1][3] = " ";
+    if (mode === "zero") cells[1][3] = 0;
+    if (mode === "named") cells[0][3] = "Notes";
+    const table = {
+        name: () => "Log", locked: () => mode === "locked",
+        headerRowCount: () => 1, footerRowCount: () => 0,
+        columnCount: () => cells[0].length, rowCount: () => cells.length, columns: [],
+        rows: cells.map((r, i) => ({cells: r.map((_, j) => ({
+            get value() { return () => r[j]; },
+            set value(x) { writes.push(j); r[j] = x; },
+            formula: () => mode === "formula" && i === 1 && j === 3 ? "=EMPTY()" : "",
+            format: () => mode === "format" && j === 3 ? "checkbox" : "automatic",
+            formattedValue: () => String(r[j])
+        }))}))
+    };
+    const sheet = {name: () => "Ledger", tables: {byName: () => table}};
+    const app = {running: () => true, frontmost: () => true,
+        documents: [{file: () => file, activeSheet: () => sheet}]};
+    function invoke(extra = {}) {
+        const request = {path: file, sheet: "Ledger", table: "Log", ...extra};
+        const bridge = {
+            NSWorkspace: {sharedWorkspace: {frontmostApplication: {bundleIdentifier: "com.apple.Numbers"}}},
+            NSFileHandle: {fileHandleWithStandardInput: {}},
+            NSString: {alloc: {initWithDataEncoding: () => JSON.stringify(request)}}
+        };
+        return JSON.parse(run({import: () => {}, unwrap: x => x}, bridge, () => app));
+    }
+    const before = invoke();
+    if (["text", "space", "zero", "interior"].includes(mode)) return assert.equal(before, "header");
+    if (["formula", "format", "locked"].includes(mode)) return assert.equal(before, mode);
+    if (mode === "named") return assert.deepEqual(before.headers, cells[0]);
+    assert.deepEqual(before.headers, ["ID", "Vendor", "Total"]);
+    assert.deepEqual(before.numbers, {0: [null, null, 1840]});
+    const write = {row: 3, values: ["A2", "Maple", "35"], amounts: [null, null, {value: 35}]};
+    if (mode === "edited") {
+        cells[2][3] = "manual";
+        assert.equal(invoke({...write, expected: before}), "header");
+        assert.deepEqual(writes, []);
+        return;
+    }
+    const filled = invoke({...write, expected: before});
+    assert.deepEqual(filled.rows[1], write.values);
+    assert.deepEqual(invoke({...write, expected: filled, values: ["", "", ""]}), before);
+    assert.deepEqual(writes, [0, 1, 2, 0, 1, 2]);
+    assert.ok(cells.every(r => r.slice(3).every(v => v === "")));
+}
+for (const mode of ["one", "two", "text", "space", "zero", "named", "interior", "formula", "format", "locked", "edited"]) {
+    trailing(mode);
+}
+console.log("Numbers trailing-column simulation: 11 scenarios passed.");
