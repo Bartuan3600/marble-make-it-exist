@@ -62,8 +62,10 @@ def run(profile):
     shell = Path(__file__).resolve().parents[1]
     electron = subprocess.check_output(
         [shutil.which("node.exe"), "-p", "require('electron')"], cwd=shell,
-        creationflags=subprocess.CREATE_NO_WINDOW, text=True,
-    ).strip()
+        creationflags=subprocess.CREATE_NO_WINDOW, encoding="utf-8",
+    ).strip().splitlines()[-1]  # First use can print installer output before the path.
+    if not Path(electron).is_absolute() or not Path(electron).is_file():
+        raise FileNotFoundError("Electron did not resolve to a local executable.")
     name = "PipTest-" + uuid.uuid4().hex
     user.CreateDesktopW.restype = w.HANDLE
     # The returned desktop is never activated. No global input or screen capture.
