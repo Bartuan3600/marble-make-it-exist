@@ -123,6 +123,7 @@ public extension LocalVoice {
         case micRestricted, speechRestricted, recognizerUnavailable, localeUnavailable
         case inputUnavailable, engineStartFailed, analyzerFailed, recognizerFailed, captureFailed
         case noUsableAnswer, retrying, inactiveWindow, automaticStarted, automaticStopped
+        case installingVoiceModel, modelReady, modelInstallFailed, usingAnalyzer, usingRecognizer
     }
     public var onDiagnostic: ((Diagnostic) -> Void)?
     /// The host revalidates the foreground document before a deferred microphone restart.
@@ -163,6 +164,7 @@ public extension LocalVoice {
     private var current: ReviewTarget?
     private var lastPresented: ReviewTarget?
     private var automatic = false
+    private var waitingForModel: ReviewTarget?
     private var listenDeadline: ContinuousClock.Instant?
     private var finalDeadline: ContinuousClock.Instant?
     private var generation: UInt64 = 0
@@ -257,6 +259,16 @@ public extension LocalVoice {
 
     public func press() { start(automatic: false) }
 
+    /// Only a still-visible, previously failed automatic Numbers prompt can recover.
+    public func resumeAfterModelReady() {
+        guard let target = waitingForModel, current == target, state == .unavailable,
+              listenWhileVisible, listenAfterOffers, onStatus != nil,
+              voice.isAvailable, canResumeListening() else { return }
+        waitingForModel = nil
+        onDiagnostic?(.retrying)
+        start(automatic: true)
+    }
+
     private func start(automatic: Bool, pending: PendingYes? = nil, retries: Int = 0) {
         guard let target = current, state != .listening, state != .finishing else { return }
         if automatic {
@@ -340,9 +352,19 @@ public extension LocalVoice {
             guard let self, self.generation == token, self.current == target else { return }
             self.cancelQuietApproval()
             if automatic, text == nil { self.onDiagnostic?(self.voice.lastCaptureFailure ?? .noUsableAnswer) }
+            // An OS recognizer failure is not silence or a low-confidence answer.
+            // Retire that stream once. Only a new prompt, explicit key press, or
+            // completed model installation can start a fresh capture.
+            if continuous, text == nil, self.voice.lastCaptureFailure == .recognizerFailed {
+                self.unavailable()
+                if self.generation == token &+ 1, self.current == target {
+                    self.waitingForModel = target
+                }
+                return
+            }
             // A recognizer can close a long silent stream on its own. Renew only an unanswered,
             // still-visible prompt. Never loop on an immediate device failure or a dropped correction.
-            if continuous, self.state == .listening, self.finalDeadline == nil,
+            if continuous, self.voice.lastCaptureFailure == nil, self.state == .listening, self.finalDeadline == nil,
                self.now() - start >= .seconds(5), self.status.heard == nil,
                !self.utterance.interrupted, text?.isEmpty != false {
                 self.cancel()
@@ -480,6 +502,7 @@ public extension LocalVoice {
 
     private func resetCapture() {
         cancelQuietApproval()
+        waitingForModel = nil
         automatic = false
         listenDeadline = nil
         finalDeadline = nil
