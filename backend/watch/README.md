@@ -17,7 +17,7 @@ PIP_WATCH=1 python3 -m backend.watch --apps "Safari"       # same switch via env
 ```
 
 Useful flags: `--pause-ms 2000` (floor 600), `--cooldown-ms 20000`, `--interval-ms 300`,
-`--case-regex '\b([A-Z]{1,5}-\d{2,6})\b'`, `--waved-off "INV-204"`, `--duration 30`,
+`--case-regex '\b([A-Z]{1,5}-\d{2,10}(?:[-/]\d{1,8})*)\b'`, `--waved-off "INV-204"`, `--duration 30`,
 `--api http://127.0.0.1:8000` (default `API_PORT + PORT_OFFSET`), `--min-text-chars 80`,
 `--no-screenshots` (text only). Non-loopback hosts are refused unless `--allow-remote`.
 Offers: `--notify` (macOS notification), `--feed-port 8765` (loopback feed for the desktop pill,

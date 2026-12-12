@@ -47,7 +47,7 @@ does doing down during each from further have having here hers herself himself i
 once only other ought ours ourselves over same should some such than that their theirs them themselves then there
 these they this those through under until very were what when where which while whom with would your yours
 yourself thanks thank hello regards best dear please""".split())
-CASE_RE = re.compile(r"^([A-Z]{1,6})-\d+$")
+CASE_RE = re.compile(r"^([A-Z]{1,6})-\d+(?:[-/]\d+)*$")
 
 
 @dataclass
@@ -226,7 +226,7 @@ def _esc(t: str) -> str:
 def _case_pattern(cases: List[str]) -> Optional[str]:
     prefixes = {m.group(1) for m in (CASE_RE.match(c) for c in cases) if m}
     if len(prefixes) == 1 and all(CASE_RE.match(c) for c in cases):
-        return r"\b" + re.escape(prefixes.pop()) + r"-\d+\b"
+        return r"\b" + re.escape(prefixes.pop()) + r"-\d+(?:[-/]\d+)*\b"
     return None
 
 

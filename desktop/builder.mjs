@@ -251,7 +251,7 @@ function findAny(phrases, text, { skipNegated = false } = {}) {
   return null;
 }
 export const appAllowed = (spec, appId) => !appId || spec.surfaces.includes("any") || spec.surfaces.includes(appId);
-const caseIdIn = (text) => { const m = /\b[A-Z]{1,4}-\d{1,6}\b/.exec(String(text || "")); return m ? m[0] : null; };
+const caseIdIn = (text) => { const m = /\b[A-Z]{1,4}-\d{1,10}(?:[-/]\d{1,8})*\b/.exec(String(text || "")); return m ? m[0] : null; };
 export function sampleCaseId(spec) {
   const pre = (spec.keywords.find((k) => /^[A-Z]{1,4}-$/.test(k)) || "").replace(/-$/, "");
   return pre === "O" ? "O-1042" : pre === "P" ? "P-104" : pre ? pre + "-204" : "INV-204";

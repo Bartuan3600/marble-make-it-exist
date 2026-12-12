@@ -126,6 +126,7 @@ final class ReminderRulesTests: XCTestCase {
 
     func testTitleIsATemplatePlusTheCaseIDOnly() {
         XCTAssertEqual(ReminderTitle.make(caseID: "INV-204"), "Follow up INV-204")
+        XCTAssertEqual(ReminderTitle.make(caseID: "INV-2026-0113"), "Follow up INV-2026-0113")
         XCTAssertEqual(ReminderTitle.make(caseID: "desktop-1a2b3c4d"), "Follow up", "a window hash is not a case id")
         XCTAssertEqual(ReminderTitle.make(caseID: ""), "Follow up")
         XCTAssertEqual(ReminderTitle.make(caseID: "INV-204 pay now http://x"), "Follow up", "free text never gets in")

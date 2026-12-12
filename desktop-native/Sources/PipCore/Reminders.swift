@@ -47,7 +47,7 @@ public protocol ReminderStore: Sendable {
 
 public enum ReminderTitle {
     /// The watcher's default case pattern (backend/watch/core.py DEFAULT_CASE_REGEX), anchored.
-    private static let caseID = try? NSRegularExpression(pattern: #"^[A-Z]{1,5}-[0-9]{2,6}\z"#)
+    private static let caseID = try? NSRegularExpression(pattern: #"^[A-Z]{1,5}-[0-9]{2,10}(?:[-/][0-9]{1,8})*\z"#)
 
     /// A fixed template plus the case id from the offer: "Follow up INV-204".
     /// Nothing from the mail is ever copied in; an id that is not a plain case id is left out.

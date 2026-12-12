@@ -14,7 +14,7 @@
   "where": {
     "surfaces": ["browser", "desktop"],
     "workflow_hint": "invoice-follow-up",
-    "case_id_pattern": "\\bINV-\\d+\\b",
+    "case_id_pattern": "\\bINV-\\d+(?:[-/]\\d+)*\\b",
     "signals": {
       "apps": ["Marble Invoice Desk", "Invoice Desk"],
       "windows": ["Overdue invoices"],

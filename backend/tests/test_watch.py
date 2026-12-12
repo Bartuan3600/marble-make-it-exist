@@ -848,6 +848,13 @@ class MatchableNoticeTests(unittest.TestCase):
         self.assertEqual(case_id_from_text("INV-118 Alder\nINV-204 Fern", rx), "")  # cannot tell
         self.assertEqual(case_id_from_text("nothing here", rx), "")
 
+    def test_yearly_invoice_numbers_stay_apart(self):
+        rx = compile_case_regex(None)
+        for number in ("INV-2026-0113", "INV-2026-0114", "RE-2026/7", "INV-10004711"):
+            self.assertEqual(pick_case_id(f"Re: {number} overdue", None, "", rx), number)
+        # Both numbers are named once, so the text alone cannot say which one it is about.
+        self.assertEqual(case_id_from_text("INV-2026-0113 and INV-2026-0114", rx), "")
+
     def test_pick_case_id_order_title_focus_text(self):
         rx = compile_case_regex(None)
         self.assertEqual(pick_case_id("Invoice INV-99", ("AXButton", "INV-204 Fern"), REPLY, rx), "INV-99")

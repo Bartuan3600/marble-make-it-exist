@@ -50,6 +50,14 @@ class ReminderGuardTests(unittest.TestCase):
         self.desk.text = "INV-204. Our meeting is on 18 December."
         self.refused()
 
+    def test_yearly_numbers_are_separate_invoices(self):
+        from backend.recall.checks import reminder_conflict
+        from datetime import date
+        reply = "Regarding INV-2026-0114: we will pay on 18 December."
+        args = (reply, "2026-12-21", date(2026, 12, 7))
+        self.assertEqual(reminder_conflict("INV-2026-0113", *args, changed=True), {"kind": "wrong_case"})
+        self.assertIsNone(reminder_conflict("INV-2026-0114", *args, changed=True))
+
     def test_unidentified_new_text_cannot_supply_a_reason(self):
         self.desk.text = "We have paid this invoice."
         self.refused()

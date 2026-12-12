@@ -31,7 +31,7 @@ SEVERITY = {"wrong_case": "high", "wrong_customer": "high", "reply_rules_out": "
             "amount_mismatch": "medium", "missing_piece": "low"}
 ACTIONS = ("save", "send")
 QUOTE_MAX = 160
-GENERIC_CASE_ID = r"\b[A-Z]{1,6}-\d{2,}\b"
+GENERIC_CASE_ID = r"\b[A-Z]{1,6}-\d{2,}(?:[-/]\d+)*\b"
 GREETING_RE = re.compile(r"^\s*(?:hi|hello|dear|hey|good (?:morning|afternoon))\s+([^,\n!:]{2,60})", re.I)
 _UNIT = r"(?:[€$£]|EUR|USD|GBP)"
 _NUMBER = r"[-−]?\d+(?:[,.]\d+)*"
