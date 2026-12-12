@@ -56,9 +56,12 @@ def exercise_replies(page, *, notices, waiting, resume, inspect_offer, cancelled
         "We have paid this invoice already.", "The workshop was postponed to Tuesday.",
         "Our payment cleared today. Please check your records.",
         "Our payment went through today. Please check your records.",
+        "Our payment was completed today. Please check your records.",
+        "We completed the transfer today.", "Payment is complete today.",
         "Our payment cleared on 8 December. Please check your records.",
         "Our payment went through on 8 December. Please check your records.",
         "Please send another copy of this invoice so we can pay on 18 December.",
+        "Please send the invoice once more before we pay on 18 December.",
         "We will not pay on 18 December. The invoice is disputed.",
         "We will not pay on 11 December. We will pay on 18 December.",
     )
