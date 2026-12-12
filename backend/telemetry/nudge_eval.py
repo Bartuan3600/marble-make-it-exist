@@ -25,7 +25,7 @@ from typing import Any, Optional
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = Path(__file__).with_name("nudge_cases.json")
-SPLITS = ("tuning", "held_out")
+SPLITS = ("tuning", "held_out", "blind")
 
 
 # ------------------------------------------------------------------ worker
