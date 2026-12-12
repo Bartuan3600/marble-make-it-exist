@@ -467,7 +467,22 @@ public struct SavedRoutine: Codable, Equatable, Identifiable, Sendable {
     public fileprivate(set) var columns: [TablePreview.Column]
     public fileprivate(set) var rules: [String]
     fileprivate var sourceHeaders: [String]?
+    public var originalHeaders: [String]? { sourceHeaders }
     fileprivate var copiesEnabled: Bool?
+    // Older files have no evidence. IDs are opaque run receipts, never sheet contents.
+    fileprivate var automaticEnabled: Bool?
+    fileprivate var verifiedIDs: Set<String>?
+    fileprivate var retiredIDs: Set<String>?
+    public var allowsAutomatic: Bool { automaticEnabled ?? true }
+    public var verifiedRuns: Int { verifiedIDs?.count ?? 0 }
+    public var automatic: Bool { allowsAutomatic && verifiedRuns >= 3 && !columns.isEmpty }
+
+    fileprivate mutating func clearTrust() {
+        guard let verifiedIDs, !verifiedIDs.isEmpty else { return }
+        retiredIDs = (retiredIDs ?? []).union(verifiedIDs)
+        self.verifiedIDs = nil
+    }
+
     public var allowsCopies: Bool { copiesEnabled ?? true }
     public var sourceTable: String { tables.sourceTable }
     public var table: String { tables.table }
@@ -549,7 +564,10 @@ public final class SavedRoutineBook: @unchecked Sendable {
             let exact = storage.items.filter { item in
                 (discover || item.key == key) && item.tables == RoutineTables(source, target, key: item.key)
             }
-            if let local = exact.first(where: { $0.key == key }) ?? exact.first {
+            guard exact.count <= 1 else {
+                return Match(saved: nil, rules: storage.everywhere, ambiguous: true)
+            }
+            if let local = exact.first {
                 return Match(saved: local.columns.isEmpty ? nil : local, rules: storage.everywhere + local.rules)
             }
             let none = Match(saved: nil, rules: storage.everywhere)
@@ -576,8 +594,52 @@ public final class SavedRoutineBook: @unchecked Sendable {
     public func setCopies(_ id: String, allowed: Bool) -> Bool {
         change { state in
             guard let index = state.items.firstIndex(where: { $0.id == id && !$0.columns.isEmpty }) else { return false }
+            if state.items[index].allowsCopies != allowed { state.items[index].clearTrust() }
             state.items[index].copiesEnabled = allowed
             return true
+        }
+    }
+
+    /// Call only after every row of a saved routine has passed read-back. The initial
+    /// teaching run and rules-only records do not count. Repeated notifications are idempotent.
+    @discardableResult
+    public func recordVerified(_ id: String, runID: String) -> Bool {
+        let receipt = runID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !receipt.isEmpty else { return false }
+        return change { state in
+            guard let i = state.items.firstIndex(where: { $0.id == id && !$0.columns.isEmpty }) else { return false }
+            guard state.items[i].retiredIDs?.contains(receipt) != true else { return true }
+            if state.items[i].verifiedIDs == nil { state.items[i].verifiedIDs = [] }
+            state.items[i].verifiedIDs?.insert(receipt)
+            return true
+        }
+    }
+
+    @discardableResult
+    public func setAutomatic(_ id: String, allowed: Bool) -> Bool {
+        change { state in
+            guard let i = state.items.firstIndex(where: { $0.id == id && !$0.columns.isEmpty }) else { return false }
+            if state.items[i].allowsAutomatic != allowed { state.items[i].clearTrust() }
+            state.items[i].automaticEnabled = allowed
+            return true
+        }
+    }
+
+    @discardableResult
+    public func resetTrust(_ id: String) -> Bool {
+        resetEvidence(for: id)
+    }
+
+    @discardableResult
+    public func resetAllTrust() -> Bool { resetEvidence(for: nil) }
+
+    /// A failed disk write must not leave the current session authorized after Undo.
+    private func resetEvidence(for id: String?) -> Bool {
+        lock.withLock {
+            let indices = storage.items.indices.filter { id == nil || storage.items[$0].id == id }
+            guard id == nil || !indices.isEmpty else { return false }
+            for i in indices { storage.items[i].clearTrust() }
+            return (try? file.save(storage)) != nil
         }
     }
 
@@ -645,9 +707,15 @@ public final class SavedRoutineBook: @unchecked Sendable {
         }
         return change { state in
             if scope == .everywhere {
+                let count = state.everywhere.count
                 add(&state.everywhere)
+                if state.everywhere.count != count {
+                    for i in state.items.indices { state.items[i].clearTrust() }
+                }
             } else if let i = state.items.firstIndex(where: { $0.tables == tables }) {
+                let count = state.items[i].rules.count
                 add(&state.items[i].rules)
+                if state.items[i].rules.count != count { state.items[i].clearTrust() }
             } else {
                 let name = RoutineCandidate(tables: tables, columns: []).suggestedName
                 state.items.insert(SavedRoutine(id: UUID().uuidString, tables: tables, name: name,
@@ -664,10 +732,12 @@ public final class SavedRoutineBook: @unchecked Sendable {
                 guard let i = state.items.firstIndex(where: { $0.id == routineID }),
                       let r = state.items[i].rules.firstIndex(of: text) else { return false }
                 state.items[i].rules.remove(at: r)
+                state.items[i].clearTrust()
                 if state.items[i].columns.isEmpty && state.items[i].rules.isEmpty { state.items.remove(at: i) }
             } else {
                 guard let i = state.everywhere.firstIndex(of: text) else { return false }
                 state.everywhere.remove(at: i)
+                for index in state.items.indices { state.items[index].clearTrust() }
             }
             return true
         }
