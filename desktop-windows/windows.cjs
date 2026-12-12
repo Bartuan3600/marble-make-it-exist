@@ -47,8 +47,12 @@ module.exports = function bindWindows(desk, deskOrigin) {
   const fromDesk = event => !desk.isDestroyed() && event.sender === desk.webContents &&
     event.senderFrame === desk.webContents.mainFrame && event.senderFrame.url === deskOrigin + "/desk.html";
   const available = () => desk.isVisible() && !desk.isMinimized() && desk.isFocused();
+  const contents = desk.webContents;
   const watch = createWatch((state, pauses, suggestions) => {
-    if (!desk.isDestroyed()) desk.webContents.send("windows:state", { state, pauses, suggestions });
+    // Closing the desk can destroy its renderer before the window's closed event.
+    // Always stop the worker, even when there is no longer a recipient for IPC.
+    if (desk.isDestroyed() || contents.isDestroyed() || contents.isCrashed()) return;
+    contents.send("windows:state", { state, pauses, suggestions });
   });
   const stop = () => watch.stop();
   for (const event of ["hide", "minimize", "closed"]) desk.on(event, () => {

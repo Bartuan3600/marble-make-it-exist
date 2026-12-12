@@ -268,13 +268,13 @@ test("only the focused desk can ask to start Watch. Hiding, suspension and lock 
   const ipcMain = new EventEmitter(), powerMonitor = new EventEmitter(), app = new EventEmitter();
   const ses = { setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, on() {},
     webRequest: { onBeforeRequest() {} }, protocol: { handle() {} } };
-  let enabled = 0, stopped = 0, focused = true;
+  let enabled = 0, stopped = 0, focused = true, destroyed = false, crashed = false, reports = 0;
   runInNewContext(readFileSync(new URL("../windows.cjs", import.meta.url), "utf8"), {
     module: mock, require(name) {
       if (name === "electron") return { app, powerMonitor, ipcMain, session: { fromPartition: () => ses },
         protocol: { registerSchemesAsPrivileged() {} } };
-      if (name === "./sidecar.cjs") return { createWatch: () => ({
-        enable() { ++enabled; return true; }, stop() { ++stopped; },
+      if (name === "./sidecar.cjs") return { createWatch: report => ({
+        enable() { ++enabled; return true; }, stop() { ++stopped; report("off", 0, 0); },
       }) };
       if (["node:path", "node:fs"].includes(name)) return {};
       assert.fail(name);
@@ -282,7 +282,15 @@ test("only the focused desk can ask to start Watch. Hiding, suspension and lock 
   });
   const origin = "http://127.0.0.1:1234";
   const desk = Object.assign(new EventEmitter(), {
-    webContents: Object.assign(new EventEmitter(), { mainFrame: { url: origin + "/desk.html" } }),
+    webContents: Object.assign(new EventEmitter(), {
+      mainFrame: { url: origin + "/desk.html" },
+      isDestroyed: () => destroyed, isCrashed: () => crashed,
+      send(channel) {
+        assert.equal(channel, "windows:state");
+        assert.ok(!destroyed && !crashed, "Watch reported to an unavailable desk");
+        ++reports;
+      },
+    }),
     isDestroyed: () => false, isVisible: () => true, isMinimized: () => false, isFocused: () => focused,
   });
   mock.exports(desk, origin);
@@ -300,8 +308,15 @@ test("only the focused desk can ask to start Watch. Hiding, suspension and lock 
   for (const type of ["hide", "minimize", "closed"]) desk.emit(type);
   powerMonitor.emit("suspend");
   powerMonitor.emit("lock-screen");
-  desk.webContents.emit("render-process-gone");
-  app.emit("before-quit");
   ipcMain.emit("windows:watch", event, null);
+  assert.ok(reports > 0);
+  const sent = reports;
+  crashed = true;
+  desk.webContents.emit("render-process-gone");
+  // A normal close destroys webContents before the BrowserWindow goes away.
+  crashed = false;
+  destroyed = true;
+  app.emit("before-quit");
   assert.equal(stopped - previous, 8);
+  assert.equal(reports, sent);
 });

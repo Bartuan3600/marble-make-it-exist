@@ -7,7 +7,7 @@ Run the build and verification commands in [README.md](README.md) from a clean c
 - The source suite tests permission and app selection, a simulated UI Automation tree including password metadata, Watch shutdown, the cold worker handshake, offline behavior and the complete Recall dependency list.
 - The verifier extracts both NSIS payloads without installing them. It compares both against the unpacked folder, the source allowlists, pinned Python and Electron distributions and the exact application archive. It runs the Watch tests again with the embedded interpreter.
 - The extracted Electron binary and application archive run offscreen with a temporary user profile, a system-only PATH and the actual packaged Recall worker. One run holds the worker handshake for seven seconds. The practice desk verifies the December 14 suggestion, blank field warning, edit to December 17, simulated receipt and Undo. A separate local save, reopen and reset exercise persistence. Onboarding, Settings, Activity, Insights and Builder are also checked.
-- The launch harness simulates native presentation, tray and focus. It permits only a single practice worker and never enables live Watch.
+- The launch harness closes the desk through Electron and checks for a clean exit after the renderer is destroyed. It simulates native presentation, tray and focus. It permits only a single practice worker and never enables live Watch.
 
 ## Remaining checks before distribution
 

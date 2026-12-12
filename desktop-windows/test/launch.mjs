@@ -52,6 +52,7 @@ export function hiddenLaunch(source, { holdReady = false } = {}) {
     assert.equal(result.startedWorkers, 1);
     assert.equal(result.steps.length, 7);
     assert.equal(result.measurements.delayed, holdReady);
+    assert.equal(result.measurements.cleanQuit, true);
     console.log("Hidden Electron · " + result.steps.join(" · "));
     console.log("Timing and layout", JSON.stringify(result.measurements));
     return result.measurements;

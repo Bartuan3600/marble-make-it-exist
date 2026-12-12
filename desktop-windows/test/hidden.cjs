@@ -21,11 +21,11 @@ const measurements = { delayed, readyMs: null, layouts: [] };
 const finish = (error) => {
   if (exited) return;
   exited = true;
-  const views = windows.map(w => w.isDestroyed() ? "closed" : {
+  const views = windows.map(w => w.isDestroyed() || w.webContents.isDestroyed() ? "closed" : {
     page: w.webContents.getURL().split("/").at(-1), loading: w.webContents.isLoading(), presented: !!w.present,
   });
   writeFileSync(result, JSON.stringify({ steps, error: error?.message, startedWorkers, views, measurements }));
-  app.exit(error ? 1 : 0);
+  if (error) app.exit(1);
 };
 process.on("uncaughtException", finish);
 process.on("unhandledRejection", finish);
@@ -239,6 +239,13 @@ async function check() {
   }
   assert.equal(startedWorkers, 1);
   for (const win of windows) if (!win.isDestroyed()) assert.equal(electron.BrowserWindow.prototype.isVisible.call(win), false);
-  finish();
+  // Exercise the packaged close path, including Watch teardown. A forced
+  // app.exit() here would skip the real before-quit and will-quit handlers.
+  const contents = desk.webContents;
+  app.once("quit", (_, code) => {
+    measurements.cleanQuit = code === 0 && contents.isDestroyed();
+    finish(measurements.cleanQuit ? undefined : new Error("Desk shutdown failed"));
+  });
+  desk.close();
 }
 check().catch(finish);
