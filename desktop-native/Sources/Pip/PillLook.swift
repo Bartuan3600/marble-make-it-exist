@@ -112,12 +112,11 @@ struct PillLook: Equatable {
 
     // MARK: Voice: what the one line says, and what the mic spot shows
 
-    /// Whose words the pill's one line holds right now.
+    /// What the pill's one line holds. Always Eti's own words: the person's words as heard stand
+    /// on the small card above the pill (`heardWords`, RoutinePrompt.swift), so the pill holds still.
     enum Line: Equatable {
         /// Eti's own line: the offer, a result, or what it understood.
         case eti(String)
-        /// The person's words as heard so far. Quiet, in quotes, cut at the front when long.
-        case person(String)
     }
 
     var line: Line {
@@ -128,7 +127,6 @@ struct PillLook: Equatable {
             let summary = voice.intentSummary ?? ""
             return .eti(summary.isEmpty ? (intent == .unclear ? VoiceFace.unclearLine : own) : summary)
         }
-        if let heard = voice.heard, !heard.isEmpty { return .person(heard) }
         return .eti(own)
     }
 
