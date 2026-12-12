@@ -78,7 +78,12 @@ struct PillRootView: View {
                 dog
                 VStack(alignment: .leading, spacing: 12) {
                     if let face = scene.face, scene.pillOpen {
-                        if let routine = face.card {
+                        if let plan = face.plan {
+                            PlanCardView(plan: plan, routine: face.routine, proposes: face.proposes, runs: face.runs,
+                                         open: face.why != nil, solid: solid, strong: contrast == .increased)
+                                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scene.cardFrame = $0 }
+                                .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
+                        } else if let routine = face.card {
                             // A routine with two or more items: what Eti will touch stays with the pill.
                             // The why lines open inside this card (for one item they bring the card).
                             RoutineCardView(routine: routine, why: face.why, proposes: face.proposes, runs: face.runs,
@@ -103,6 +108,7 @@ struct PillRootView: View {
         .environment(\.colorScheme, .light)   // white surface and ink text look the same in Light and Dark Mode
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.why)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.card?.items.count)
+        .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.plan?.title)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.valuesChanged)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.pillOpen)
     }

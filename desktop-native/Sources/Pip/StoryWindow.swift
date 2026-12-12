@@ -114,7 +114,9 @@ struct RoutinesView: View {
                 }
                 .frame(maxWidth: 560, alignment: .leading)
                 VStack(alignment: .leading, spacing: 8) {
-                    PanelTitle("Eti learns next")
+                    PanelTitle("Work Eti knows")
+                    KnownProcesses()
+                    PanelTitle("Eti learns next").padding(.top, 14)
                     NextSkills()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -206,7 +208,7 @@ private struct Banner: View {
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Do it once.\nEti offers to do the rest.")
+                Text("Start.\nEti knows the rest.")
                     .font(Theme.title)
                     .lineSpacing(1)
                 Text("Press \(PillKey.yes.label)\(voice ? " or say yes" : " for yes"). Until then, nothing changes.")
@@ -229,7 +231,7 @@ private struct Banner: View {
                 .offset(x: 26, y: 18)
         }
         .overlay(alignment: .topTrailing) {
-            Text(asks ?? "Shall I do the rest?")
+            Text(asks ?? "I know this one.")
                 .font(Theme.body(.semibold))
                 .foregroundStyle(Theme.ink)
                 .lineLimit(1)
@@ -303,6 +305,28 @@ private struct RoutineSwitches: View {
                 .padding(16)
             }
         }
+        .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line))
+    }
+}
+
+/// The library that recognition compares with (ProcessLibrary.swift). Sample work, not learned from anyone.
+private struct KnownProcesses: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Quiet("Eti compares what you open with these \(ProcessLibrary.all.count) samples of office work. It offers only what it can finish.")
+            ForEach(ProcessLibrary.all) { process in
+                HStack(spacing: 8) {
+                    Text(process.name).font(Theme.body(process.canFinish ? .semibold : .regular)).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Tag(process.canFinish ? "Takes over" : "Recognises", on: process.canFinish)
+                }
+                .help(process.steps.map { ($0.owner == .eti ? "Eti: " : "You: ") + $0.text }.joined(separator: "\n"))
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line))
     }
@@ -454,7 +478,7 @@ private struct ExampleCard: View {
     var body: some View {
         Card {
             VStack(alignment: .leading, spacing: 4) {
-                if let run = model.tableRuns.first, !run.columns.isEmpty {
+                if let run = model.tableRuns.first(where: { !$0.example.isEmpty && !$0.columns.isEmpty }) {
                     let copied = run.columns.filter { $0.source != run.key }.map(\.destination)
                     Text("From \(run.example), which you did yourself").font(Theme.body(.semibold))
                     Quiet("Looks up \(run.key) in \(run.sourceTable), then copies \(copied.formatted(.list(type: .and))) to \(run.table).")

@@ -82,6 +82,7 @@ public extension TableBatch {
         }
         guard run.phase == .review else { return .stale }
         switch instruction.intent {
+        case .why where run.isKnown: return .explanation("The open document and the table have the same fields.")
         case .why: return .explanation("The completed row for \(run.example) matched one source row and column order.")
         case .approve: return canApproveByVoice(id) ? .approve : .unavailable
         case .stop: return .stale

@@ -59,7 +59,7 @@ private struct WelcomeAccess: View {
             ScrollView {
                 VStack(spacing: 8) {
                     card("What I watch") {
-                        note("Only the window in front, and only in the apps you pick. Never password fields.")
+                        note("Only the window in front, and only in these apps. Never password fields.")
                         HStack(spacing: 6) {
                             ForEach(watched, id: \.self) { app in
                                 Text(app)
@@ -142,8 +142,8 @@ private struct WelcomeAccess: View {
 
     /// The apps Eti really looks at: Numbers for the table routine, and the list from Settings.
     private var watched: [String] {
-        ["Numbers"] + model.watchedApps.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && $0 != "Numbers" }
+        ["Numbers", "Preview"] + model.watchedApps.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !["Numbers", "Preview"].contains($0) }
     }
 
     private func note(_ text: String) -> some View {

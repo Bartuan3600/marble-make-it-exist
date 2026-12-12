@@ -66,6 +66,21 @@ final class TableRoutine {
         if stage == .review, let run, let batch { return Latest(run: run, batch: batch) }
         return kept
     }
+    /// The steps of work Eti recognised. nil: the offer comes from a row the person typed.
+    private(set) var plan: PlanLook?
+    private var process: KnownProcess?
+    private var mailIsOpen = false
+    /// Checked rows that already had their pause.
+    private var paused = 0
+    static let followSeconds = 0.6
+    /// Frames the window Eti is changing, so it is always clear who does it.
+    private let frame = WorkFrame()
+
+    /// Only for a real Numbers document: a saved file has no window, the demo has no app.
+    private func showWork(_ text: String) {
+        guard run?.preview.destination.contains(".numbers › ") == true else { return }
+        frame.show(text, in: NumbersApp.ids)
+    }
     private var note: PillLook?
     private var whyPinned = false
     private var hovering = false
@@ -111,8 +126,12 @@ final class TableRoutine {
     // MARK: From the watcher
 
     /// A new review from the engine. A newer review replaces one that is still only an offer.
-    func offer(_ review: TableRun, from batch: TableBatch) {
+    func offer(_ review: TableRun, from batch: TableBatch, as work: KnownWork.Current? = nil) {
         guard review.phase == .review, stage == .off || stage == .review, mayShow() else { return }
+        plan = work.map { PlanLook($0, rows: review.preview.rows.count, table: review.preview.destination) }
+        process = work?.match.process
+        mailIsOpen = false
+        paused = 0
         self.batch = batch
         run = review
         whyPinned = false
@@ -176,7 +195,9 @@ final class TableRoutine {
             }
             let result = await batch.approve(id) { [weak self] progress in
                 await self?.progressed(progress)
+                await self?.letThemFollow(progress)
             }
+            await self.openMail(after: result)
             self.finished(result)
         }
     }
@@ -234,7 +255,9 @@ final class TableRoutine {
         publish()
         Task {
             _ = await self.bringFront()
+            self.showWork("Eti is taking it back")
             let outcome = await batch.undo(done.id)
+            self.frame.hide()
             guard self.stage == .undoing else { return }
             self.tell(outcome, about: done)
             switch outcome {
@@ -242,7 +265,8 @@ final class TableRoutine {
                 // The engine removes verified rows only. A row that failed its check may still be in
                 // the table, so the pill never says "empty again" then: it names where to look.
                 let unchecked = done.preview.rows.filter { $0.state == .failed || $0.state == .written }.map(\.range)
-                let text = unchecked.isEmpty ? "Undone. The rows are empty again."
+                let text = unchecked.isEmpty ? (self.mailIsOpen ? "Undone. The mail is still open, close it."
+                                                                : "Undone. The rows are empty again.")
                                              : "Checked rows undone. Look at \(unchecked.joined(separator: ", "))."
                 self.show(note: PillLook(text: text, accessory: .none, dog: unchecked.isEmpty ? .leaving : .question,
                                          demo: false))
@@ -327,6 +351,7 @@ final class TableRoutine {
                 // A new review with a new id. The old approval is gone; the values open so the
                 // change can be read before a yes.
                 self.run = revised
+                self.follow(revised)
                 if revised.needsClarification { self.understood = (.unclear, nil) }
                 self.whyPinned = true
                 self.input?.show(.table(revised.id))
@@ -347,6 +372,7 @@ final class TableRoutine {
             guard self.stage == .review, self.run?.id == shown.id else { return }
             guard let revised else { return self.leave(finished: false) }   // no row is left to offer
             self.run = revised
+            self.follow(revised)
             self.input?.show(.table(revised.id))
             self.publish()
         }
@@ -354,9 +380,62 @@ final class TableRoutine {
 
     // MARK: The run
 
+    /// The last step of a plan: a prepared mail. Only after every row was read back, and never sent.
+    private func openMail(after result: TableRun?) async {
+        defer { if !mailIsOpen { frame.hide() } }
+        guard let process, let result, plan?.steps.contains(where: { $0.work == .draftMail }) == true else { return }
+        guard result.phase == .done, let mail = MailSummary(process: process, run: result) else {
+            plan?.set(.draftMail, .skipped)
+            plan?.set(.person, .pending, detail: nil)
+            return
+        }
+        follow(result)
+        plan?.set(.draftMail, .running)
+        run = result
+        publish()
+        showWork("Eti checked all \(result.preview.rows.count)")
+        try? await Task.sleep(for: .seconds(1))          // seen before the mail comes to the front
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        mailIsOpen = await MailDraft.open(mail, comesForward: front.map(NumbersApp.ids.contains) ?? true)
+        let watching = front.map(NumbersApp.ids.contains) ?? true
+        plan?.set(.draftMail, mailIsOpen ? .done : .failed,
+                  detail: mailIsOpen ? (watching ? "not sent" : "waits in Mail, not sent") : "couldn’t open")
+        if mailIsOpen { frame.show("Prepared by Eti · not sent", in: ["com.apple.mail"], title: mail.subject, for: 8) }
+    }
+
+    /// A whole plan runs on one yes, and a row takes Numbers a quarter of a second. A short pause after
+    /// each checked row lets the person follow it and press Stop. The engine looks for Stop before the next row.
+    private func letThemFollow(_ run: TableRun) async {
+        guard plan != nil, run.preview.remainingCount > 0, run.preview.verifiedCount > paused else { return }
+        paused = run.preview.verifiedCount
+        try? await Task.sleep(for: .seconds(Self.followSeconds))
+    }
+
+    /// The plan follows the engine: a step is done only when its rows were read back.
+    private func follow(_ run: TableRun) {
+        guard plan != nil else { return }
+        let all = run.preview.rows.count, good = run.preview.verifiedCount
+        let files = plan?.steps.first { $0.work == .readDocuments }?.detail
+        switch run.phase {
+        case .review:
+            plan?.set(.fillTable, .pending, detail: all == 1 ? "1 row" : "\(all) rows")
+            return
+        case .working: plan?.set(.fillTable, .running, detail: "\(good) of \(all)")
+        case .done: plan?.set(.fillTable, .done, detail: "\(good) of \(all)")
+        case .failed, .stopped, .dismissed:
+            plan?.set(.fillTable, .failed, detail: "\(good) of \(all)")
+            // What is left for the person now is the row Eti could not check, not the mail.
+            let open = run.preview.rows.first { $0.state == .failed || $0.state == .written }
+            plan?.leave(open.map { "Check \($0.caseID) in \($0.range)" } ?? "Do the other \(all - good) or start again")
+        }
+        plan?.set(.readDocuments, .done, detail: files)
+    }
+
     private func progressed(_ progress: TableRun) {
         guard stage == .working else { return }
         run = progress
+        showWork("Eti is filling this in · \(progress.preview.verifiedCount) of \(progress.preview.rows.count)")
+        follow(progress)
         publish(nod: nodNext)
         nodNext = false
     }
@@ -369,6 +448,7 @@ final class TableRoutine {
                                        dog: .leaving, demo: false))
         }
         run = result
+        follow(result)
         stage = .result
         publish(nod: nodNext)
         nodNext = false
@@ -399,6 +479,8 @@ final class TableRoutine {
         run = nil
         note = nil
         batch = nil
+        plan = nil
+        process = nil
         input?.show(nil)
         voice = nil
         understood = nil
@@ -436,6 +518,14 @@ final class TableRoutine {
             // The engine always carries the why lines; the pill opens them on hover or the why key.
             if stage != .review || !(whyPinned || hovering) { look.why = nil }
             if stage == .review { look.voice = voice }
+            if let plan {
+                look.plan = plan
+                if stage == .review, !run.needsClarification { look.text = "Looks like: \(plan.title)" }
+                if case .done = run.phase, let process {
+                    let n = run.preview.rows.count
+                    look.text = "\(n) \(n == 1 ? process.item : process.items) logged"
+                }
+            }
             return look
         }
     }
