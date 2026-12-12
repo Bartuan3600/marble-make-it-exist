@@ -99,7 +99,11 @@ struct RoutinesView: View {
                         Menu {
                             Button("Show Eti in Numbers") { model.showInNumbers() }
                             Button("Show Eti in a file…") { model.chooseDocumentFiles() }
-                            Button("Record a routine…") { model.tab = .story; model.teach.startRecording() }
+                            Button(model.teach.live ? "Record a routine…" : "Preview recording…") {
+                                model.tab = .story
+                                model.teach.startRecording()
+                            }
+                            .disabled(!model.teach.canStart)
                         } label: {
                             Label("Add", systemImage: "plus")
                         }

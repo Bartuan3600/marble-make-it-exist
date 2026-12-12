@@ -82,7 +82,8 @@ struct PillLook: Equatable {
     /// The card says what Eti will touch: where, and the items' names. With one item the pill
     /// says it all, so the card stays away until the why lines are open (they open inside it).
     var card: RoutineLook? {
-        guard let routine, plan != nil || routine.items.count >= 2 || why != nil || valuesChanged else { return nil }
+        guard let routine, plan != nil || confidence != nil || review != nil ||
+                routine.items.count >= 2 || why != nil || valuesChanged else { return nil }
         return routine
     }
 

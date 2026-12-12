@@ -247,6 +247,7 @@ extension CompletionReviewState: Codable {
 struct TeachPillLook: Equatable, Sendable {
     var steps: Int
     var apps: String
+    var canFinish: Bool
 }
 
 // MARK: - Made-up data for previews and the demo (nothing real is read or written)
@@ -305,7 +306,7 @@ enum TeachEtiDemoFixtures {
                 RecordedStep(id: "s1", appName: "Preview", controlLabel: "Total on receipt", anchorKind: .clipboardSlot, hasKeyframeCrop: true),
                 RecordedStep(id: "s2", appName: "Safari", controlLabel: "Amount field", anchorKind: .screenshotCrop, hasKeyframeCrop: true),
                 RecordedStep(id: "s3", appName: "Safari", controlLabel: "Category menu", anchorKind: .uiButton, hasKeyframeCrop: true),
-                RecordedStep(id: "s4", appName: "Safari", controlLabel: "Submit button", anchorKind: .uiButton, hasKeyframeCrop: true),
+                RecordedStep(id: "s4", appName: "Safari", controlLabel: "Receipt reference", anchorKind: .uiButton, hasKeyframeCrop: true),
             ]
         }
     }
@@ -346,7 +347,7 @@ enum TeachEtiDemoFixtures {
             return RoutineLook(destination: "Safari · Expense form", destinationDetail: "expenses.local",
                                items: [Item(id: "f1", label: "Amount", detail: "€42.80"),
                                        Item(id: "f2", label: "Category", detail: "Travel"),
-                                       Item(id: "f3", label: "Submit", detail: "asks you first")],
+                                       Item(id: "f3", label: "Receipt reference", detail: "RC-204 · draft only")],
                                remainingCount: 0, learnedFrom: ["Your recording"], verifiedRunCount: nil,
                                verifiedCount: 0, elapsedMS: nil)
         }
@@ -380,7 +381,14 @@ enum TeachEtiDemoFixtures {
 @MainActor
 @Observable
 final class TeachEtiModel {
-    var session = TeachRecordingSession.idle
+    var session = TeachRecordingSession.idle {
+        didSet {
+            if oldValue.blueprintName != session.blueprintName, oldValue.isRecording,
+               session.isRecording, oldValue.capturedSteps == session.capturedSteps {
+                showRecordingPill()
+            }
+        }
+    }
     /// Saved routines' names, newest first (the backend's list replaces this).
     var saved: [String] = []
     var confidence: BlueprintConfidence?
@@ -395,21 +403,63 @@ final class TeachEtiModel {
 
     /// Draws a look on the pill (nil: hide it). Second value: the dog nods once. Set by AppModel.
     @ObservationIgnored var onPill: (PillLook?, Bool) -> Void = { _, _ in }
+    @ObservationIgnored var mayStart: () -> Bool = { true }
+    enum Command { case record, save(String), cancel, accept, dismiss, undo }
+    @ObservationIgnored var onCommand: ((Command) -> Void)?
     /// The backend is connected: no made-up steps are added while recording.
-    @ObservationIgnored var live = false
+    var live = false
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var script: Task<Void, Never>?
+    @ObservationIgnored private var dismissal: Task<Void, Never>?
+    private var pinnedSignals = false
+    private var waitingForRun = false
+    private var preview = false
 
     init() {}
+
+    var canFinish: Bool {
+        session.isRecording && !session.capturedSteps.isEmpty &&
+        !session.blueprintName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var canStart: Bool { !session.isRecording && !waitingForRun && !review.isBusy && mayStart() }
+    var isPreview: Bool { ownsPill ? preview : !live }
+
+    var keys: [PillKey] {
+        guard ownsPill else { return [] }
+        if session.isRecording { return canFinish ? [.yes, .waveOff] : [.waveOff] }
+        if confidence != nil, review == .idle, !waitingForRun, script == nil { return PillKey.basic }
+        return [.waveOff]
+    }
+
+    func handle(_ key: PillKey) {
+        guard keys.contains(key) else { return }
+        switch key {
+        case .yes:
+            if session.isRecording { finishRecording() } else { accept() }
+        case .waveOff: waveOff()
+        case .why:
+            whyOpen.toggle()
+            pinnedSignals = whyOpen
+            showOffer()
+        case .speak: break
+        }
+    }
 
     // MARK: Recording
 
     func startRecording(_ scenario: TeachEtiDemoFixtures.Scenario? = nil) {
-        guard !session.isRecording else { return }
+        guard canStart else { return }
         if let scenario { self.scenario = scenario }
         stopScript()
         review = .idle
         confidence = nil
+        routine = nil
+        preview = !live
+        if live {
+            onCommand?(.record)
+            return
+        }
         session = TeachRecordingSession(isRecording: true, elapsedSeconds: 0,
                                         activeApps: TeachEtiDemoFixtures.apps(self.scenario), capturedSteps: [],
                                         blueprintName: self.scenario.title)
@@ -421,7 +471,7 @@ final class TeachEtiModel {
                 guard let self, self.session.isRecording, !Task.isCancelled else { return }
                 self.session.elapsedSeconds += 1
                 // PREVIEW: a made-up step every few seconds until the backend sends real ones.
-                if !self.live, self.session.elapsedSeconds % 3 == 0 {
+                if self.preview, self.session.elapsedSeconds % 2 == 0 {
                     let all = TeachEtiDemoFixtures.steps(self.scenario)
                     if self.session.capturedSteps.count < all.count {
                         self.session.capturedSteps.append(all[self.session.capturedSteps.count])
@@ -434,18 +484,24 @@ final class TeachEtiModel {
 
     func cancelRecording() {
         ticker?.cancel()
+        if !preview && session.isRecording { onCommand?(.cancel) }
         session = .idle
         hidePill()
     }
 
     /// "Save routine" in the window, or "Done" on the pill.
     func finishRecording() {
-        guard session.isRecording else { return }
+        guard canFinish else { return }
         ticker?.cancel()
-        let name = session.blueprintName.trimmingCharacters(in: .whitespaces)
-        if !name.isEmpty, !session.capturedSteps.isEmpty { saved.insert(name, at: 0) }
+        let name = session.blueprintName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !preview {
+            onCommand?(.save(name))
+            return
+        }
+        saved.removeAll { $0 == name }
+        saved.insert(name, at: 0)
         session.isRecording = false
-        let look = PillLook(text: "Saved · \(session.stepsLine.replacingOccurrences(of: "Recording · ", with: ""))",
+        let look = PillLook(text: "Preview saved · \(session.capturedSteps.count) steps",
                             accessory: .none, dog: .done, demo: true)
         ownsPill = true
         onPill(look, true)
@@ -455,45 +511,77 @@ final class TeachEtiModel {
     // MARK: Backend (Maxi): the three shapes in the contract map to these calls
 
     func apply(session new: TeachRecordingSession) {
+        ticker?.cancel()
+        stopScript()
+        preview = false
+        waitingForRun = false
+        confidence = nil
+        routine = nil
+        review = .idle
         session = new
-        if new.isRecording { showRecordingPill() }
+        if new.isRecording { showRecordingPill() } else { hidePill() }
     }
 
     func apply(confidence new: BlueprintConfidence?, routine: RoutineLook?) {
+        guard !session.isRecording, !waitingForRun, !review.isBusy else { return }
+        guard ownsPill || mayStart() else { return }
+        offer(new, routine: routine, preview: false)
+    }
+
+    private func offer(_ new: BlueprintConfidence?, routine: RoutineLook?, preview: Bool) {
+        stopScript()
+        self.preview = preview
         confidence = new
         self.routine = routine
         whyOpen = false
+        pinnedSignals = false
         review = .idle
         showOffer()
     }
 
     func apply(review new: CompletionReviewState) {
+        guard !session.isRecording else { return }
+        stopScript()
+        preview = false
+        display(new)
+    }
+
+    private func display(_ new: CompletionReviewState) {
+        waitingForRun = false
         review = new
+        if new == .idle { hidePill(); return }
         showReview()
     }
 
     // MARK: Demo: offer → run → review → self-heal → verified (made-up items, nothing written)
 
     func playDemo(_ scenario: TeachEtiDemoFixtures.Scenario? = nil) {
-        guard !session.isRecording else { return }
+        guard !live, canStart else { return }
         if let scenario { self.scenario = scenario }
-        stopScript()
-        apply(confidence: TeachEtiDemoFixtures.confidence(self.scenario),
-              routine: TeachEtiDemoFixtures.routine(self.scenario))
+        offer(TeachEtiDemoFixtures.confidence(self.scenario),
+              routine: TeachEtiDemoFixtures.routine(self.scenario), preview: true)
     }
 
     /// Yes on the offer (click or ⌃⏎).
     func accept() {
-        guard confidence != nil, let start = routine, review == .idle, script == nil else { return }
+        guard confidence != nil, let start = routine, review == .idle, !waitingForRun, script == nil else { return }
         let scenario = self.scenario
         whyOpen = false
+        pinnedSignals = false
+        waitingForRun = true
+        if !preview {
+            guard let onCommand else { waitingForRun = false; return }
+            onCommand(.accept)
+            return
+        }
         script = Task { @MainActor [weak self] in
             var routine = start
             for index in routine.items.indices {
+                guard !Task.isCancelled, self != nil else { return }
                 routine.items[index].state = .written
                 self?.routine = routine
                 self?.showRun(step: index + 1, of: routine.items.count, nod: index == 0)
-                try? await Task.sleep(nanoseconds: 450_000_000)
+                try? await Task.sleep(nanoseconds: 650_000_000)
                 guard !Task.isCancelled else { return }
             }
             for step in TeachEtiDemoFixtures.review(scenario) {
@@ -506,8 +594,12 @@ final class TeachEtiModel {
                     routine.items[bad].detail = "€2,075.00 → Amount · D8 (was in Due)"
                     self?.routine = routine
                 }
-                self?.apply(review: step)
-                try? await Task.sleep(nanoseconds: 1_400_000_000)
+                self?.display(step)
+                // Keep the corrected value readable before the receipt replaces it.
+                guard step.isBusy else { break }
+                let delay: UInt64
+                if case .selfHealing = step { delay = 2_400_000_000 } else { delay = 1_400_000_000 }
+                try? await Task.sleep(nanoseconds: delay)
                 guard !Task.isCancelled else { return }
             }
             self?.script = nil
@@ -516,7 +608,10 @@ final class TeachEtiModel {
 
     /// No, × or Stop.
     func waveOff() {
+        if session.isRecording { cancelRecording(); return }
+        if !preview && ownsPill { onCommand?(.dismiss) }
         stopScript()
+        waitingForRun = false
         review = .idle
         confidence = nil
         routine = nil
@@ -524,14 +619,18 @@ final class TeachEtiModel {
     }
 
     func undo() {
+        guard !review.isBusy, review != .idle else { return }
+        if !preview { onCommand?(.undo); return }
         stopScript()
         review = .idle
-        onPill(PillLook(text: "Taken back", accessory: .none, dog: .leaving, demo: true), false)
+        confidence = nil
+        onPill(PillLook(text: "Preview reset", accessory: .none, dog: .leaving, demo: true), false)
         later(1.2) { [weak self] in self?.waveOff() }
     }
 
     func hover(_ inside: Bool) {
-        guard confidence != nil, review == .idle, script == nil, whyOpen != inside else { return }
+        guard confidence != nil, review == .idle, !waitingForRun, !pinnedSignals,
+              script == nil, whyOpen != inside else { return }
         whyOpen = inside
         showOffer()
     }
@@ -540,7 +639,9 @@ final class TeachEtiModel {
 
     static func recordingLook(_ session: TeachRecordingSession) -> PillLook {
         var look = PillLook(text: session.stepsLine, accessory: .none, dog: .offer, demo: true)
-        look.teach = TeachPillLook(steps: session.capturedSteps.count, apps: session.appsLine)
+        look.teach = TeachPillLook(steps: session.capturedSteps.count, apps: session.appsLine,
+                                   canFinish: !session.capturedSteps.isEmpty &&
+                                   !session.blueprintName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         return look
     }
 
@@ -575,19 +676,25 @@ final class TeachEtiModel {
 
     private func showRecordingPill() {
         ownsPill = true
-        onPill(Self.recordingLook(session), false)
+        var look = Self.recordingLook(session)
+        look.demo = preview
+        if preview { look.text = "Preview · \(session.capturedSteps.count) steps" }
+        onPill(look, false)
     }
 
     private func showOffer() {
         guard let confidence, let routine else { return hidePill() }
         ownsPill = true
-        onPill(Self.offerLook(confidence, routine: routine, why: whyOpen), false)
+        var look = Self.offerLook(confidence, routine: routine, why: whyOpen)
+        look.demo = preview
+        onPill(look, false)
     }
 
     private func showRun(step: Int, of count: Int, nod: Bool) {
         guard let routine else { return }
         ownsPill = true
-        var look = PillLook(text: "Row \(step) of \(count)", accessory: .progress(step: step, of: count, stop: false),
+        let unit = scenario == .pdfToTable ? "Row" : (scenario == .openForm ? "Field" : "Section")
+        var look = PillLook(text: "\(unit) \(step) of \(count)", accessory: .progress(step: step, of: count, stop: true),
                             dog: .working, demo: true, routine: routine)
         look.confidence = confidence
         onPill(look, nod)
@@ -595,7 +702,9 @@ final class TeachEtiModel {
 
     private func showReview() {
         ownsPill = true
-        onPill(Self.reviewLook(review, routine: routine, confidence: confidence), false)
+        var look = Self.reviewLook(review, routine: routine, confidence: confidence)
+        look?.demo = preview
+        onPill(look, false)
     }
 
     private func hidePill() {
@@ -605,13 +714,17 @@ final class TeachEtiModel {
     }
 
     private func stopScript() {
+        dismissal?.cancel()
+        dismissal = nil
         script?.cancel()
         script = nil
     }
 
     private func later(_ seconds: Double, _ run: @escaping @MainActor () -> Void) {
-        Task { @MainActor in
+        dismissal?.cancel()
+        dismissal = Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
             run()
         }
     }

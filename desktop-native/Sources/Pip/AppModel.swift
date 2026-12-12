@@ -255,6 +255,10 @@ final class AppModel {
         }
         hotKeys.onKey = { [weak self] key, pressed in
             guard let self else { return }
+            if self.teach.ownsPill {
+                if pressed { self.teach.handle(key) }
+                return
+            }
             if key == .speak {
                 // The one key that is held: down starts listening, up ends it.
                 Log.write("key speak \(pressed ? "down" : "up")")
@@ -297,11 +301,24 @@ final class AppModel {
         }
         routineDemo?.onChange = { [weak self] look, nod in self?.routineChanged(look, nod: nod) }
         // Teach Eti draws on the same pill; its Done chip ends the recording.
-        teach.onPill = { [weak self] look, nod in self?.pill.show(look, nod: nod) }
+        teach.mayStart = { [weak self] in
+            guard let self else { return false }
+            return self.routineOnScreen == nil && !self.tableRoutine.isOnScreen && !self.driver.machine.isVisible
+        }
+        teach.onPill = { [weak self] look, nod in
+            guard let self else { return }
+            if let look {
+                self.pill.show(look, nod: nod)
+                self.setKeys(self.teach.keys, plainEscape: true)
+            } else {
+                self.setKeys([])
+                self.pillChanged(from: self.driver.machine.phase)
+            }
+        }
         pill.scene.onTeachDone = { [weak self] in self?.teach.finishRecording() }
         routineDemo?.listensAfterOffers = { [weak self] in self?.listenAfterOffers ?? true }
         tableRoutine.onChange = { [weak self] look, nod in self?.tableChanged(look, nod: nod) }
-        tableRoutine.mayShow = { [weak self] in self?.routineOnScreen == nil }
+        tableRoutine.mayShow = { [weak self] in self?.routineOnScreen == nil && self?.teach.ownsPill == false }
         // PipCore's voice input. The first offer with "Listen after offers" on lets macOS ask for the
         // microphone and speech recognition; without them there is no mic chip, keys only.
         mailVoice.input.listenAfterOffers = listenAfterOffers
@@ -454,6 +471,7 @@ final class AppModel {
     }
 
     private func pillChanged(from before: PillMachine.Phase) {
+        guard !teach.ownsPill else { return }
         let machine = driver.machine
         mailVoice.show(routineOnScreen == nil && !tableRoutine.isOnScreen ? Self.voiceTarget(machine) : nil)
         var look = machine.face.map(PillLook.init)
@@ -485,15 +503,16 @@ final class AppModel {
 
     /// Keys exist only while the pill needs them: an offer is on screen, or rows can be stopped.
     /// The talk key comes on top only while the pill shows the mic chip.
-    private func setKeys(_ wanted: [PillKey]) {
+    private func setKeys(_ wanted: [PillKey], plainEscape: Bool = false) {
         if wanted.isEmpty {
             guard hotKeys.isActive else { return }
             hotKeys.deactivate()
             keysHeld = []
             Log.write("keys off")
-        } else if wanted != keysHeld {
+        } else if wanted != keysHeld || plainEscape != usesPlainEscape {
             keysHeld = wanted
-            let failed = hotKeys.activate(wanted)
+            usesPlainEscape = plainEscape
+            let failed = hotKeys.activate(wanted, plainEscape: plainEscape)
             keyFailures = failed.map { "\($0.key.label) (\($0.key.meaning.lowercased())) could not be registered: error \($0.value)" }.sorted()
             Log.write(failed.isEmpty ? "keys on: \(wanted.map(\.label).joined(separator: " "))"
                                      : "keys FAILED: \(keyFailures.joined(separator: "; "))")
@@ -501,6 +520,7 @@ final class AppModel {
     }
 
     @ObservationIgnored private var keysHeld: [PillKey] = []
+    @ObservationIgnored private var usesPlainEscape = false
 
     private func announceOffer(_ look: PillLook) {
         var words = (look.demo ? "Eti, demo offer: " : "Eti: ") + look.text
@@ -523,7 +543,7 @@ final class AppModel {
     /// The demo flags: plays one routine with made-up items. Nothing is written anywhere.
     /// `outcome` nil: the one from the launch flag.
     func playRoutineDemo(_ outcome: RoutineDemo.Outcome? = nil) {
-        guard let routineDemo, !routineDemo.isOnScreen, !driver.machine.isVisible, !tableRoutine.isOnScreen else { return }
+        guard let routineDemo, !teach.ownsPill, !routineDemo.isOnScreen, !driver.machine.isVisible, !tableRoutine.isOnScreen else { return }
         routineDemo.play(outcome)
     }
 

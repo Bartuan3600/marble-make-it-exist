@@ -62,7 +62,7 @@ struct RoutineCardView: View {
         .foregroundStyle(Theme.ink)
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .frame(width: Self.width, alignment: .leading)
+        .frame(width: confidence == nil ? Self.width : PillMetrics.cardWidth, alignment: .leading)
         .modifier(PillSurface(solid: solid, strong: strong, shape: RoundedRectangle(cornerRadius: 18, style: .continuous)))
         .animation(Theme.fade, value: routine.items.map(\.state))
         .animation(Theme.fade, value: runs)
@@ -85,12 +85,16 @@ struct RoutineCardView: View {
     /// The item in work: the first one that is neither checked nor failed.
     private var active: Int? {
         guard runs else { return nil }
+        if confidence != nil {
+            return routine.items.firstIndex { $0.state == .pending } ?? routine.items.indices.last
+        }
         return routine.items.firstIndex { $0.state == .pending || $0.state == .written }
     }
 
     private var focus: Int? {
         if proposes { return nil }
-        return active ?? routine.items.firstIndex { $0.state == .failed || $0.state == .written }
+        return active ?? routine.items.firstIndex { $0.state == .failed } ??
+            routine.items.firstIndex { $0.state == .written }
     }
 
     // MARK: Parts

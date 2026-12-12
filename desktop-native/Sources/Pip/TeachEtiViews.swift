@@ -10,6 +10,8 @@ struct TeachEtiCard: View {
     var demo = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    private var strong: Bool { contrast == .increased }
 
     private var recording: Bool { teach.session.isRecording }
 
@@ -20,15 +22,17 @@ struct TeachEtiCard: View {
                 apps
                 steps
                 footer
-            } else if !teach.saved.isEmpty {
-                saved
+            } else {
+                if demo && !teach.live { previews }
+                if !teach.saved.isEmpty { saved }
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(recording ? Theme.wash : .white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(recording ? Theme.honey : Theme.line, lineWidth: recording ? 1.5 : 1))
+            .strokeBorder(strong ? Theme.ink : (recording ? Theme.honey : Theme.line),
+                          lineWidth: strong ? 2 : (recording ? 1.5 : 1)))
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: recording)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: teach.session.capturedSteps.count)
     }
@@ -39,19 +43,20 @@ struct TeachEtiCard: View {
         HStack(alignment: .center, spacing: 12) {
             WindowDog(state: recording ? .offer : (teach.saved.isEmpty ? .hello : .done), awake: recording, size: 46)
             VStack(alignment: .leading, spacing: 2) {
-                Text(recording ? "Eti is watching you do it" : "Teach Eti")
+                Text(recording ? (teach.isPreview ? "Recording preview" : "Recording routine") : "Teach Eti")
                     .font(Theme.body(.semibold))
                 if recording {
                     HStack(spacing: 6) {
                         RecordDot()
                         Text("\(teach.session.elapsedText) · \(teach.session.stepsLine.replacingOccurrences(of: "Recording · ", with: ""))")
                             .monospacedDigit()
-                            .contentTransition(.numericText())
+                            .contentTransition(reduceMotion ? .opacity : .numericText())
                     }
                     .font(Theme.small(.medium))
                     .foregroundStyle(Theme.quietInk)
                 } else {
-                    Quiet("Do a task once while Eti watches. It keeps the steps and small screenshots, never passwords.")
+                    Quiet(teach.live ? "Show a task in the apps you chose. Images stay on this Mac."
+                                     : "Try an example. No apps are recorded or changed.")
                 }
             }
             Spacer(minLength: 8)
@@ -62,23 +67,22 @@ struct TeachEtiCard: View {
                     Label("Save routine", systemImage: "checkmark")
                 }
                 .buttonStyle(EtiButtonStyle(kind: .honey))
-                .disabled(teach.session.capturedSteps.isEmpty)
+                .disabled(!teach.canFinish)
             } else {
                 Button { teach.startRecording() } label: {
-                    Label("Record a routine", systemImage: "record.circle")
+                    Label(teach.live ? "Record a routine" : "Preview recording", systemImage: "record.circle")
                 }
                 .buttonStyle(EtiButtonStyle(kind: .honey))
-                .accessibilityHint("Eti watches the apps you use until you press Save routine")
+                .disabled(!teach.canStart)
+                .accessibilityHint(teach.live ? "Record until you save or cancel" : "Show simulated steps for this example")
             }
         }
     }
 
     private var apps: some View {
         HStack(spacing: 6) {
-            Text("Open & used").font(Theme.small()).foregroundStyle(Theme.quietInk)
-            ForEach(Array(teach.session.activeApps.enumerated()), id: \.offset) { index, app in
-                Tag(app, on: index == 0)
-            }
+            Text(teach.isPreview ? "Example apps" : "Apps used").font(Theme.small()).foregroundStyle(Theme.quietInk)
+            Text(teach.session.appsLine).font(Theme.small(.semibold)).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
@@ -87,12 +91,16 @@ struct TeachEtiCard: View {
     private var steps: some View {
         VStack(spacing: 0) {
             if teach.session.capturedSteps.isEmpty {
-                Quiet("Do the first step. Every click and paste shows up here.")
+                Quiet(teach.isPreview ? "The first example step will appear here." : "Waiting for your first step.")
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            ForEach(Array(teach.session.capturedSteps.enumerated()), id: \.element.id) { index, step in
-                if index > 0 { Rectangle().fill(Theme.line).frame(height: 1) }
+            let steps = teach.session.capturedSteps
+            if steps.count > 4 {
+                Text("\(steps.count - 4) earlier steps").font(Theme.small()).padding(.vertical, 4)
+            }
+            ForEach(Array(steps.enumerated().suffix(4)), id: \.element.id) { index, step in
+                if index > 0 { Rectangle().fill(strong ? Theme.ink : Theme.line).frame(height: 1) }
                 RecordedStepRow(number: index + 1, step: step)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
             }
@@ -104,31 +112,47 @@ struct TeachEtiCard: View {
     private var footer: some View {
         HStack(spacing: 6) {
             Image(systemName: "viewfinder").font(.system(size: 11, weight: .semibold))
-            Text("\(teach.session.cropCount) keyframe crops · they stay on this Mac")
+            Text(teach.isPreview ? "\(teach.session.cropCount) sample images"
+                                 : "\(teach.session.cropCount) images on this Mac")
+                .lineLimit(1)
             Spacer(minLength: 8)
             TextField("Routine name", text: $teach.session.blueprintName)
                 .textFieldStyle(.plain)
                 .font(Theme.small(.medium))
                 .padding(.horizontal, 9)
-                .frame(width: 170, height: 24)
+                .frame(width: 186, height: 26)
                 .background(.white, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(strong ? Theme.ink : Theme.bronze))
                 .accessibilityLabel("Name of the routine")
         }
         .font(Theme.small())
         .foregroundStyle(Theme.quietInk)
     }
 
+    private var previews: some View {
+        HStack(spacing: 10) {
+            Picker("Example", selection: $teach.scenario) {
+                ForEach(TeachEtiDemoFixtures.Scenario.allCases) { scenario in
+                    Text(scenario.title).tag(scenario)
+                }
+            }
+            .pickerStyle(.menu)
+            .font(Theme.small(.medium))
+            .frame(maxWidth: 250)
+            Spacer(minLength: 0)
+            Button("Play demo") { teach.playDemo() }
+                .buttonStyle(EtiButtonStyle(kind: .quiet))
+        }
+        .disabled(!teach.canStart)
+    }
+
     private var saved: some View {
         HStack(spacing: 8) {
             Image(systemName: "checkmark.seal").font(.system(size: 12, weight: .semibold))
-            Text("Learned: \(teach.saved.prefix(2).joined(separator: ", "))")
+            Text("Saved in this preview · \(teach.saved.prefix(2).joined(separator: ", "))")
                 .font(Theme.small(.medium))
                 .lineLimit(1)
             Spacer(minLength: 8)
-            if demo {
-                Button("Play demo") { teach.playDemo() }
-                    .buttonStyle(EtiButtonStyle(kind: .quiet))
-            }
         }
     }
 }
@@ -187,7 +211,7 @@ struct RecordDot: View {
             .frame(width: size, height: size)
             .overlay(Circle().stroke(Theme.bronze.opacity(0.6), lineWidth: 3).scaleEffect(breathing ? 1.9 : 1)
                 .opacity(breathing ? 0 : 0.8))
-            .onAppear { if !reduceMotion { breathing = true } }
+            .onChange(of: reduceMotion, initial: true) { _, reduced in breathing = !reduced }
             .animation(reduceMotion ? nil : .easeOut(duration: 1.2).repeatForever(autoreverses: false), value: breathing)
             .accessibilityHidden(true)
     }
@@ -204,8 +228,10 @@ struct TeachPillAccessory: View {
             if !teach.apps.isEmpty {
                 Text(teach.apps)
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Theme.quietInk)
+                    .foregroundStyle(strong ? Theme.ink : Theme.quietInk)
                     .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 144)
             }
             Button(action: onDone) {
                 HStack(spacing: 6) {
@@ -220,8 +246,10 @@ struct TeachPillAccessory: View {
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
+            .disabled(!teach.canFinish)
+            .opacity(teach.canFinish ? 1 : 0.55)
             .accessibilityLabel("Done recording")
-            .accessibilityHint("Saves the steps as a routine")
+            .accessibilityHint(teach.canFinish ? "Control Return saves the routine" : "Add a step and a routine name first")
         }
     }
 }
@@ -253,7 +281,7 @@ struct ConfidenceStrip: View {
             }
             if open {
                 ChipFlow(spacing: 5) {
-                    ForEach(confidence.matchedSignals, id: \.self) { signal in
+                    ForEach(Array(confidence.matchedSignals.prefix(4).enumerated()), id: \.offset) { _, signal in
                         HStack(spacing: 4) {
                             Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
                             Text(signal).lineLimit(1)
@@ -286,7 +314,7 @@ struct ReviewLine: View {
                 Image(systemName: state.symbol)
                     .font(.system(size: 11, weight: .bold))
                     .frame(width: 14)
-                    .symbolEffect(.pulse, isActive: state.isBusy && !reduceMotion)
+                    .symbolEffect(.pulse, options: .repeating, isActive: state.isBusy && !reduceMotion)
                 Text(state.detail)
                     .lineLimit(1)
                     .contentTransition(.opacity)
@@ -301,7 +329,7 @@ struct ReviewLine: View {
                 }
             }
             .font(.system(size: 12, weight: state.isBusy ? .regular : .semibold))
-            .foregroundStyle(state.isBusy ? Theme.quietInk : Theme.ink)
+            .foregroundStyle(state.isBusy && !strong ? Theme.quietInk : Theme.ink)
         }
         .animation(Theme.fade, value: state)
         .accessibilityElement(children: .combine)
@@ -319,7 +347,7 @@ struct ChipFlow: Layout {
         var row: CGFloat = 0
         var widest: CGFloat = 0
         for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
+            let size = view.sizeThatFits(ProposedViewSize(width: limit, height: nil))
             if x > 0, x + size.width > limit {
                 x = 0
                 y += row + spacing
@@ -337,7 +365,7 @@ struct ChipFlow: Layout {
         var y = bounds.minY
         var row: CGFloat = 0
         for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
+            let size = view.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
             if x > bounds.minX, x + size.width > bounds.maxX {
                 x = bounds.minX
                 y += row + spacing

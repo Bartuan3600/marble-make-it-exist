@@ -266,7 +266,7 @@ struct PillLabel: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Send Eti away")
-                .accessibilityHint(PillKey.waveOff.spoken)
+                .accessibilityHint(face.confidence == nil ? PillKey.waveOff.spoken : "Escape")
                 .padding(.leading, -6)
             case .progress(let step, let of, let stop):
                 // A routine says how far it is in words, and its card ticks the items off: no bar on top of that.
@@ -283,7 +283,7 @@ struct PillLabel: View {
                 if stop {
                     // The same chip as the yes key, but a button: a click or the wave-off key stops the run.
                     Button(action: scene.onWaveOff) {
-                        Text("\(PillKey.waveOff.label) stop")
+                        Text(face.confidence == nil ? "\(PillKey.waveOff.label) stop" : "Esc stop")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(ink)
                             .padding(.horizontal, 10)
@@ -293,7 +293,7 @@ struct PillLabel: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Stop")
-                    .accessibilityHint("\(PillKey.waveOff.spoken) stops. What is already done stays until you undo it.")
+                    .accessibilityHint(face.confidence == nil ? "\(PillKey.waveOff.spoken) stops. What is already done stays until you undo it." : "Escape stops the run")
                 }
             case .undo:
                 Button(action: scene.onUndo) {
@@ -333,6 +333,8 @@ struct PillLabel: View {
             .monospacedDigit()
             .contentTransition(reduceMotion ? .opacity : .numericText())
             .animation(reduceMotion ? Theme.fade : .snappy(duration: 0.35), value: shown)
+            .frame(maxWidth: face.teach != nil ? 176 : (face.confidence != nil ? 280 : nil),
+                   alignment: .leading)
             .frame(minWidth: heard == nil ? nil : Self.heardMinWidth, alignment: .leading)
             .opacity(heard == nil ? 1 : 0)
             .overlay(alignment: .leading) {
