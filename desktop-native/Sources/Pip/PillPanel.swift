@@ -168,7 +168,7 @@ final class PillController {
 
     private func trackMouse() {
         let mouse = NSEvent.mouseLocation
-        let inside = scene.pillOpen && [scene.pillFrame, scene.cardFrame].contains { frame in
+        let inside = scene.pillOpen && [scene.pillFrame, scene.cardFrame, scene.routineFrame].contains { frame in
             guard !frame.isEmpty else { return false }
             // SwiftUI frames have a top-left origin inside the panel.
             let onScreen = CGRect(x: panel.frame.minX + frame.minX, y: panel.frame.maxY - frame.maxY,

@@ -115,6 +115,7 @@ struct RoutinesView: View {
                         .accessibilityLabel("Add a routine by showing Eti")
                     }
                     .padding(.top, 14)
+                    SavedNumbersList(model: model)
                     LearnedRoutines(model: model)
                 }
                 .frame(maxWidth: 560, alignment: .leading)

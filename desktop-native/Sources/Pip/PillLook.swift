@@ -45,6 +45,12 @@ struct PillLook: Equatable {
     var teachVoice: TeachVoiceLook? = nil
     /// Teach Eti: spoken improvements saved for this routine, as note chips on the card.
     var refinements: [String] = []
+    var fromRoutine: String?
+    var saveRoutineName: String?
+    var pendingRule: String?
+    var confirmRuleAndRun = false
+    var routineNotice: String?
+    var skippedSummary: String?
 
     init(text: String, accessory: Accessory, dog: DogState, demo: Bool, why: WhyLook? = nil,
          clickAccepts: Bool = false, routine: RoutineLook? = nil, voice: VoiceFace? = nil, plan: PlanLook? = nil) {

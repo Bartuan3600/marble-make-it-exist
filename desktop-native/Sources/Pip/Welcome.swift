@@ -6,7 +6,7 @@ import SwiftUI
 /// on this Mac, and where it can start (SetupWalk.swift). Shown once (UserDefaults "welcomed");
 /// Eti watches nothing until "Start watching". Settings opens it again.
 struct WelcomeView: View {
-    private enum Step: Equatable { case access, walk, review, ready }
+    private enum Step: Equatable { case access, voice, walk, review, ready }
 
     @Bindable var model: AppModel
     @State private var step = Step.access
@@ -16,7 +16,26 @@ struct WelcomeView: View {
     var body: some View {
         Group {
             switch step {
-            case .access: WelcomeAccess(model: model, next: walk).frame(maxWidth: 460)
+            case .access: WelcomeAccess(model: model) { step = .voice }.frame(maxWidth: 460)
+            case .voice:
+                VStack(spacing: 16) {
+                    WindowDog(state: .hello, size: 72)
+                    Text("Talk to Eti?").font(Theme.title)
+                    Text("After an offer, say yes, change a detail or teach a rule. You can always use the keys.")
+                        .font(Theme.body()).multilineTextAlignment(.center)
+                    if !Permissions.speechStaysOnMac {
+                        Text("Apple may process your speech.").font(Theme.small())
+                    }
+                    Button("Yes, use my microphone") {
+                        model.setAnswersByVoice(true)
+                        walk()
+                    }
+                    .buttonStyle(EtiButtonStyle(kind: .honey, wide: true))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(model.access.microphone == .later || model.askingForVoice)
+                    Button("Use keys only") { model.setAnswersByVoice(false); walk() }
+                        .buttonStyle(.plain)
+                }.frame(maxWidth: 360)
             case .walk: SetupWalkView(tour: tour) { step = tour.isPreview ? .review : .ready }
             case .review: SetupReviewView(tour: tour) { approved = $0; step = .ready }
             case .ready: SetupReadyView(model: model, tour: tour, approved: approved)
@@ -83,7 +102,6 @@ private struct WelcomeAccess: View {
                             .frame(minHeight: 28)
                             .accessibilityElement(children: .combine)
                         }
-                        voiceRow
                     }
                     card("What leaves this Mac") {
                         note(model.usesOpenAI
@@ -114,32 +132,6 @@ private struct WelcomeAccess: View {
                 .padding(.bottom, 22)
         }
         .onAppear { model.refreshAccess() }
-    }
-
-    /// "Answer by voice?": one quiet row. On lets macOS ask for the microphone and speech
-    /// recognition; the small words say what is true right now.
-    private var voiceRow: some View {
-        HStack(spacing: 8) {
-            Text("\(Text("Answer by voice?").fontWeight(.semibold)) \(Text(voiceState).foregroundStyle(Theme.quietInk))")
-                .font(Theme.small())
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            HoneySwitch(label: "Answer by voice",
-                        isOn: Binding(get: { model.answersByVoice }, set: { model.setAnswersByVoice($0) }))
-                .disabled(model.access.microphone == .later || model.askingForVoice)
-                .accessibilityValue(voiceState)
-        }
-        .frame(minHeight: 28)
-    }
-
-    private var voiceState: String {
-        if model.askingForVoice { return "macOS is asking…" }
-        switch model.access.microphone {
-        case .allowed: return model.listenAfterOffers ? model.voiceModel.line : "The microphone stays off."
-        case .notAsked: return "Only if you want. The keys always work."
-        case .denied: return "Off in System Settings."
-        case .later: return PermissionKind.microphone.laterNote
-        }
     }
 
     /// The apps Eti really looks at: Numbers for the table routine, and the list from Settings.

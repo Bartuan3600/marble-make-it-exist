@@ -19,6 +19,8 @@ final class PillScene {
     /// Frames in window coordinates (top-left origin), for click-through and hover.
     var pillFrame: CGRect = .zero
     var cardFrame: CGRect = .zero
+    var routineFrame: CGRect = .zero
+    var onSaveRoutine: () -> Void = {}
 
     var onAccept: () -> Void = {}
     var onWaveOff: () -> Void = {}
@@ -43,7 +45,7 @@ final class PillScene {
 /// Sizes from the design files (Main.dc.html, Motion.dc.html). Colours and timing: Theme.
 enum PillMetrics {
     /// Room for the dog, the widest pill and the tallest card (three items with their values, the why lines).
-    static let panelSize = CGSize(width: 600, height: 360)
+    static let panelSize = CGSize(width: 600, height: 488)
     static let dogSize: CGFloat = 84
     static let dogRest: CGFloat = 26      // translateY while visible: ear tips level with the pill's top, chin below the edge
     static let dogHidden: CGFloat = 90
@@ -104,6 +106,11 @@ struct PillRootView: View {
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scene.cardFrame = $0 }
                                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
                         }
+                    }
+                    if let face = scene.face, scene.pillOpen {
+                        RoutinePrompt(face: face, scene: scene, solid: solid, strong: contrast == .increased)
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scene.routineFrame = $0 }
+                            .onDisappear { scene.routineFrame = .zero }
                     }
                     pill
                 }
@@ -249,6 +256,11 @@ struct PillLabel: View {
                     .transition(.opacity)
             }
             line
+            if let chip = face.answerChip {
+                Text(chip).font(Theme.small(.semibold))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(Theme.honey, in: Capsule())
+            }
             // No visible "Demo" tag (Kai, 12 Dec): demo runs are named in the window and the pitch instead.
             if let teach = face.teach {
                 // Teach Eti records: the apps in use and the Done chip instead of a key.
@@ -352,7 +364,7 @@ struct PillLabel: View {
             .monospacedDigit()
             .contentTransition(reduceMotion ? .opacity : .numericText())
             .animation(reduceMotion ? Theme.fade : .snappy(duration: 0.35), value: shown)
-            .frame(maxWidth: face.teach != nil ? 176 : (face.confidence != nil ? 280 : nil),
+            .frame(maxWidth: face.teach != nil ? 176 : (face.voice != nil ? 210 : (face.confidence != nil ? 280 : nil)),
                    alignment: .leading)
             .frame(minWidth: heard == nil ? nil : Self.heardMinWidth, alignment: .leading)
             .opacity(heard == nil ? 1 : 0)
@@ -426,6 +438,18 @@ struct MicChip: View {
         HStack(spacing: 5) {
             Image(systemName: "mic.fill")
                 .font(.system(size: 11, weight: .semibold))
+                .frame(width: 18, height: 18)
+                .overlay {
+                    if case .live(_, let end?) = mic {
+                        TimelineView(.periodic(from: started, by: 0.1)) { tick in
+                            let span = max(0.1, end.timeIntervalSince(started))
+                            let left = max(0, min(1, end.timeIntervalSince(tick.date) / span))
+                            Circle().trim(from: 0, to: CGFloat(left))
+                                .stroke(Theme.ink.opacity(0.65), lineWidth: 1.4)
+                                .rotationEffect(.degrees(-90))
+                        }
+                    }
+                }
             ZStack {
                 switch mic {
                 case .live(let level, let endsAt):

@@ -310,7 +310,7 @@ struct SettingsView: View {
                 Line(PillKey.why.meaning, value: "\(PillKey.why.label) or hover")
                 Line(PillKey.waveOff.meaning, value: "\(PillKey.waveOff.label) or ×")
                 Line(label: "Listen after offers", detail: listenDetail) {
-                    Toggle("Listen after offers", isOn: $model.listenAfterOffers)
+                    Toggle("Listen after offers", isOn: Binding(get: { model.listenAfterOffers }, set: { model.setAnswersByVoice($0) }))
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .tint(Theme.honey)

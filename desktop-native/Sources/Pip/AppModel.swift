@@ -145,6 +145,11 @@ final class AppModel {
     @ObservationIgnored private var book: ReceiptBook!
     @ObservationIgnored private var runBook = TableRunBook(url: nil)
     @ObservationIgnored private var ruleBook = RuleBook(url: nil)
+    @ObservationIgnored private var savedBook = SavedRoutineBook(url: nil)
+    private(set) var savedNumbers: [SavedRoutine] = []
+    private(set) var localRuleSets: [SavedRoutine] = []
+    private(set) var globalRules: [String] = []
+    private(set) var routineError: String?
     @ObservationIgnored private var routineBook = RoutineBook(url: nil)
     @ObservationIgnored private var ownRuleBook = OwnRuleBook(url: nil)
     /// The run that last taught a routine. Each run teaches once, so a forgotten routine stays forgotten.
@@ -173,7 +178,7 @@ final class AppModel {
     private init() {
         let defaults = UserDefaults.standard
         defaults.register(defaults: ["watching": true, "watchedApps": BackendPlan.defaultApps,
-                                     VoiceSetting.listenAfterOffersKey: true])
+                                     VoiceSetting.listenAfterOffersKey: false])
         // A demo flag skips the first-start screen (and does not mark it as read): the demo must play.
         let demoFlag = CommandLine.arguments.contains { $0.hasPrefix("--demo-") }
         let welcomed = defaults.bool(forKey: Self.welcomedKey) || demoFlag
@@ -182,7 +187,7 @@ final class AppModel {
         tableFillPaused = defaults.bool(forKey: RoutineKind.tableFill.pausedKey)
         remindersPaused = defaults.bool(forKey: RoutineKind.reminders.pausedKey)
         usesOpenAI = defaults.bool(forKey: Self.usesOpenAIKey)
-        listenAfterOffers = defaults.bool(forKey: VoiceSetting.listenAfterOffersKey)
+        listenAfterOffers = MacVoice.microphoneEnabled && defaults.bool(forKey: VoiceSetting.listenAfterOffersKey)
         watchedApps = defaults.string(forKey: "watchedApps") ?? BackendPlan.defaultApps
         demoMode = CommandLine.arguments.contains("--demo-offer")
         routineDemo = RoutineDemo.Script(arguments: CommandLine.arguments).map(RoutineDemo.init)
@@ -217,8 +222,13 @@ final class AppModel {
             runBook = TableRunBook(url: paths.tableRuns)
             ruleBook = RuleBook(url: paths.rules)
             routineBook = RoutineBook(url: paths.learnedRoutines)
+            savedBook = SavedRoutineBook(url: paths.learnedRoutines.deletingLastPathComponent()
+                .appendingPathComponent("saved-numbers.json"))
             ownRuleBook = OwnRuleBook(url: paths.ownRules)
         }
+        tableRoutine.savedRoutines = savedBook
+        tableRoutine.onRoutinesChanged = { [weak self] in self?.reloadSavedNumbers() }
+        reloadSavedNumbers()
         documentFiles = tableDemo ? nil : DocumentSource.current(CommandLine.arguments)
         if documentFiles != nil {
             tableRoutine.bringFront = { true }    // saved files: no app to bring forward
@@ -254,6 +264,10 @@ final class AppModel {
             case .tell: self.stopTelling()
             case .machine: self.driver.send(.waveOff)
             }
+        }
+        pill.scene.onSaveRoutine = { [weak self] in
+            guard let self, case .table = self.owner, !self.teach.ownsPill else { return }
+            self.tableRoutine.saveRoutine(named: nil)
         }
         pill.scene.onUndo = { [weak self] in
             guard let self else { return }
@@ -396,7 +410,7 @@ final class AppModel {
         tell.onChange = { [weak self] look in self?.tellChanged(look) }
         tell.onTold = { [weak self] words in self?.tellEti(words) }
         tell.askForMicrophone = { [weak self] in
-            guard let self, Permissions.canAskForVoice else { return false }
+            guard let self, MacVoice.microphoneEnabled, Permissions.canAskForVoice else { return false }
             self.askForMicrophone()
             return true
         }
@@ -718,7 +732,7 @@ final class AppModel {
             tableRoutine.endNudge()
             talkingTo = owner
             switch owner {
-            case .table where tableRoutine.stage != .review:
+            case .table where tableRoutine.stage != .review && tableRoutine.candidate == nil:
                 guard !tableRoutine.isBusy else { talkingTo = nil; return }     // Stop is ⌃⎋
                 tableRoutine.waveOff()                                          // a result or a note makes room
                 talkingTo = .tell
@@ -1054,6 +1068,28 @@ final class AppModel {
         }
     }
 
+    private func reloadSavedNumbers() {
+        savedNumbers = savedBook.all
+        globalRules = savedBook.everywhere
+        localRuleSets = savedBook.unsaved
+        routineError = nil
+    }
+
+    func removeSavedNumbers(_ id: String) {
+        guard savedBook.remove(id) else { routineError = "Could not remove this routine."; return }
+        reloadSavedNumbers()
+        tableRoutine.savedRulesChanged()
+    }
+
+    func removeSavedRule(_ text: String, id: String?) {
+        guard savedBook.removeRule(text, routineID: id) else {
+            routineError = "Could not remove this rule."
+            return
+        }
+        reloadSavedNumbers()
+        tableRoutine.savedRulesChanged()
+    }
+
     // MARK: Learned routines
 
     func setLearned(_ routine: LearnedRoutine, on: Bool) {
@@ -1188,6 +1224,7 @@ final class AppModel {
     /// The person pressed "Allow…" for the microphone: macOS asks for it and for speech recognition.
     func askForMicrophone() {
         guard Permissions.canAskForVoice, !askingForVoice else { return }
+        MacVoice.microphoneEnabled = true
         askingForVoice = true
         Task {
             _ = await MacVoice.requestAccess()
@@ -1202,6 +1239,7 @@ final class AppModel {
     /// On: listen after offers, and let macOS ask for the microphone and speech recognition if it
     /// has not yet. Off: the microphone is never used.
     func setAnswersByVoice(_ on: Bool) {
+        MacVoice.microphoneEnabled = on
         guard on else {
             listenAfterOffers = false
             return
