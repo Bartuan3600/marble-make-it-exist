@@ -26,6 +26,13 @@ struct TeachEtiCard: View {
                 if demo && !teach.live { previews }
                 if !teach.saved.isEmpty { saved }
             }
+            if !recording, !teach.refinements.isEmpty {
+                ChipFlow(spacing: 5) {
+                    ForEach(Array(teach.refinements.suffix(4).enumerated()), id: \.offset) { _, note in
+                        RefinementChip(text: note)
+                    }
+                }
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -377,5 +384,80 @@ struct ChipFlow: Layout {
             x += size.width + spacing
             row = max(row, size.height)
         }
+    }
+}
+
+/// The click-to-talk mic on a Teach Eti offer or review pill. Same honey chip as the other mic,
+/// but a click, not a hold: first click listens, second click stops and saves the improvement.
+struct TeachMicButton: View {
+    var voice: TeachVoiceLook
+    var strong: Bool
+    var onClick: () -> Void
+    @State private var since = Date()
+
+    var body: some View {
+        Button(action: onClick) {
+            HStack(spacing: 5) {
+                Image(systemName: voice.listening ? "mic.fill" : "mic")
+                    .font(.system(size: 11, weight: .semibold))
+                if voice.listening {
+                    LevelWave(level: voice.level, startedAt: since, endsAt: nil)
+                        .animation(.linear(duration: 0.1), value: voice.level)
+                        .frame(minWidth: LevelWave.size.width)
+                } else if voice.settling {
+                    LevelWave(level: 0, startedAt: since, endsAt: nil, live: false)
+                        .frame(minWidth: LevelWave.size.width)
+                }
+            }
+            .foregroundStyle(Theme.ink)
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(Theme.ink.opacity(voice.listening ? 0.12 : 0), in: Capsule())
+            .modifier(Chip(strong: strong || voice.listening, edged: !voice.settling))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(voice.settling)
+        .onChange(of: voice.listening) { _, on in if on { since = Date() } }
+        .animation(Theme.fade, value: voice.listening)
+        .accessibilityLabel(voice.listening ? "Microphone is on" : "Say an improvement")
+        .accessibilityHint(voice.listening ? "Click again to stop and save what you said."
+                                           : "Click, say an improvement or correction, click again.")
+    }
+}
+
+/// Spoken improvements as warm note chips: honey tint, bronze edge, ink text.
+struct RefinementNotes: View {
+    var notes: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Rectangle().fill(Theme.ink.opacity(0.14)).frame(height: 1)
+                .padding(.vertical, 6)
+            ChipFlow(spacing: 5) {
+                ForEach(Array(notes.suffix(3).enumerated()), id: \.offset) { _, note in
+                    RefinementChip(text: note)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Your improvements: \(notes.joined(separator: ", "))")
+    }
+}
+
+struct RefinementChip: View {
+    var text: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "mic.fill").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.bronze)
+            Text("“\(text)”").lineLimit(1)
+        }
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(Theme.ink)
+        .padding(.horizontal, 8)
+        .frame(height: 20)
+        .background(Theme.wash, in: Capsule())
+        .overlay(Capsule().strokeBorder(Theme.bronze.opacity(0.45)))
     }
 }

@@ -116,6 +116,9 @@ final class AppModel {
     let routineDemo: RoutineDemo?
     let paths = AppPaths()
     let today: String?   // PIP_TODAY passed through to the server, if set
+    /// The table review or the routine demo is on screen and may use the microphone.
+    var teachMicBusy: Bool { tableRoutine.isOnScreen || routineOnScreen != nil }
+
     /// Teach Eti: record a routine once, then confidence offers, review and self-heal (TeachEtiState.swift).
     let teach = TeachEtiModel()
 
@@ -220,7 +223,7 @@ final class AppModel {
         }
         pill.scene.onWaveOff = { [weak self] in
             guard let self else { return }
-            if self.teach.ownsPill { self.teach.waveOff(); return }
+            if self.teach.ownsPill { self.teach.cancelVoice(); self.teach.waveOff(); return }
             switch self.owner {
             case .demo(let demo): demo.waveOff()
             case .table: self.tableRoutine.waveOff()
@@ -316,6 +319,9 @@ final class AppModel {
             }
         }
         pill.scene.onTeachDone = { [weak self] in self?.teach.finishRecording() }
+        // Click-to-talk improvements on the Teach Eti pill. Never while another routine holds the mic.
+        pill.scene.onTeachMic = { [weak self] in self?.teach.toggleVoice() }
+        teach.micBusy = { [weak self] in self?.teachMicBusy ?? false }
         routineDemo?.listensAfterOffers = { [weak self] in self?.listenAfterOffers ?? true }
         tableRoutine.onChange = { [weak self] look, nod in self?.tableChanged(look, nod: nod) }
         tableRoutine.mayShow = { [weak self] in self?.routineOnScreen == nil && self?.teach.ownsPill == false }
