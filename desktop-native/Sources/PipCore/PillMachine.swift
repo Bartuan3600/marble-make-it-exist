@@ -68,6 +68,12 @@ public struct WhyCard: Equatable, Sendable {
     public var what: String
     public var reason: String
     public var source: String
+
+    public init(what: String, reason: String, source: String) {
+        self.what = what
+        self.reason = reason
+        self.source = source
+    }
 }
 
 public extension TableBatch {
@@ -131,6 +137,23 @@ public struct PillFace: Equatable, Sendable {
     public var numbers: TablePreview? = nil
     /// A click on the pill means yes.
     public var clickAccepts: Bool
+
+    /// Stop is meaningful only while rows are still pending.
+    public var canStop: Bool {
+        guard case .progress = accessory, let numbers else { return false }
+        return numbers.remainingCount > 0
+    }
+
+    public init(text: String, accessory: Accessory, mood: Mood, demo: Bool, why: WhyCard? = nil,
+                numbers: TablePreview? = nil, clickAccepts: Bool = false) {
+        self.text = text
+        self.accessory = accessory
+        self.mood = mood
+        self.demo = demo
+        self.why = why
+        self.numbers = numbers
+        self.clickAccepts = clickAccepts
+    }
 }
 
 public enum SaveResult: Equatable, Sendable {

@@ -381,6 +381,22 @@ final class NumbersTests: XCTestCase {
         XCTAssertTrue(t.writes.isEmpty)
     }
 
+    func testLateStopCannotCancelANewerReview() async throws {
+        let t = table()
+        let batch = session(t)
+        let old = await batch.prepare()
+        t.state.rows[1] = docs[1]
+        let next = await batch.observe()
+        let id = try XCTUnwrap(next?.id)
+        await batch.stop(try XCTUnwrap(old?.id))
+        let stillPending = await batch.pendingReviewID
+        XCTAssertEqual(stillPending, id)
+        await batch.stop(id)
+        let afterStop = await batch.pendingReviewID
+        XCTAssertNil(afterStop)
+        XCTAssertTrue(t.writes.isEmpty)
+    }
+
     func testStopBeforeWriteAndDoubleApproval() async throws {
         let t = table()
         let batch = session(t)
@@ -411,13 +427,18 @@ final class NumbersTests: XCTestCase {
         let batch = session(t)
         let offer = await batch.prepare()
         let id = try XCTUnwrap(offer?.id)
+        XCTAssertEqual(offer?.face.canStop, false)
+        XCTAssertEqual(offer?.face.numbers?.rows.first?.id, "FP-2058 A3:D3")
         let result = await batch.approve(id) { progress in
+            XCTAssertTrue(progress.face.canStop)
+            XCTAssertFalse(progress.face.clickAccepts)
             if progress.preview.rows[0].state == .written {
                 XCTAssertEqual(progress.preview.verifiedCount, 0)
-                await batch.stop()
+                await batch.stop(id)
             }
         }
         XCTAssertEqual(result?.phase, .stopped)
+        XCTAssertEqual(result?.face.canStop, false)
         XCTAssertEqual(result?.preview.verifiedCount, 1)
         XCTAssertEqual(t.writes, [3])
         t.state.rows[3][2] = "Someone else's entry"
