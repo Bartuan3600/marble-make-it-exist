@@ -177,10 +177,12 @@ final class AppModel {
 
     private init() {
         let defaults = UserDefaults.standard
+        // A normal app, including one with macOS grants, requires an explicit choice.
+        // Registration never overrides a saved opt-out.
+        let hackathonVoiceDefault = Bundle.main.object(forInfoDictionaryKey: "EtcHackathonVoice") as? Bool == true
         defaults.register(defaults: ["watching": true, "watchedApps": BackendPlan.defaultApps,
-                                     // Hackathon build: voice is on until the person turns it off in Settings.
-                                     // macOS still asks for the microphone itself on first use.
-                                     VoiceSetting.listenAfterOffersKey: true, "etiVoiceConsent": true])
+                                     VoiceSetting.listenAfterOffersKey: hackathonVoiceDefault,
+                                     "etiVoiceConsent": hackathonVoiceDefault])
         // A demo flag skips the first-start screen (and does not mark it as read): the demo must play.
         let demoFlag = CommandLine.arguments.contains { $0.hasPrefix("--demo-") }
         let welcomed = defaults.bool(forKey: Self.welcomedKey) || demoFlag
@@ -237,7 +239,7 @@ final class AppModel {
         }
         tableRuns = runBook.all
         rule = ruleBook.rule
-        learnedRoutines = routineBook.all
+        refreshLearnedRoutines()
         ownRules = ownRuleBook.all
         actions = ActionService(target: ReminderTarget(store: store), book: book)
         driver = PillDriver(actions: actions) { [weak self] action, offer in
@@ -262,7 +264,9 @@ final class AppModel {
             if self.teach.ownsPill { self.teach.cancelVoice(); self.teach.waveOff(); return }
             switch self.owner {
             case .demo(let demo): demo.waveOff()
-            case .table: self.tableRoutine.waveOff()
+            case .table:
+                if self.tableRoutine.candidate != nil { self.tableRoutine.declineSave() }
+                else { self.tableRoutine.waveOff() }
             case .tell: self.stopTelling()
             case .machine: self.driver.send(.waveOff)
             }
@@ -400,14 +404,13 @@ final class AppModel {
         input.listenAfterOffers = listenAfterOffers
         tableRoutine.input = input
         let rules = ruleBook, routines = routineBook, own = ownRuleBook
-        tableRoutine.keepLimit = { rules.keep($0) }
         tableRoutine.interpret = { [weak self] said, preview in
             guard let api = await self?.modelAPI else { return nil }
             return await api.tableChange(said, in: preview, today: DayDate(date: Date()))
         }
         tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments)
                                   ?? documentFiles.map(DocumentSource.make) ?? NumbersSource.make(),
-                              trail: trail, routine: tableRoutine, limit: { rules.limit }, names: { own.names }, isOff: { routines.isOff($0) })
+                              trail: trail, routine: tableRoutine, limit: { rules.limit }, names: { own.names }, isOff: { $0.fromRoutine == nil && routines.isOff($0) })
         connectTables()
         tell.onChange = { [weak self] look in self?.tellChanged(look) }
         tell.onTold = { [weak self] words in self?.tellEti(words) }
@@ -870,7 +873,7 @@ final class AppModel {
         if tableStage != before || said != tableSaid {
             tableSaid = said
             // A quiet line can name a column of the person's table, so it is not logged.
-            Log.write("table \(tableStage) <\(tableStage == .nudge ? "" : said ?? "")>")
+            Log.write("table \(tableStage) <\(tableStage == .nudge || tableStage == .note ? "" : said ?? "")>")
         }
         guard let look else {
             // Over: back to whatever the real machine shows (usually nothing).
@@ -1006,7 +1009,7 @@ final class AppModel {
         tableRoutine.bringFront = spec == nil ? { await TableRoutine.bringNumbersFront() } : { true }
         let rules = ruleBook, routines = routineBook, own = ownRuleBook
         tables = TableWatcher(source: spec.map(DocumentSource.make) ?? NumbersSource.make(), trail: trail, routine: tableRoutine,
-                              limit: { rules.limit }, names: { own.names }, isOff: { routines.isOff($0) })
+                              limit: { rules.limit }, names: { own.names }, isOff: { $0.fromRoutine == nil && routines.isOff($0) })
         connectTables()
         Log.write(spec == nil ? "documents: back to Numbers" : "documents: \(spec!.sources.count) source file(s)")
         syncTables()
@@ -1031,9 +1034,11 @@ final class AppModel {
                 do { try runBook.put(record) } catch { Log.write("table runs: not saved, \(type(of: error))") }
                 tableRuns = runBook.all
             }
-            if taughtBy != kept.id, !kept.run.isKnown, record.outcome != .working, !kept.undone {
+            // Numbers asks explicitly. Declining Save must not create another learned item.
+            if taughtBy != kept.id, !kept.run.isKnown, record.outcome == .done, !kept.undone,
+               !record.document.lowercased().hasSuffix(".numbers") {
                 taughtBy = kept.id
-                if routineBook.learn(kept.run) { learnedRoutines = routineBook.all }
+                if routineBook.learn(kept.run) { refreshLearnedRoutines() }
             }
         }
         if tableRoutine.stage == .review, let asked = tableRoutine.latest {
@@ -1070,16 +1075,26 @@ final class AppModel {
         }
     }
 
+    private func refreshLearnedRoutines() {
+        let named = Set(savedNumbers.map(\.learnedID))
+        learnedRoutines = routineBook.all.filter { !named.contains($0.id) }
+    }
+
     private func reloadSavedNumbers() {
         savedNumbers = savedBook.all
+        refreshLearnedRoutines()
         globalRules = savedBook.everywhere
         localRuleSets = savedBook.unsaved
         routineError = nil
     }
 
     func removeSavedNumbers(_ id: String) {
+        guard let item = savedNumbers.first(where: { $0.id == id }) else { return }
         guard savedBook.remove(id) else { routineError = "Could not remove this routine."; return }
+        let duplicate = routineBook.all.contains { $0.id == item.learnedID }
+        let removed = !duplicate || routineBook.forget(item.learnedID)
         reloadSavedNumbers()
+        if !removed { routineError = "Routine removed. The older learned entry could not be removed." }
         tableRoutine.savedRulesChanged()
     }
 
@@ -1096,7 +1111,7 @@ final class AppModel {
 
     func setLearned(_ routine: LearnedRoutine, on: Bool) {
         guard routineBook.set(routine.id, on: on) else { return Log.write("learned routine: not saved") }
-        learnedRoutines = routineBook.all
+        refreshLearnedRoutines()
         Log.write("learned routine \(on ? "on" : "off")")
         // An offer for these tables leaves the pill. Nothing was written.
         if !on, tableRoutine.stage == .review, let asked = tableRoutine.latest?.run,
@@ -1105,7 +1120,7 @@ final class AppModel {
 
     func forgetLearned(_ routine: LearnedRoutine) {
         guard routineBook.forget(routine.id) else { return Log.write("learned routine: not saved") }
-        learnedRoutines = routineBook.all
+        refreshLearnedRoutines()
         Log.write("learned routine forgotten")
     }
 

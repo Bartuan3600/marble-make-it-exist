@@ -24,6 +24,10 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/Pip"
 cp "$here/Resources/Info.plist" "$app/Contents/Info.plist"
+# Rehearsal only. A distribution build must never acquire this default.
+if [ "${ETC_HACKATHON_VOICE:-0}" = 1 ] && [ "${ETC_RELEASE:-0}" != 1 ]; then
+    /usr/libexec/PlistBuddy -c "Add :EtcHackathonVoice bool true" "$app/Contents/Info.plist"
+fi
 mkdir -p "$app/Contents/Resources/logos"
 cp "$here"/Resources/logos/*.png "$app/Contents/Resources/logos/"
 
