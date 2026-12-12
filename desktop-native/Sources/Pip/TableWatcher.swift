@@ -64,6 +64,10 @@ final class TableWatcher {
     /// Work Eti recognises from the last minute. It comes before learning from a typed row.
     private let known: KnownWork
     private var hasOpenTable = false
+    /// What became of work the person told Eti to do. true: it is offered now. false: nothing is left to fill in.
+    var onTold: (Bool) -> Void = { _ in }
+    /// The person is speaking to Eti right now. An offer would cut them off, so it waits.
+    var isSpokenTo: () -> Bool = { false }
 
     init(source: TableSource, trail: ActivityTrail, routine: TableRoutine, limit: @escaping @Sendable () -> AmountLimit?,
          names: @escaping @Sendable () -> [String], isOff: @escaping @Sendable (TableRun) -> Bool) {
@@ -84,9 +88,20 @@ final class TableWatcher {
         task = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.tick()
-                try? await Task.sleep(for: .seconds(Self.interval))
+                let waits = self?.known.wanted != nil
+                try? await Task.sleep(for: .seconds(waits ? 0.3 : Self.interval))
             }
         }
+    }
+
+    /// The person told Eti to do this. It is offered as soon as its table is in front. nil: no longer.
+    func tell(_ work: SpokenWork?) { known.want(work) }
+    func hasTable(for process: KnownProcess) -> Bool { known.hasTable(for: process) }
+    /// The Numbers document with that table, as it was last in front. It may be closed by now.
+    func file(for process: KnownProcess) -> String? {
+        guard let path = place?.path, path.hasSuffix(".numbers"), hasTable(for: process),
+              FileManager.default.fileExists(atPath: path) else { return nil }
+        return path
     }
 
     /// Pause Watching: forget the tables and any review that is only an offer. A run in progress finishes.
@@ -112,7 +127,7 @@ final class TableWatcher {
     }
 
     private func tick() async {
-        guard !routine.isBusy else { return }
+        guard !routine.isBusy, !isSpokenTo() else { return }
         guard source.isActive() else {
             // The person looked away (to read the pill, a message, Terminal). The offer stays:
             // a yes brings Numbers back to the front first, and the engine checks the exact
@@ -123,7 +138,7 @@ final class TableWatcher {
         lostFront = false
         let locate = source.locate
         let found = await Task.detached { locate() }.value
-        guard !Task.isCancelled, !routine.isBusy else { return }
+        guard !Task.isCancelled, !routine.isBusy, !isSpokenTo() else { return }
         if found != place || (watches.isEmpty && !hasOpenTable && Date().timeIntervalSince(lastClassified) > 5) {
             await settle(on: found)
             return
@@ -135,6 +150,14 @@ final class TableWatcher {
             if let review = await work.batch.observe(), review.phase == .review {
                 Log.write("tables: known work, review of \(review.preview.rows.count) row(s)")
                 routine.offer(review, from: work.batch, as: work)
+                if work.wasTold, routine.batch === work.batch {
+                    known.want(nil)
+                    onTold(true)
+                    if let change = work.change { routine.change(change) }
+                }
+            } else if work.wasTold {
+                known.want(nil)
+                onTold(false)
             }
         }
         for watch in watches where routine.plan == nil {

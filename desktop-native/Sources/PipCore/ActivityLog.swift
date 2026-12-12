@@ -132,3 +132,8 @@ public enum OpenedPDF {
         return String(text.prefix(maxCharacters))
     }
 }
+
+public extension ActivitySignal {
+    /// A document Eti could read, of any kind.
+    var isDocument: Bool { if case .document = what { true } else { false } }
+}

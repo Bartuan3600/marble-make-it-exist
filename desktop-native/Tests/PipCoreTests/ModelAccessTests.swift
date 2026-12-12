@@ -100,7 +100,7 @@ final class ModelAccessTests: XCTestCase {
         let reply = await batch.respond(to: note, today: day, interpret: { _, _ in XCTFail("asked"); return nil })
         guard case .review(let shorter) = reply else { return XCTFail("\(reply)") }
         XCTAssertEqual(shorter.preview.rows.count, 2)
-        guard case .review(let asked) = try await say("leave out Birch", batch, shorter, nil) else { return XCTFail() }
+        guard case .review(let asked) = try await say("leave out the odd one", batch, shorter, nil) else { return XCTFail() }
         XCTAssertTrue(asked.needsClarification)
     }
 

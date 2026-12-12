@@ -41,7 +41,7 @@ final class PillScene {
 /// Sizes from the design files (Main.dc.html, Motion.dc.html). Colours and timing: Theme.
 enum PillMetrics {
     /// Room for the dog, the widest pill and the tallest card (three items with their values, the why lines).
-    static let panelSize = CGSize(width: 560, height: 360)
+    static let panelSize = CGSize(width: 600, height: 360)
     static let dogSize: CGFloat = 84
     static let dogRest: CGFloat = 26      // translateY while visible: ear tips level with the pill's top, chin below the edge
     static let dogHidden: CGFloat = 90
@@ -423,7 +423,7 @@ struct MicChip: View {
                 case .settling:
                     LevelWave(level: 0, startedAt: started, endsAt: nil, live: false)
                 case .talk:
-                    Text(PillKey.speak.label).font(.system(size: 13, weight: .semibold))
+                    Text(PillKey.talkLabel).font(.system(size: 13, weight: .semibold))
                 case .none:
                     EmptyView()
                 }
@@ -490,7 +490,7 @@ struct MicChip: View {
         case .settling:
             return ("Microphone is off", "")
         case .talk, .none:
-            return ("Microphone is off. Hold to talk", "Hold \(PillKey.speak.spoken), speak, and let go.")
+            return ("Microphone is off. Hold to talk", "Hold \(PillKey.talkLabel) or \(PillKey.speak.spoken), speak, and let go.")
         }
     }
 }

@@ -96,6 +96,8 @@ final class AppModel {
             UserDefaults.standard.set(watching, forKey: "watching")
             watching ? startBackend() : pauseBackend()
             syncTables()
+            if !watching { stopTelling() }
+            listenForTalkKey()
             watching ? pill.greet() : pill.sayGoodbye()
         }
     }
@@ -111,6 +113,15 @@ final class AppModel {
         }
     }
 
+    /// Held in any app to tell Eti what to do (TalkKey.swift).
+    var talkKey: TalkKeyChoice = .saved {
+        didSet {
+            guard talkKey != oldValue else { return }
+            UserDefaults.standard.set(talkKey.rawValue, forKey: TalkKeyChoice.defaultsKey)
+            listenForTalkKey()
+        }
+    }
+
     /// Ask OpenAI when the rules are not enough. The key is in the Keychain.
     var usesOpenAI: Bool { didSet { if usesOpenAI != oldValue { modelsChanged() } } }
     private(set) var hasOpenAIKey = KeyStore.exists
@@ -123,7 +134,7 @@ final class AppModel {
     let paths = AppPaths()
     let today: String?   // PIP_TODAY passed through to the server, if set
     /// The table review or the routine demo is on screen and may use the microphone.
-    var teachMicBusy: Bool { tableRoutine.isOnScreen || routineOnScreen != nil }
+    var teachMicBusy: Bool { tell.isOnScreen || tableRoutine.isOnScreen || routineOnScreen != nil }
 
     /// Teach Eti: record a routine once, then confidence offers, review and self-heal (TeachEtiState.swift).
     let teach = TeachEtiModel()
@@ -148,6 +159,11 @@ final class AppModel {
     @ObservationIgnored private let trail = ActivityTrail()
     /// Voice for the reminder offer (OfferVoice.swift).
     @ObservationIgnored private let mailVoice = MailVoice(input: OfferInput(voice: MacVoice()))
+    /// Telling Eti what to do while nothing is offered (TellEti.swift).
+    @ObservationIgnored private let tell = TellEti(input: OfferInput(voice: MacVoice()))
+    @ObservationIgnored private let heldKey = TalkKey()
+    /// Who got the press of the talk key. The release goes to the same one.
+    @ObservationIgnored private var talkingTo: PillOwner?
     @ObservationIgnored private var follower: FeedFollower?
     @ObservationIgnored private var feedClient: FeedClient?
     @ObservationIgnored private var followedPort: Int?
@@ -225,6 +241,7 @@ final class AppModel {
             switch self.owner {
             case .demo(let demo): demo.accept()
             case .table: self.tableRoutine.accept()
+            case .tell: break
             case .machine: self.driver.send(.accept)
             }
         }
@@ -234,6 +251,7 @@ final class AppModel {
             switch self.owner {
             case .demo(let demo): demo.waveOff()
             case .table: self.tableRoutine.waveOff()
+            case .tell: self.stopTelling()
             case .machine: self.driver.send(.waveOff)
             }
         }
@@ -243,6 +261,7 @@ final class AppModel {
             switch self.owner {
             case .demo(let demo): demo.undo()
             case .table: self.tableRoutine.undo()
+            case .tell: break
             case .machine: self.driver.send(.undo)
             }
         }
@@ -252,6 +271,7 @@ final class AppModel {
             switch self.owner {
             case .demo(let demo): demo.hover(inside)
             case .table: self.tableRoutine.hover(inside)
+            case .tell: break
             case .machine: self.driver.send(.hover(inside))
             }
         }
@@ -260,6 +280,7 @@ final class AppModel {
             switch self.owner {
             case .demo(let demo): demo.talk(event)
             case .table: self.tableRoutine.talk(event)
+            case .tell: self.tell.talk(event)
             case .machine: self.mailVoice.talk(event)
             }
         }
@@ -275,6 +296,7 @@ final class AppModel {
                 switch self.owner {
                 case .demo(let demo): demo.talk(pressed ? .press : .release)
                 case .table: self.tableRoutine.talk(pressed ? .press : .release)
+                case .tell: break
                 case .machine: self.mailVoice.talk(pressed ? .press : .release)
                 }
                 return
@@ -299,6 +321,9 @@ final class AppModel {
                 case .speak: break
                 }
                 return
+            case .tell:
+                if key == .waveOff { self.stopTelling() }
+                return
             case .machine:
                 break
             }
@@ -320,7 +345,8 @@ final class AppModel {
         }
         teach.mayStart = { [weak self] in
             guard let self else { return false }
-            return self.routineOnScreen == nil && !self.tableRoutine.isOnScreen && !self.driver.machine.isVisible
+            return self.routineOnScreen == nil && !self.tableRoutine.isOnScreen && !self.tell.isOnScreen
+                && !self.driver.machine.isVisible
         }
         teach.onPill = { [weak self] look, nod in
             guard let self else { return }
@@ -360,6 +386,16 @@ final class AppModel {
         tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments)
                                   ?? documentFiles.map(DocumentSource.make) ?? NumbersSource.make(),
                               trail: trail, routine: tableRoutine, limit: { rules.limit }, names: { own.names }, isOff: { routines.isOff($0) })
+        connectTables()
+        tell.onChange = { [weak self] look in self?.tellChanged(look) }
+        tell.onTold = { [weak self] words in self?.tellEti(words) }
+        tell.askForMicrophone = { [weak self] in
+            guard let self, Permissions.canAskForVoice else { return false }
+            self.askForMicrophone()
+            return true
+        }
+        heldKey.onTalk = { [weak self] event in self?.talk(event) }
+        listenForTalkKey()
         trail.allows = { [weak self] id in
             if NumbersApp.ids.contains(id) || id == "com.apple.Preview" { return true }
             let name = NSWorkspace.shared.frontmostApplication?.localizedName?.lowercased()
@@ -539,25 +575,27 @@ final class AppModel {
     private enum PillOwner {
         case demo(RoutineDemo)
         case table
+        case tell
         case machine
     }
 
     private var owner: PillOwner {
         if let demo = routineOnScreen { return .demo(demo) }
         if tableRoutine.isOnScreen { return .table }
+        if tell.isOnScreen { return .tell }
         return .machine
     }
 
     private func pillChanged(from before: PillMachine.Phase) {
         guard !teach.ownsPill else { return }
         let machine = driver.machine
-        mailVoice.show(routineOnScreen == nil && !tableRoutine.isOnScreen ? Self.voiceTarget(machine) : nil)
+        mailVoice.show(routineOnScreen == nil && !tableRoutine.isOnScreen && !tell.isOnScreen ? Self.voiceTarget(machine) : nil)
         var look = machine.face.map(PillLook.init)
         if case .offer = machine.phase { look?.voice = mailVoice.face }
         guard machine.phase != before || pill.scene.face != look else { return }
         if machine.phase != before { Log.write("pill \(Self.name(machine.phase))") }
         // The routine demo or a table routine keeps the pill until it is over; then the machine's state is drawn again.
-        guard routineOnScreen == nil, !tableRoutine.isOnScreen else { return }
+        guard routineOnScreen == nil, !tableRoutine.isOnScreen, !tell.isOnScreen else { return }
 
         var nod = false
         if case .offer = before, case .working = machine.phase { nod = true }
@@ -660,6 +698,141 @@ final class AppModel {
         }
     }
 
+    // MARK: Telling Eti what to do
+
+    @ObservationIgnored private var canHearKey = false
+
+    private func listenForTalkKey() {
+        canHearKey = AXIsProcessTrusted()
+        heldKey.watch(watching ? talkKey : .off)
+    }
+
+    /// The talk key, from any app. With an offer on the pill the words answer it. Otherwise they are new work.
+    private func talk(_ event: TalkEvent) {
+        if event == .press {
+            guard watching, !teach.ownsPill else { return }
+            talkingTo = owner
+            switch owner {
+            case .table where tableRoutine.stage != .review:
+                guard !tableRoutine.isBusy else { talkingTo = nil; return }     // Stop is ⌃⎋
+                tableRoutine.waveOff()                                          // a result or a note makes room
+                talkingTo = .tell
+            case .machine where !mailVoice.micAvailable || !driver.machine.keysActive:
+                if case .working = driver.machine.phase { talkingTo = nil; return }
+                talkingTo = .tell
+            default: break
+            }
+            if case .tell = talkingTo { tables?.tell(nil) }
+            Log.write("talk key down")
+        }
+        switch talkingTo {
+        case .demo(let demo): demo.talk(event)
+        case .table: tableRoutine.talk(event)
+        case .tell: tell.talk(event)
+        case .machine: mailVoice.talk(event)
+        case nil: break
+        }
+        if event != .press { talkingTo = nil }
+    }
+
+    private func stopTelling() {
+        tables?.tell(nil)
+        tell.leave()
+    }
+
+    private func tellChanged(_ look: PillLook?) {
+        guard !teach.ownsPill, routineOnScreen == nil, !tableRoutine.isOnScreen else { return }
+        guard let look else { return pillChanged(from: driver.machine.phase) }
+        if pill.scene.face?.text != look.text, look.voice == nil { announce(look.text) }
+        mailVoice.show(nil)
+        pill.show(look, nod: false)
+        setKeys([.waveOff])
+    }
+
+    /// Said on the pill or typed in the window. Finds the work and its table; the offer then comes from the
+    /// table watcher as always. The words are never logged.
+    func tellEti(_ words: String) {
+        guard !teach.ownsPill, routineOnScreen == nil, !tableRoutine.isBusy else { return }
+        if tableRoutine.isOnScreen { tableRoutine.stage == .review ? tableRoutine.withdraw() : tableRoutine.waveOff() }
+        let work = SpokenWork(words)
+        guard let tables, tables.isRunning else { return tell.say("Filling tables is off. Turn it on in Etc.") }
+        guard tableDemo || AXIsProcessTrusted() else { return tell.say("Allow Accessibility in Settings first") }
+        if work.what == .nothing { return stopTelling() }
+        guard work.what != .unknown else {
+            Log.write("told: not known work")
+            return tell.say("I can’t do that yet. Teach me in Etc.")
+        }
+        switch ProcessMatcher.recognise(trail.log.recent(), for: work, now: Date()) {
+        case .nothing:
+            Log.write("told: no document for it")
+            guard case .named(let all) = work.what, let one = all.first else {
+                return tell.say(trail.log.recent().contains(where: \.isDocument) ? "I don’t know this document yet"
+                                                                                 : "Open one of the documents first")
+            }
+            guard all.contains(where: \.canFinish) else { return tell.say(Self.cannot(one)) }
+            tell.say(all.count == 1 ? "Open one of the \(one.items) first" : "Open one of them first")
+        case .unsure(let all):
+            tell.say(all.prefix(2).map(\.items).joined(separator: " or ") + "? Say which")
+        case .known(let match) where !match.process.canFinish:
+            tell.say(Self.cannot(match.process))
+        case .known(let match):
+            Log.write("told: \(match.process.id)")
+            guard let document = match.document else { return }
+            let process = match.process
+            tell.look("Getting the table")
+            Task {
+                // "Log my hours" while a statement is open: not this work, so nothing is offered.
+                let fits = work.names.isEmpty ? true : await Task.detached {
+                    let files = ActivityLog.siblings(of: document)
+                    return (try? ProcessDocuments(process: process, files: files)).map { work.fits($0.reading().rows.map(\.values)) } ?? true
+                }.value
+                guard self.tell.stage == .looking else { return }
+                guard fits else { return self.tell.say("I can’t do that yet. Teach me in Etc.") }
+                await self.bringTable(for: process, as: work)
+            }
+        }
+    }
+
+    private static func cannot(_ process: KnownProcess) -> String { "I know \(process.items), but can’t do them yet" }
+
+    /// The open table, or the one this work went to last time. The person sees where it will be written.
+    private func bringTable(for process: KnownProcess, as work: SpokenWork) async {
+        guard let tables else { return }
+        var patience = 6.0        // the front document, if it has the table
+        let missing = "Open the table for \(process.items) first"
+        // By its path, also when it is open: the front window may be another log by now.
+        if documentFiles == nil, !tableDemo, let path = tables.file(for: process) ?? KnownTables.path(for: process) {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            patience = 15         // Numbers may have to start
+            guard let numbers = NSWorkspace.shared.urlForApplication(withBundleIdentifier: NumbersApp.id),
+                  (try? await NSWorkspace.shared.open([URL(fileURLWithPath: path)], withApplicationAt: numbers,
+                                                      configuration: config)) != nil else { return tell.say(missing) }
+        } else {
+            let runs = !NSRunningApplication.runningApplications(withBundleIdentifier: NumbersApp.id).isEmpty
+            guard tables.hasTable(for: process) || runs, await tableRoutine.bringFront() else { return tell.say(missing) }
+        }
+        guard tell.stage == .looking else { return }
+        tables.tell(work)
+        let waited = Date()
+        while tell.stage == .looking, Date().timeIntervalSince(waited) < patience {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        guard tell.stage == .looking else { return }
+        tables.tell(nil)
+        tell.say(missing)
+    }
+
+    private func connectTables() {
+        tables?.onTold = { [weak self] offered in self?.toldWork(isOffered: offered) }
+        tables?.isSpokenTo = { [weak self] in self?.tell.stage == .listening }
+    }
+
+    private func toldWork(isOffered: Bool) {
+        Log.write("told: \(isOffered ? "offered" : "nothing left to fill in")")
+        if !isOffered, tell.stage == .looking { tell.say("Nothing new to fill in here") }
+    }
+
     // MARK: Table routine
 
     @ObservationIgnored private var tableStage = TableRoutine.Stage.off
@@ -678,10 +851,12 @@ final class AppModel {
         }
         guard let look else {
             // Over: back to whatever the real machine shows (usually nothing).
+            guard !tell.isOnScreen else { return }
             pill.show(driver.machine.face.map(PillLook.init), nod: false)
             setKeys(driver.machine.keysActive ? PillKey.basic : [])
             return
         }
+        tell.leave(quietly: true)                 // the offer is the answer
         pill.show(look, nod: nod)
         setKeys(tableRoutine.keys)
         playTableDemo(look)
@@ -770,6 +945,7 @@ final class AppModel {
     func refreshAccess() {
         reminders = store.access()
         access.accessibility = Permissions.accessibility()
+        if started, AXIsProcessTrusted() != canHearKey { listenForTalkKey() }
         access.reminders = Permissions.reminders(reminders)
         access.microphone = Permissions.microphone()
         opensAtLogin = LoginItem.isOn
@@ -808,6 +984,7 @@ final class AppModel {
         let rules = ruleBook, routines = routineBook, own = ownRuleBook
         tables = TableWatcher(source: spec.map(DocumentSource.make) ?? NumbersSource.make(), trail: trail, routine: tableRoutine,
                               limit: { rules.limit }, names: { own.names }, isOff: { routines.isOff($0) })
+        connectTables()
         Log.write(spec == nil ? "documents: back to Numbers" : "documents: \(spec!.sources.count) source file(s)")
         syncTables()
     }

@@ -324,6 +324,12 @@ final class TableRoutine {
         }
     }
 
+    /// The person said a change together with the work ("log these, but leave out Meridian").
+    func change(_ text: String) {
+        guard stage == .review, let run, let note = Instruction(text, for: .table(run.id)) else { return }
+        instructed(note)
+    }
+
     private func heard(_ status: OfferInput.Status) {
         guard stage == .review, let face = Understood.voice(status, understood) else {
             if voice != nil { voice = nil; publish() }
@@ -524,7 +530,10 @@ final class TableRoutine {
             var look = PillLook(run.face)
             // The engine always carries the why lines; the pill opens them on hover or the why key.
             if stage != .review || !(whyPinned || hovering) { look.why = nil }
-            if stage == .review { look.voice = voice }
+            if stage == .review {
+                look.voice = voice
+                look.changeNeedsYes = true
+            }
             if let plan {
                 look.plan = plan
                 if stage == .review, !run.needsClarification { look.text = "Looks like: \(plan.title)" }

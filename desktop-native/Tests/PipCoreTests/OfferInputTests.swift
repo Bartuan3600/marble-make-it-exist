@@ -626,6 +626,24 @@ final class OfferInputTests: XCTestCase {
         XCTAssertNil(input.status.intent, "Live words never act")
     }
 
+    /// New work is only ever offered on these words. An offer on the pill keeps the strict rule.
+    @MainActor func testUnsureWordsCanStartAnOfferButNeverAnswerOne() async throws {
+        let offer = try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.current)))
+        for target in [ReviewTarget.open(UUID()), offer] {
+            let mic = FakeVoice()
+            let input = OfferInput(voice: mic)
+            var notes = [Instruction]()
+            input.onInstruction = { notes.append($0) }
+            input.show(target)
+            input.press()
+            mic.onPreview?(.partial("Log these"))
+            input.release()
+            mic.completion?(nil)                  // the recognizer was not sure enough
+            XCTAssertEqual(notes.count, target == offer ? 0 : 1)
+            XCTAssertEqual(input.state, target == offer ? .unavailable : .idle)
+        }
+    }
+
     func testConfidenceCountsOnlyWhenTheRecognizerReportsIt() {
         for invalid in [Double.nan, .infinity, -0.5, 1.01] {
             XCTAssertFalse(TranscriptCheck.accepts([0.9, invalid]))

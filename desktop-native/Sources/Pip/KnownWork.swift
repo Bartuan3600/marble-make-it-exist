@@ -16,6 +16,9 @@ final class KnownWork {
         let match: ProcessMatch
         let batch: TableBatch
         let documents: SteadyDocuments
+        /// The person told Eti to do this: a change to make to the offer first. nil: none.
+        var change: String?
+        var wasTold = false
     }
     /// The same work is offered once: the batch keeps a no, a Stop and an Undo. New files make it new work.
     private struct Key: Hashable {
@@ -30,6 +33,8 @@ final class KnownWork {
     private var tables: [OpenTable] = []
     private var batches: [Key: Current] = [:]
     private var told: String?
+    /// What the person told Eti to do. It is offered also when Eti offered it before and got a no.
+    private(set) var wanted: SpokenWork?
 
     init(trail: ActivityTrail, limit: @escaping @Sendable () -> AmountLimit?, names: @escaping @Sendable () -> [String]) {
         self.trail = trail
@@ -39,17 +44,26 @@ final class KnownWork {
 
     func open(_ tables: [OpenTable]) { self.tables = tables }
 
+    func want(_ work: SpokenWork?) { wanted = work }
+
+    /// A table for this work is open.
+    func hasTable(for process: KnownProcess) -> Bool { tables.contains { process.columns(for: $0.headers) != nil } }
+
     func forget() {
         tables = []
         batches = [:]
         told = nil
+        wanted = nil
     }
 
     /// What the last minute looks like, with the open tables. nil: unknown work, or nothing Eti can finish here.
     func recognise() async -> Current? {
         for table in tables { trail.noticeTable(name: table.name, headers: table.headers, bundleID: table.bundleID) }
         let signals = trail.log.recent()
-        let seen = await Task.detached { ProcessMatcher.recognise(signals, now: Date()) }.value
+        let wanted = wanted
+        let seen = await Task.detached {
+            wanted.map { ProcessMatcher.recognise(signals, for: $0, now: Date()) } ?? ProcessMatcher.recognise(signals, now: Date())
+        }.value
         tell(seen)
         guard case .known(let match) = seen, match.process.canFinish, let document = match.document,
               let columns = match.columns, let key = match.process.key,
@@ -58,11 +72,16 @@ final class KnownWork {
         let files = await Task.detached { ActivityLog.siblings(of: document) }.value
         guard let state = try? target.table.read() else { return nil }
         let id = Key(process: process.id, table: [state.documentID, state.sheet, state.table].joined(separator: "\n"), files: files)
-        if let same = batches[id] { return Current(match: match, batch: same.batch, documents: same.documents) }
+        if wanted == nil, let same = batches[id] { return Current(match: match, batch: same.batch, documents: same.documents) }
         guard let documents = SteadyDocuments(process: process, files: files) else { return nil }
         let batch = TableBatch(table: target.table, source: documents, key: key.name, mapping: columns, limit: limit, names: names)
-        let new = Current(match: match, batch: batch, documents: documents)
+        var new = Current(match: match, batch: batch, documents: documents)
         batches[id] = new
+        KnownTables.remember(state.documentID, for: process)
+        if let wanted {
+            new.wasTold = true
+            new.change = await Task.detached { wanted.change(for: documents.reading().rows.map(\.values)) }.value
+        }
         return new
     }
 

@@ -315,6 +315,13 @@ struct SettingsView: View {
                         .toggleStyle(.switch)
                         .tint(Theme.honey)
                 }
+                Line(label: "Talk key", detail: "Hold it in any app, say what to do, let go. The microphone is on only while you hold it.") {
+                    Picker("Talk key", selection: $model.talkKey) {
+                        ForEach(TalkKeyChoice.allCases) { Text($0.label).tag($0) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
                 if model.routineDemo?.script.voice?.micAvailable == true {
                     Line(PillKey.speak.meaning, value: "\(PillKey.speak.label) or the mic chip · Demo",
                          detail: "Hold, speak, let go. \(PillKey.waveOff.label) while holding forgets the words.")
@@ -332,7 +339,7 @@ struct SettingsView: View {
                         QuietButton(title: "Choose folder…") { model.chooseRepo() }
                     }
                 }
-                Text("The keys work only while the pill is on screen. "
+                Text("The talk key works in every app, the other keys only while the pill is on screen. "
                      + (model.usesOpenAI ? "Eti decides on this Mac and asks OpenAI only when its rules are not enough. It "
                         : "Eti decides on this Mac only, ") + "skips password fields, and reads only Numbers, Preview and the apps listed above.")
                     .font(Theme.small()).foregroundStyle(Theme.quietInk).padding(.top, 16)
@@ -348,7 +355,7 @@ struct SettingsView: View {
     /// What the switch does. While `VoiceSetting.previewOnly` is set, also that nothing listens yet.
     private var listenDetail: String {
         let does = "When an offer appears, Eti listens for a few seconds so you can answer by voice. "
-            + "The pill shows a wave for as long as the microphone is on. Off: the microphone is never used."
+            + "The pill shows a wave for as long as the microphone is on. Off: only the talk key turns the microphone on."
         return VoiceSetting.previewOnly ? does + " Not connected yet: only the voice demo uses it." : does
     }
 }

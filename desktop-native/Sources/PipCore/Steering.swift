@@ -4,6 +4,8 @@ import Foundation
 public enum ReviewTarget: Equatable, Sendable {
     case table(TableRun.ID)
     case mail(session: String, offer: String, revision: Int, proposal: String, binding: String, window: String)
+    /// Nothing is offered: the person held the talk key to say what to do. Each press is its own target.
+    case open(UUID)
 
     public init?(snapshot: FeedSnapshot) {
         guard !snapshot.closed, let item = snapshot.current, !snapshot.session.isEmpty,
@@ -99,7 +101,7 @@ public extension TableBatch {
                 guard let review = revise(id, { $0.applying(change, today: today) }) else { return .stale }
                 return .review(review)
             }
-            guard let review = revise(id, { $0.edit(text, today: today) }) else { return .stale }
+            guard let review = revise(id, { $0.edit(text, today: today) ?? $0.named(text) }) else { return .stale }
             return .review(review)
         }
     }

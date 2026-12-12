@@ -229,6 +229,9 @@ public extension LocalVoice {
         }
         let started = voice.begin { [weak self] text in
             guard let self, self.generation == token, self.current == target else { return }
+            // New work is only ever offered, never done, on these words: less sure words are good enough.
+            var text = text
+            if text == nil, case .open = target { text = self.status.heard }
             let valid = self.finalDeadline.map { ContinuousClock.now <= $0 }
                 ?? (automatic && self.state == .listening && ContinuousClock.now <= deadline)
             guard valid, let text, let note = Instruction(text, for: target),
