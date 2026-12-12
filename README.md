@@ -215,7 +215,8 @@ comparison into [Langfuse experiments](docs/langfuse-reference/when-to-speak.md)
 
 <p align="center"><img src="docs/readme/langfuse-dashboard.png" alt="Langfuse dashboard: paid replies left alone rose from 0 to 0.6, requests for an invoice copy from 0 to 1" width="100%"></p>
 
-After the first update, Eti stayed quiet on 3 of 5 "we already paid" replies. The dashboard showed the gap. Today it is 5 of 5.
+After the first update, Eti stayed quiet on 3 of 5 "we already paid" replies. An offline replay found
+the gap and the dashboard tracks it. With today's rules it is 5 of 5.
 
 <p align="center"><img src="docs/readme/langfuse-trace.png" alt="Langfuse trace of a test run: a cell changes during the read-back, then a verified undo" width="80%"></p>
 
