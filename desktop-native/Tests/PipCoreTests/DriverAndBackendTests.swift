@@ -30,7 +30,7 @@ final class DriverTests: XCTestCase {
 
     func testYesGoesToTheFeedFirstThenOneReminderThenDone() async {
         let log = CallLog()
-        let d = driver(answer: .ok(forwarded: true), log: log)
+        let d = driver(answer: Samples.accepted, log: log)
         d.send(.feed(Samples.snapshot(Samples.current)))
         XCTAssertEqual(store.createCalls, 0, "an offer alone never saves anything")
         d.send(.accept)
@@ -49,6 +49,26 @@ final class DriverTests: XCTestCase {
         XCTAssertEqual(book.all.map(\.status), [.undone])
     }
 
+    func testImmediateStopSurvivesASecondAccept() async {
+        let d = driver(answer: Samples.accepted, log: CallLog())
+        d.send(.feed(Samples.snapshot(Samples.current)))
+        d.onChange = { [weak d] previous in
+            if case .offer = previous, case .working(_, 1) = d?.machine.phase {
+                d?.send(.waveOff)
+            }
+        }
+        d.send(.accept)
+        d.send(.accept)
+        await settle(d) {
+            switch $0 {
+            case .failed, .done: return true
+            default: return false
+            }
+        }
+        XCTAssertEqual(d.machine.phase, .failed("Stopped before saving."))
+        XCTAssertEqual(store.createCalls, 0)
+    }
+
     func testStaleAnswerSavesNothing() async {
         let d = driver(answer: .stale, log: CallLog())
         d.send(.feed(Samples.snapshot(Samples.current)))
@@ -65,23 +85,28 @@ final class DriverTests: XCTestCase {
             d.send(.feed(Samples.snapshot(Samples.current)))
             d.send(.accept)
             await settle(d) { if case .failed = $0 { return true } else { return false } }
-            XCTAssertEqual(d.machine.phase, .failed("Pip could not confirm the offer. Nothing was saved."))
+            XCTAssertEqual(d.machine.phase, .failed("Etc. could not confirm the offer. Nothing was saved."))
             XCTAssertEqual(store.createCalls, 0, "\(answer)")
         }
     }
 
-    func testRecordedLocallyOnlyStillSavesAndTheReceiptSaysSo() async {
-        let d = driver(answer: .ok(forwarded: false), log: CallLog())
-        d.send(.feed(Samples.snapshot(Samples.current)))
-        d.send(.accept)
-        await settle(d) { if case .done = $0 { return true } else { return false } }
-        XCTAssertEqual(store.createCalls, 1)
-        XCTAssertEqual(book.all.first?.forwarded, false)
+    func testOnlyTheReviewedOfferCanSave() async {
+        for answer in [FeedAnswer.recorded,
+                       .accepted(offerID: "other", proposalID: offer.proposalID, caseID: offer.caseID),
+                       .accepted(offerID: offer.offerID, proposalID: "other", caseID: offer.caseID),
+                       .accepted(offerID: offer.offerID, proposalID: offer.proposalID, caseID: "INV-999")] {
+            let d = driver(answer: answer, log: CallLog())
+            d.send(.feed(Samples.snapshot(Samples.current)))
+            d.send(.accept)
+            await settle(d) { if case .failed = $0 { return true } else { return false } }
+            XCTAssertEqual(store.createCalls, 0)
+            XCTAssertTrue(book.all.isEmpty)
+        }
     }
 
     func testWaveOffTellsTheFeedAndSavesNothing() async {
         let log = CallLog()
-        let d = driver(answer: .ok(forwarded: true), log: log)
+        let d = driver(answer: Samples.accepted, log: log)
         d.send(.feed(Samples.snapshot(Samples.current)))
         d.send(.waveOff)
         XCTAssertEqual(d.machine.phase, .watching)
@@ -115,7 +140,7 @@ actor CallLog {
 final class BackendTests: XCTestCase {
     func testCheckOutputParsing() {
         XCTAssertEqual(PermissionCheck.parse(Samples.checkAllowed),
-                       PermissionCheck(accessibility: true, responsibleApp: "/Users/someone/Projects/repo/desktop-native/dist/Pip.app"))
+                       PermissionCheck(accessibility: true, responsibleApp: "/Users/someone/Projects/repo/desktop-native/dist/Etc.app"))
         XCTAssertEqual(PermissionCheck.parse(Samples.checkDenied).accessibility, false)
         XCTAssertNil(PermissionCheck.parse("").accessibility, "no line: Pip does not know, and does not assume yes")
         XCTAssertNil(PermissionCheck.parse("Traceback (most recent call last):").accessibility)
@@ -159,12 +184,12 @@ final class BackendTests: XCTestCase {
         let fm = FileManager.default
         try fm.createDirectory(at: root.appendingPathComponent("backend/api"), withIntermediateDirectories: true)
         try fm.createDirectory(at: root.appendingPathComponent("backend/watch"), withIntermediateDirectories: true)
-        try fm.createDirectory(at: root.appendingPathComponent("desktop-native/dist/Pip.app"), withIntermediateDirectories: true)
-        fm.createFile(atPath: root.appendingPathComponent("backend/api/server.py").path, contents: nil)
-        fm.createFile(atPath: root.appendingPathComponent("backend/watch/__main__.py").path, contents: nil)
-        let bundle = root.appendingPathComponent("desktop-native/dist/Pip.app")
+        try fm.createDirectory(at: root.appendingPathComponent("desktop-native/dist/Etc.app"), withIntermediateDirectories: true)
+        XCTAssertTrue(fm.createFile(atPath: root.appendingPathComponent("backend/api/server.py").path, contents: nil))
+        XCTAssertTrue(fm.createFile(atPath: root.appendingPathComponent("backend/watch/__main__.py").path, contents: nil))
+        let bundle = root.appendingPathComponent("desktop-native/dist/Etc.app")
         XCTAssertEqual(RepoLocator.find(env: [:], stored: nil, bundle: bundle)?.path, root.path)
-        let elsewhere = URL(fileURLWithPath: "/Applications/Pip.app")
+        let elsewhere = URL(fileURLWithPath: "/Applications/Etc.app")
         XCTAssertNil(RepoLocator.find(env: [:], stored: nil, bundle: elsewhere))
         XCTAssertEqual(RepoLocator.find(env: ["PIP_REPO_ROOT": root.path], stored: nil, bundle: elsewhere)?.path, root.path)
         XCTAssertEqual(RepoLocator.find(env: [:], stored: root.path, bundle: elsewhere)?.path, root.path)
@@ -197,7 +222,8 @@ final class BackendTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
         let paths = AppPaths(root: root)
         try paths.prepare()
-        FileManager.default.createFile(atPath: paths.diary.path, contents: Data(), attributes: [.posixPermissions: 0o644])
+        XCTAssertTrue(FileManager.default.createFile(atPath: paths.diary.path, contents: Data(),
+                                                     attributes: [.posixPermissions: 0o644]))
         try paths.prepare()
         func mode(_ url: URL) -> Int? { try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int }
         XCTAssertEqual(mode(root), 0o700)

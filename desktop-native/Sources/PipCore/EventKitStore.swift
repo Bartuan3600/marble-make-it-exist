@@ -47,24 +47,15 @@ public final class EventKitReminderStore: ReminderStore, @unchecked Sendable {
         return Self.stored(reminder)
     }
 
-    public func find(title: String, due: DayDate, listID: String) -> [StoredReminder] {
+    public func delete(id: String, matching snapshot: ItemSnapshot) throws {
         lock.lock(); defer { lock.unlock() }
-        guard let list = store.calendar(withIdentifier: listID) else { return [] }
-        let predicate = store.predicateForIncompleteReminders(
-            withDueDateStarting: nil, ending: nil, calendars: [list])
-        let done = DispatchSemaphore(value: 0)
-        var found: [StoredReminder] = []
-        store.fetchReminders(matching: predicate) { reminders in
-            found = (reminders ?? []).map(Self.stored).filter { $0.values.title == title && $0.values.due == due }
-            done.signal()
+        store.reset()
+        guard let reminder = store.calendarItem(withIdentifier: id) as? EKReminder,
+              reminder.calendarItemIdentifier == id, Self.stored(reminder).values.snapshot == snapshot,
+              (reminder.notes ?? "").isEmpty, (reminder.location ?? "").isEmpty, reminder.url == nil,
+              !reminder.hasRecurrenceRules, !reminder.hasAlarms, reminder.priority == 0 else {
+            throw NSError(domain: "Pip", code: 3)
         }
-        _ = done.wait(timeout: .now() + 5)
-        return found
-    }
-
-    public func delete(id: String) throws {
-        lock.lock(); defer { lock.unlock() }
-        guard let reminder = store.calendarItem(withIdentifier: id) as? EKReminder else { return }
         try store.remove(reminder, commit: true)
     }
 

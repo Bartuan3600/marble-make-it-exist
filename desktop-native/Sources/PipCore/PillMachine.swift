@@ -38,11 +38,14 @@ public struct PillOffer: Equatable, Sendable {
     public init?(feed offer: FeedOffer) {
         let p = offer.proposal
         let line = PillText.stripKeyHint(p.pillText)
-        guard !p.proposalID.isEmpty, !line.isEmpty, let due = p.followUpDate else { return nil }
+        guard !offer.offerID.isEmpty, offer.revision > 0, !p.proposalID.isEmpty,
+              !p.caseID.isEmpty, !line.isEmpty, p.kind == "offer", p.decision == "offer",
+              p.actionType.isEmpty || p.actionType == "schedule_followup",
+              p.workflowID.isEmpty || p.workflowID == "invoice-follow-up",
+              !p.requiresSendConfirmation, p.ghostFields.count == 1, let due = p.followUpDate else { return nil }
         self.init(offerID: offer.offerID, revision: offer.revision, proposalID: p.proposalID, caseID: p.caseID,
                   routineName: p.routineName, line: PillText.oneLine(line, limit: 60),
-                  why: PillText.oneLine(p.why), source: PillText.oneLine(p.sourceSummary, limit: 80), due: due,
-                  isQuestion: p.kind == "unsure" || p.decision == "ask_mid_run")
+                  why: PillText.oneLine(p.why), source: PillText.oneLine(p.sourceSummary, limit: 80), due: due)
     }
 
     /// The sample offer for `--demo-offer`. Its day is computed, its text says it is a demo.
@@ -65,6 +68,69 @@ public struct WhyCard: Equatable, Sendable {
     public var what: String
     public var reason: String
     public var source: String
+
+    public init(what: String, reason: String, source: String) {
+        self.what = what
+        self.reason = reason
+        self.source = source
+    }
+}
+
+public extension TableBatch {
+    init(table: any TableWriter, source: any TableReader, key: String) {
+        self.init(table: table, source: source, key: key, today: { DayDate(date: Date()).iso })
+    }
+}
+
+public extension TableRun {
+    var face: PillFace {
+        let n = preview.rows.count
+        let count = "\(n) row" + (n == 1 ? "" : "s")
+        let canUndo: PillFace.Accessory = preview.verifiedCount > 0 ? .undo : .none
+        func face(_ text: String, _ mood: PillFace.Mood, _ accessory: PillFace.Accessory,
+                  _ why: WhyCard? = nil) -> PillFace {
+            PillFace(text: text, accessory: accessory, mood: mood, demo: false, why: why,
+                     numbers: preview, clickAccepts: phase == .review && !needsClarification)
+        }
+        switch phase {
+        case .review:
+            if needsClarification { return face("Which rows or date should I use?", .question, .none) }
+            let why = WhyCard(what: "Fill \(count) in \(preview.destination)",
+                              reason: "You just logged \(example) this way.",
+                              source: preview.verifiedRunCount.map { "Learned from \($0) verified runs" } ?? "")
+            return face(n == 1 ? "Same for the last one?" : "Same for the other \(n)?", .offer, .key(yes: true), why)
+        case .working(let i):
+            return face("Row \(i) of \(n)", .working, .progress(step: preview.verifiedCount, of: n))
+        case .done:
+            let elapsed = preview.elapsedMS.map { String(format: " · %.1f s", Double($0) / 1000) } ?? ""
+            return face("\(count) filled" + elapsed, .done, canUndo)
+        case .failed(let i):
+            return face("Stopped at row \(i). Couldn’t verify.", .leaving, canUndo)
+        case .stopped:
+            return face("Stopped after \(preview.verifiedCount) of \(n)", .leaving, canUndo)
+        case .dismissed:
+            return face("OK, won't ask for these today.", .leaving, .none)
+        }
+    }
+}
+
+/// A read-only view of the existing review. No copy of the batch state or write token.
+public struct RoutineFace: Equatable, Sendable {
+    public typealias Item = TablePreview.Row
+    public typealias ItemState = Item.State
+    fileprivate let preview: TablePreview
+    public var items: [Item] { preview.rows }
+    public var destination: String { preview.destination }
+    public var destinationDetail: String { items.map(\.range).joined(separator: ", ") }
+    public var remainingCount: Int { preview.remainingCount }
+    public var verifiedCount: Int { preview.verifiedCount }
+    public var verifiedRunCount: Int? { preview.verifiedRunCount }
+    public var elapsedMS: Int? { preview.elapsedMS }
+    public var learnedFrom: [String] { preview.learnedFrom }
+}
+
+public extension TablePreview.Row {
+    var detail: String { (values + [range]).joined(separator: " · ") }
 }
 
 /// What the pill shows right now. The view draws this and nothing else.
@@ -87,8 +153,28 @@ public struct PillFace: Equatable, Sendable {
     public var mood: Mood
     public var demo: Bool
     public var why: WhyCard?
+    public var numbers: TablePreview? = nil
+    public var routine: RoutineFace? { numbers.map(RoutineFace.init) }
     /// A click on the pill means yes.
     public var clickAccepts: Bool
+
+    /// Once the write is complete the receipt and Undo take over.
+    public var canStop: Bool {
+        guard case .progress(let step, let total) = accessory else { return false }
+        if let numbers { return numbers.remainingCount > 0 }
+        return step < total
+    }
+
+    public init(text: String, accessory: Accessory, mood: Mood, demo: Bool, why: WhyCard? = nil,
+                numbers: TablePreview? = nil, clickAccepts: Bool = false) {
+        self.text = text
+        self.accessory = accessory
+        self.mood = mood
+        self.demo = demo
+        self.why = why
+        self.numbers = numbers
+        self.clickAccepts = clickAccepts
+    }
 }
 
 public enum SaveResult: Equatable, Sendable {
@@ -163,10 +249,10 @@ public struct PillMachine: Sendable {
 
     public var isVisible: Bool { phase != .watching }
 
-    /// Global keys are registered only in this state.
+    /// A working offer still accepts the wave-off key as Stop.
     public var keysActive: Bool {
         if case .offer = phase { return true }
-        return false
+        return face?.canStop == true
     }
 
     public var face: PillFace? {
@@ -245,15 +331,12 @@ public struct PillMachine: Sendable {
 
         case .feedAnswered(let id, let answer):
             guard case .working(let o, 1) = phase, o.offerID == id else { return [] }
-            switch answer {
-            case .ok:
-                phase = .working(o, step: 2)
-                return [.save(o)]
-            case .stale:
-                return fail("That offer ended. Nothing was saved.")
-            case .unknown:
-                return fail("Pip could not confirm the offer. Nothing was saved.")
+            if answer == .stale { return fail("That offer ended. Nothing was saved.") }
+            guard answer.authorizes(o) else {
+                return fail("Etc. could not confirm the offer. Nothing was saved.")
             }
+            phase = .working(o, step: 2)
+            return [.save(o)]
 
         case .progress(let id, let step):
             guard case .working(let o, let now) = phase, o.offerID == id, now >= 2, step > now,
@@ -305,6 +388,12 @@ public struct PillMachine: Sendable {
                 return []
             }
         }
+    }
+
+    /// Park approval immediately. Replayed snapshots of the old offer stay hidden.
+    mutating func retireForCorrection(_ id: String) {
+        remember(id)
+        if case .offer(let o) = phase, o.offerID == id { _ = settle() }
     }
 
     // MARK: Internals

@@ -42,20 +42,18 @@ public protocol ReminderStore: Sendable {
     func create(title: String, due: DayDate, listID: String) throws -> String
     /// A fresh read from the store by identifier. nil: no such reminder.
     func fetch(id: String) -> StoredReminder?
-    /// Open reminders in that list with exactly this title and day.
-    func find(title: String, due: DayDate, listID: String) -> [StoredReminder]
-    func delete(id: String) throws
+    func delete(id: String, matching snapshot: ItemSnapshot) throws
 }
 
 public enum ReminderTitle {
     /// The watcher's default case pattern (backend/watch/core.py DEFAULT_CASE_REGEX), anchored.
-    private static let caseID = try! NSRegularExpression(pattern: #"^[A-Z]{1,5}-\d{2,6}$"#)
+    private static let caseID = try? NSRegularExpression(pattern: #"^[A-Z]{1,5}-[0-9]{2,6}\z"#)
 
     /// A fixed template plus the case id from the offer: "Follow up INV-204".
     /// Nothing from the mail is ever copied in; an id that is not a plain case id is left out.
     public static func make(caseID id: String) -> String {
         let range = NSRange(id.startIndex..., in: id)
-        return caseID.firstMatch(in: id, range: range) != nil ? "Follow up \(id)" : "Follow up"
+        return caseID?.firstMatch(in: id, range: range) != nil ? "Follow up \(id)" : "Follow up"
     }
 }
 
@@ -92,11 +90,7 @@ public struct ReminderTarget: ActionTarget {
 
     public func read(id: String) -> StoredItem? { store.fetch(id: id)?.item }
 
-    public func find(_ snapshot: ItemSnapshot) -> [StoredItem] {
-        guard let title = snapshot["title"], let list = snapshot["list"],
-              let due = snapshot["due"].flatMap({ DayDate(iso: $0) }) else { return [] }
-        return store.find(title: title, due: due, listID: list).map(\.item)
+    public func delete(id: String, matching snapshot: ItemSnapshot) throws {
+        try store.delete(id: id, matching: snapshot)
     }
-
-    public func delete(id: String) throws { try store.delete(id: id) }
 }

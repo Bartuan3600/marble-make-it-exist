@@ -34,6 +34,7 @@ from backend.watch.offers import (
     Notifier,
     OfferBoard,
     OutcomePoster,
+    reminder_approval,
 )
 
 OFF_MSG = "Pip watch is OFF. Start it with --on or PIP_WATCH=1 (see backend/watch/README.md)."
@@ -148,6 +149,12 @@ def main(
     poster = HttpPoster(base_url)
     board = (OfferBoard(max_age_s=args.offer_max_age_s, log=log, cancel=poster.cancel)
              if args.feed_port is not None else None)
+    if board and env.get("PIP_REMINDER_TOKEN"):
+        try:
+            board.approve_reminder = reminder_approval(base_url, env["PIP_REMINDER_TOKEN"], config.session_id)
+        except ValueError as exc:
+            log(f"Pip watch: {exc}")
+            return 2
     notifier = None
     if args.notify:
         notifier = Notifier(run=notify_run or subprocess.run, gap_s=args.notify_gap_s, log=log)

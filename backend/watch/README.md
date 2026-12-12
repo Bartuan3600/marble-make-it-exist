@@ -5,6 +5,9 @@ Python 3.9 stdlib plus macOS tools (`lsappinfo`, `screencapture`, `sips`). No UI
 
 ## Run
 
+For the opt-in Apple Mail demo, see [verified Reminders](REMINDERS.md).
+The default watcher records feedback only.
+
 ```bash
 python3 -m backend.watch                                   # OFF: prints how to turn it on
 python3 -m backend.watch --check                           # which permissions this launcher really has
@@ -55,10 +58,9 @@ at the notice. At most one is **current** (its window is in front and you are no
   the feed's `parked` list (newest first, at most 5).
 - Coming back to that window, or stopping typing, re-reads the window once. Same text: the offer
   is current again, with no new model call and no second notification. Changed text: it ends.
-- While an offer is current, its window is re-read once after each mouse or key input has
-  settled (600 ms). If a click shows other content (another case in the same window and title),
-  the offer ends at once: its revision gets `409`, even inside the notice cooldown. This sends no
-  extra notice. The cooldown still decides when the next one may go out.
+- A click may load a different message under the same title. The watcher checks the text after
+  input settles (600 ms) and when it reads again at the pause threshold. Changed text ends the
+  old offer even during the notice cooldown. No extra notice is sent.
 - When the contents change, an offer expires or the feed closes, the watcher also posts the
   proposal ID to the local `/api/v1/cancel` endpoint. A failed cancellation logs only the error
   type. The feed still refuses the old revision. The API must be reachable to revoke its ID.
@@ -106,7 +108,8 @@ as soon as `revision > after` (long-poll). A different `session` answers at once
 every change (publish, park, un-park, end); an offer's own `revision` is fixed at publish.
 
 `POST /v1/act` with `{"action": "accept" | "dismiss", "offer_id": "...", "revision": <offer revision>}`
-(`waveOff` = `dismiss`, as in the Chrome receiver). Current or parked offers can be answered.
+(`waveOff` = `dismiss`, as in the Chrome receiver). Feedback can target current or parked offers.
+Native Reminder approval requires a current offer and a fresh check of the source message.
 An unknown or ended offer, a wrong revision or a second click is `409 {"error": "stale"}` and is
 not forwarded; a bad body is `400`. A valid answer ends the offer at once and is forwarded,
 before the feed replies, to `POST /api/v1/outcome` (`OutcomeEvent`: this run's `session_id`,

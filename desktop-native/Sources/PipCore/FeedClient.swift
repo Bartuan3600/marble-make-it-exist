@@ -5,6 +5,14 @@ public protocol HTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (status: Int, body: Data)
 }
 
+private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 public struct URLSessionTransport: HTTPTransport {
     private let session: URLSession
 
@@ -15,7 +23,8 @@ public struct URLSessionTransport: HTTPTransport {
         config.urlCache = nil
         config.connectionProxyDictionary = [:]   // loopback only, never through a proxy
         config.timeoutIntervalForRequest = 40
-        session = URLSession(configuration: config)
+        config.urlCredentialStorage = nil
+        session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
     }
 
     public func send(_ request: URLRequest) async throws -> (status: Int, body: Data) {
@@ -54,6 +63,34 @@ public struct FeedClient: Sendable {
         return try FeedSnapshot.decode(body)
     }
 
+    /// Correction receipts are deliberately distinct from approval receipts.
+    func steer(_ note: String?, id: String, revision: Int) async -> SteeringReply {
+        struct Response: Decodable {
+            let mode: String
+            let offer_id: String
+            let revision: Int?
+            let forwarded: Bool?
+        }
+        let action = note == nil ? "dismiss" : "note"
+        var body: [String: Any] = ["action": action, "offer_id": id, "revision": revision]
+        body["user_note"] = note
+        var request = URLRequest(url: base.appendingPathComponent("v1/act"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 10
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        do {
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let (status, data) = try await http.send(request)
+            if status == 409 { return .stale }
+            let result = try JSONDecoder().decode(Response.self, from: data)
+            guard result.offer_id == id else { return .unavailable }
+            if note == nil, status == 200, result.mode == "dismissed" { return .stopped }
+            if note != nil, status == 202, result.mode == "pending", result.revision == revision,
+               result.forwarded != true { return .pending }
+        } catch { return .unavailable }
+        return .unavailable
+    }
+
     /// `POST /v1/act` with the exact offer id and the revision it was published at.
     /// Never throws: a failed or unreadable answer is `.unknown`, which callers treat as "not confirmed".
     public func act(_ action: FeedAction, offerID: String, revision: Int) async -> FeedAnswer {
@@ -65,7 +102,11 @@ public struct FeedClient: Sendable {
         request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         do {
             let (status, body) = try await http.send(request)
-            return FeedAnswer.from(status: status, body: body)
+            let result = FeedAnswer.from(status: status, body: body)
+            if case .accepted(let echoed, _, _) = result, action != .accept || echoed != offerID {
+                return .unknown("unexpected reply")
+            }
+            return result
         } catch {
             return .unknown((error as? URLError)?.code == .timedOut ? "timeout" : "no connection")
         }

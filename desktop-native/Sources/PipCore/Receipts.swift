@@ -18,6 +18,10 @@ public struct Receipt: Codable, Equatable, Identifiable, Sendable {
     /// Later proposals for the same thing that were answered by this receipt instead of a second item.
     public var alsoProposals: [String]
     public var offerID: String
+    // Optional so local-only receipts from earlier builds remain readable.
+    public var offerRevision: Int?
+    public var elapsedMS: Int?
+    var pendingReport: NativeReminderAPI.Kind?
     public var caseID: String
     public var demo: Bool
     /// Which action made it ("reminder"; later "calendar-event", "mail-draft", ...).
@@ -117,15 +121,17 @@ public final class ReceiptBook: @unchecked Sendable {
     /// Insert or replace by the original proposal id, then write the file. Throws if the write fails.
     public func put(_ receipt: Receipt) throws {
         lock.lock(); defer { lock.unlock() }
-        if let i = items.firstIndex(where: { $0.proposalID == receipt.proposalID }) {
-            items[i] = receipt
+        var updated = items
+        if let i = updated.firstIndex(where: { $0.proposalID == receipt.proposalID }) {
+            updated[i] = receipt
         } else {
-            items.append(receipt)
+            updated.append(receipt)
         }
-        try write()
+        try write(updated)
+        items = updated
     }
 
-    private func write() throws {
+    private func write(_ items: [Receipt]) throws {
         guard let url else { return }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601

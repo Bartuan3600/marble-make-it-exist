@@ -67,6 +67,7 @@ REASON_TEXT = {
     "idle_below_threshold": "waiting for a pause",
     "case_waved_off": "you waved this case off",
     "no_readable_text": "cannot read this screen",
+    "wrong_case": "the reply names a different invoice",
     "unknown_workflow": "no routine for this screen",
     "reply_not_visible": "reply not open yet",
     "facts_not_visible": "facts not on screen",
@@ -501,6 +502,18 @@ class RecallEngine:
             if not text.strip():
                 return self._silent(event, "no_readable_text")
             event["visible_text"] = text
+        card = self._match_card(event, meta, today)
+        if card and (card.get("limits") or {}).get("screen_flag") == "reply_visible":
+            # A quoted thread must neither supply a promise nor veto the customer's latest reply.
+            text = cardlib.latest_reply(text)
+            event["visible_text"] = text
+            # The Mail window title and its visible reply can belong to different invoices.
+            # Do not let the title win a conflict or use a quoted message to disambiguate.
+            pattern = card["where"].get("case_id_pattern")
+            if surface == "desktop" and pattern and any(
+                m[0].casefold() != case_id.casefold() for m in re.finditer(pattern, text, re.I)
+            ):
+                return self._silent(event, "wrong_case", card)
         if text.strip() and case_id:
             try:  # for suggested routines: what was on screen when the person acted (memory only)
                 self.diary.remember_screen(str(event.get("session_id") or ""), case_id, {
@@ -508,7 +521,6 @@ class RecallEngine:
             except Exception:
                 pass
 
-        card = self._match_card(event, meta, today)
         if card is None:
             return self._silent(event, "unknown_workflow")
         meta.update(routine_id=card["id"], routine_version=self._effective_version(card), routine_title=card["title"])
@@ -1157,6 +1169,9 @@ class RecallEngine:
             body = render(action.get("template"), values) or ""
             if values["case_id"] and values["case_id"] not in body:
                 body = render(DEFAULT_DRAFT, values) or ""
+            # A desktop case title comes from the window. It is not a recipient name.
+            if event.get("surface") == "desktop" or values["case_title"] == values["case_id"]:
+                body = body.replace("Hi " + values["case_title"] + ",", "Hello,", 1)
             extra = list(note.draft_add) if note is not None else [
                 notelib._sentence((i.get("change") or {}).get("value")) for i in learned
                 if (i.get("change") or {}).get("field") == "draft_add"]

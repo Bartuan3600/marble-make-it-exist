@@ -46,11 +46,12 @@ DAY_MONTH_RE = re.compile(
 # "December 11", "Dec 11th, 2026"
 MONTH_DAY_RE = re.compile(r"\b" + _MONTH + r"\s+" + _DAY + r"\b" + _YEAR, re.I)
 ISO_RE = re.compile(r"\b(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})\b")
+SLASH_RE = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})/(\d{4}|\d{2})(?![\d/])")
 # bare weekday without a day number: "on Friday", "next Tuesday"
 BARE_WEEKDAY_RE = re.compile(
     r"\b(?:(?P<qual>this|next|on|by|coming)\s+)?(?P<wd>" + _WEEKDAY_FULL + r")\b", re.I
 )
-RELATIVE_RE = re.compile(r"\b(?P<rel>today|tomorrow)\b", re.I)
+RELATIVE_RE = re.compile(r"\b(?:(?P<week>a|one|1)\s+week\s+from\s+)?(?P<rel>today|tomorrow)\b", re.I)
 # "the 22nd" with no month (#101): the month is implied only when exactly one such day falls in the
 # next IMPLIED_WINDOW_DAYS days (today included); otherwise the reply names no day code can pin down.
 ORDINAL_RE = re.compile(
@@ -107,6 +108,20 @@ def _concrete(text: str, today: date) -> list:
         except ValueError:
             continue
         out.append(DateMatch(value, m.start(), m.end(), "iso"))
+    for m in SLASH_RE.finditer(text):
+        a, b, year = map(int, m.groups())
+        # Mail crosses locales. Only accept a unique reading, never guess 03/04.
+        if a != b and a <= 12 and b <= 12:
+            continue
+        if len(m[3]) == 2:
+            if year != today.year % 100:
+                continue
+            year = today.year
+        try:
+            value = date(year, min(a, b), max(a, b))
+        except ValueError:
+            continue
+        out.append(DateMatch(value, m.start(), m.end(), "explicit"))
     for m in ORDINAL_RE.finditer(text):
         if any(c.start <= m.start("day") < c.end for c in out):
             continue  # already part of an explicit date
@@ -120,7 +135,7 @@ def _loose(text: str, today: date) -> list:
     """Days without a day number: today / tomorrow / (next) Friday."""
     out: list = []
     for m in RELATIVE_RE.finditer(text):
-        offset = 0 if m.group("rel").lower() == "today" else 1
+        offset = int(m.group("rel").lower() == "tomorrow") + (7 if m.group("week") else 0)
         out.append(DateMatch(today + timedelta(days=offset), m.start(), m.end(), "relative"))
     for m in BARE_WEEKDAY_RE.finditer(text):
         target = WEEKDAYS[m.group("wd").lower()]

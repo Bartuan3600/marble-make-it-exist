@@ -73,18 +73,38 @@ final class FeedDecodingTests: XCTestCase {
         XCTAssertEqual(DayDate(iso: "2026-12-12")?.nextWorkday.iso, "2026-12-14")   // Saturday -> Monday
     }
 
-    func testUnsureOrConfirmOffersAreQuestions() {
-        var feed = Samples.snapshot(Samples.current).current!
-        feed.proposal.kind = "unsure"
-        XCTAssertEqual(PillOffer(feed: feed)?.isQuestion, true)
-        feed.proposal.kind = "offer"
+    func testOnlyOneDefiniteFollowUpIsAnExecutableReminder() {
+        let original = Samples.snapshot(Samples.current).current!
+        for kind in ["unsure", "repeat_offer", ""] {
+            var feed = original
+            feed.proposal.kind = kind
+            XCTAssertNil(PillOffer(feed: feed))
+        }
+        var feed = original
         feed.proposal.decision = "ask_mid_run"
-        XCTAssertEqual(PillOffer(feed: feed)?.isQuestion, true)
+        XCTAssertNil(PillOffer(feed: feed))
+        feed = original
+        feed.proposal.ghostFields += original.proposal.ghostFields
+        XCTAssertNil(PillOffer(feed: feed))
+        feed = original
+        feed.proposal.requiresSendConfirmation = true
+        XCTAssertNil(PillOffer(feed: feed))
+        feed = original
+        feed.proposal.caseID = ""
+        XCTAssertNil(PillOffer(feed: feed))
+    }
+
+    func testNoApprovalFromMalformedSuccessOrDismissal() {
+        for (old, new) in [(#""ok": true"#, #""ok": 1"#), (#""forwarded": true"#, #""forwarded": 1"#),
+                           ("accepted", "dismissed"), ("accepted", "unknown"), ("INV-204", "")] {
+            let data = Data(Samples.actForwarded.replacingOccurrences(of: old, with: new).utf8)
+            if case .accepted = FeedAnswer.from(status: 200, body: data) { XCTFail(old) }
+        }
     }
 
     func testActAnswers() {
-        XCTAssertEqual(FeedAnswer.from(status: 200, body: Data(Samples.actForwarded.utf8)), .ok(forwarded: true))
-        XCTAssertEqual(FeedAnswer.from(status: 200, body: Data(Samples.actLocalOnly.utf8)), .ok(forwarded: false))
+        XCTAssertEqual(FeedAnswer.from(status: 200, body: Data(Samples.actForwarded.utf8)), Samples.accepted)
+        XCTAssertEqual(FeedAnswer.from(status: 200, body: Data(Samples.actLocalOnly.utf8)), .recorded)
         XCTAssertEqual(FeedAnswer.from(status: 409, body: Data(Samples.actStale.utf8)), .stale)
         XCTAssertEqual(FeedAnswer.from(status: 502, body: Data(Samples.actRejected.utf8)), .unknown("HTTP 502"))
         XCTAssertEqual(FeedAnswer.from(status: 200, body: Data("<html>".utf8)), .unknown("unexpected reply"))
@@ -113,7 +133,7 @@ final class FeedDecodingTests: XCTestCase {
         let http = FakeHTTP(replies: [(200, Samples.actForwarded), (409, Samples.actStale)])
         let client = FeedClient(port: 8765, http: http)
         let first = await client.act(.accept, offerID: "offer-999cfe87710f", revision: 1)
-        XCTAssertEqual(first, .ok(forwarded: true))
+        XCTAssertEqual(first, Samples.accepted)
         let request = http.requests[0]
         XCTAssertEqual(request.url?.absoluteString, "http://127.0.0.1:8765/v1/act")
         XCTAssertEqual(request.httpMethod, "POST")

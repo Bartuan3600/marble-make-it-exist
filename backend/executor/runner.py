@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import re
 import threading
 import time
 import uuid
@@ -113,6 +114,9 @@ class ExecutorRunner:
         self.cua_slot = threading.Lock()
         self.replay_enabled = os.getenv("PIP_REPLAY_VERIFIED") == "1"
         self.verified_steps = {}
+        self.reminder_token = os.environ.get("PIP_REMINDER_TOKEN", "")
+        if self.reminder_token and not re.fullmatch(r"[a-fA-F0-9]{64}", self.reminder_token):
+            raise ValueError("PIP_REMINDER_TOKEN must be 32 random bytes encoded in hex")
         self.offers = {}
         self.feedback = {}  # One feedback history per tab, even after its approval has been consumed.
         self.current = {}
@@ -190,6 +194,9 @@ class ExecutorRunner:
             self.feedback.pop(previous, None)
             self.progress.pop(previous, None)
             self.frames.notify_all()
+            if (self.reminder_token and event["surface"] == "desktop"
+                    and self.recall.diary.reminder_pending(session, event["case_id"])):
+                return silent_notice(event, "run_in_progress")
             # Only the newest request in a tab may publish an offer. This
             # private marker is never a proposal ID or an approval token.
             marker = object()
@@ -232,6 +239,11 @@ class ExecutorRunner:
                     "trace_id": self.recall.last_trace_id,
                 }
                 self.feedback[pid] = {"proposal": proposal, "reported": {}}
+                if self._native_reminder(self.offers[pid]):
+                    # The card ships with fictional examples. They are never this person's saves.
+                    n = self.recall.diary.verified_reminders()
+                    source = f"{n} verified Reminder{'s' if n != 1 else ''}" if n else "Invoice examples"
+                    proposal["source_summary"] = re.sub(r"^From \d+ past runs?", source, proposal["source_summary"])
                 if self.invoice and practice_invoice and not advisory:
                     self.invoice.prepare()
                 if self.standby and not self.cua_slot.locked():
@@ -259,6 +271,38 @@ class ExecutorRunner:
                 extra["next_proposal"] = nxt
         feedback["reported"][kind] = (detail, extra)
         return extra
+
+    def _native_reminder(self, offer):
+        return (bool(self.reminder_token) and offer["surface"] == "desktop"
+                and offer["proposal"]["workflow_id"] == "invoice-follow-up"
+                and offer["proposal"]["action_type"] == "schedule_followup")
+
+    def approve_reminder(self, event):
+        """Retire the exact proposal and reserve its date. Approval alone never earns a run."""
+        pid, session = event["proposal_id"], event["session_id"]
+        with self.lock:
+            offer = self.offers.get(pid)
+            if (not offer or self.current.get(session) != pid or offer["session"] != session
+                    or offer["busy"] or offer["advisory"] or not self._native_reminder(offer)):
+                return False
+            proposal = offer["proposal"]
+            if (proposal["case_id"] != event["case_id"] or proposal["decision"] != "offer"
+                    or proposal.get("kind") != "offer" or proposal.get("requires_send_confirmation")):
+                return False
+            try:
+                due, _ = approved_input(proposal, {})
+            except (TypeError, ValueError):
+                return False
+            diary = self.recall.diary
+            source = diary.outcome_offer(session, event["case_id"], pid)
+            if not source or source["proposal_id"] != pid:
+                return False
+            self.recall._log(session, source["case_id"], "reminder_approved", "Apple Reminder approved",
+                             routine_id=source["routine_id"], option_id=source["option_id"],
+                             action_type=source["action_type"], proposal_id=pid,
+                             detail={"offer_id": event["offer_id"], "revision": event["revision"], "due_date": due})
+            self.cancel(pid)
+            return True
 
     def report_outcome(self, event):
         """Record manual feedback. It never approves an action or produces a receipt."""
@@ -290,6 +334,9 @@ class ExecutorRunner:
                     return False
             proposal = feedback["proposal"]
             if proposal["case_id"] != case_id or self.offers.get(current, {}).get("busy"):
+                return False
+            if (kind in ("accepted", "answered", "undone") and current in self.offers
+                    and self._native_reminder(self.offers[current])):
                 return False
             detail = None
             if kind == "edited":
@@ -414,6 +461,8 @@ class ExecutorRunner:
             if not offer or offer["busy"]:
                 return failure("This suggestion has expired or is already running.")
             proposal = offer["proposal"]
+            if self._native_reminder(offer):
+                return failure("Use the Mac companion to save this Reminder.", proposal["case_id"])
             if offer["advisory"]:
                 return failure("Review and approve each suggested case separately.", proposal["case_id"])
             case_id, action = proposal["case_id"], proposal["action_type"]

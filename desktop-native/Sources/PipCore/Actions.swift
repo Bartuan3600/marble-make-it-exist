@@ -42,9 +42,8 @@ public protocol ActionTarget: Sendable {
     func create(_ snapshot: ItemSnapshot) throws -> String
     /// A fresh read by identifier. nil: no such item.
     func read(id: String) -> StoredItem?
-    /// Existing items with exactly these values (to repair a save that was interrupted).
-    func find(_ snapshot: ItemSnapshot) -> [StoredItem]
-    func delete(id: String) throws
+    /// Recheck the item in the store immediately before removing it.
+    func delete(id: String, matching snapshot: ItemSnapshot) throws
 }
 
 public enum SaveOutcome: Equatable, Sendable {
@@ -66,11 +65,11 @@ public enum ActionMessage {
     public static func accessOff(_ app: String) -> String { "\(app) access is off. Nothing was saved." }
     public static func noPlace(_ app: String) -> String { "\(app) has no default list. Nothing was saved." }
     public static func notSaved(_ app: String) -> String { "\(app) did not take it. Nothing was saved." }
-    public static func notVerified(_ app: String) -> String { "Pip could not check it. Look in \(app)." }
+    public static func notVerified(_ app: String) -> String { "Etc. could not check it. Look in \(app)." }
     public static func notDeleted(_ app: String) -> String { "\(app) did not remove it. It is still there." }
     public static func gone(_ app: String) -> String { "It was already gone from \(app)." }
-    public static let cannotDo = "Pip cannot do this one yet. Nothing was saved."
-    public static let receiptFailed = "Pip could not write its receipt. Nothing was saved."
+    public static let cannotDo = "Etc. cannot do this one yet. Nothing was saved."
+    public static let receiptFailed = "Etc. could not write its receipt. Nothing was saved."
     public static let wasUndone = "This one was undone before. Nothing was saved."
     public static let edited = "You changed it, so I left it."
     public static let nothingToUndo = "There is nothing to undo here."
@@ -82,100 +81,120 @@ public enum ActionMessage {
 /// - the same proposal (a retry, a second click, an unknown acknowledgement) never makes a second item
 /// - Undo deletes only what is unchanged since the save; an edited item stays
 /// - one receipt per proposal, written before and after, so it survives a quit
-/// An actor: calls run one at a time, so two saves for one proposal cannot interleave.
+/// Permission and network calls suspend this actor. Keep one mutation in flight across those awaits.
 public actor ActionService {
     private let target: ActionTarget
     private let book: ReceiptBook
     private let now: @Sendable () -> Date
+    private let injectedAPI: NativeReminderAPI?
+    private var busy = false
 
     public init(target: ActionTarget, book: ReceiptBook, now: @escaping @Sendable () -> Date = { Date() }) {
         self.target = target
         self.book = book
         self.now = now
+        self.injectedAPI = nil
     }
 
-    /// Call only after an explicit yes that the feed did not answer as stale.
-    public func save(offer: PillOffer, forwarded: Bool,
+    init(target: ActionTarget, book: ReceiptBook, api: NativeReminderAPI) {
+        self.target = target
+        self.book = book
+        self.now = { Date() }
+        self.injectedAPI = api
+    }
+
+    public func save(offer: PillOffer, forwarded: Bool, started: ContinuousClock.Instant? = nil,
+                     progress: (@Sendable (Int) async -> Void)? = nil) async -> SaveOutcome {
+        await save(offer: offer, forwarded: forwarded, started: started, stopped: { false }, progress: progress)
+    }
+
+    func save(offer: PillOffer, forwarded: Bool, started: ContinuousClock.Instant? = nil,
+              stopped: @Sendable () async -> Bool,
                      progress: (@Sendable (Int) async -> Void)? = nil) async -> SaveOutcome {
         let app = target.appName
+        guard !busy else { return .failed("Etc. is still checking the last change.") }
+        busy = true
+        defer { busy = false }
 
-        // 1. The same proposal again: never create twice.
         if let old = book.find(proposalID: offer.proposalID) {
+            guard old.caseID == offer.caseID, old.demo == offer.isDemo, old.kind == target.kind,
+                  old.saved.isEmpty || old.saved["due"] == offer.due.iso else {
+                return .failed(ActionMessage.cannotDo)
+            }
             switch old.status {
             case .saved, .undoRefused:
-                return .alreadySaved(old)
+                guard let id = old.itemID, matches(old, id: id) else {
+                    return .failed(ActionMessage.notVerified(app))
+                }
+                return .alreadySaved(await deliver(old))
             case .undone:
                 return .failed(ActionMessage.wasUndone)
             case .pending, .failed:
                 if let id = old.itemID {
-                    return await verify(old, id: id, progress: progress)   // created earlier: check it, never create again
+                    return await verify(old, id: id, started: nil, progress: progress)
                 }
-                if old.status == .pending {
-                    switch adopt(old) {
-                    case .one(let adopted, let id): return await verify(adopted, id: id, progress: progress)
-                    case .unclear:
-                        var unclear = old
-                        return fail(&unclear, ActionMessage.notVerified(app))   // never guess, never create a second
-                    case .none: break
-                    }
+                // A crash between save and journaling the ID leaves ownership unknown.
+                // A matching title and day never authorize adoption, deletion or a retry.
+                guard old.saved.isEmpty, old.pendingReport == nil else {
+                    return .failed(ActionMessage.notVerified(app))
                 }
-                // Nothing was created by the earlier try (no access, no list): a new try is fine.
             }
         }
 
-        var receipt = book.find(proposalID: offer.proposalID) ?? Receipt(
-            proposalID: offer.proposalID, offerID: offer.offerID, caseID: offer.caseID, demo: offer.isDemo,
-            kind: target.kind, status: .pending, summary: target.summary(for: offer), forwarded: forwarded, at: now())
-        receipt.forwarded = forwarded
+        guard forwarded || offer.isDemo else { return .failed(ActionMessage.cannotDo) }
+        var receipt = Receipt(proposalID: offer.proposalID, offerID: offer.offerID, caseID: offer.caseID,
+                              demo: offer.isDemo, kind: target.kind, status: .pending,
+                              summary: target.summary(for: offer), forwarded: forwarded, at: now())
+        receipt.offerRevision = offer.revision
 
-        // 2. Permission. The system prompt, if any, is macOS's own.
+        let interrupted = "Stopped before saving."
+        if await stopped() { return await noWrite(receipt, interrupted) }
         var access = target.access()
-        if access == .notAsked { access = await target.requestAccess() }
-        guard access == .allowed else { return fail(&receipt, ActionMessage.accessOff(app)) }
-        guard let place = target.place() else { return fail(&receipt, ActionMessage.noPlace(app)) }
+        if access == .notAsked {
+            access = await target.requestAccess()
+            if await stopped() { return await noWrite(receipt, interrupted) }
+        }
+        guard access == .allowed else { return await noWrite(receipt, ActionMessage.accessOff(app)) }
+        guard let place = target.place() else { return await noWrite(receipt, ActionMessage.noPlace(app)) }
         guard let values = target.snapshot(for: offer, placeID: place.id) else {
-            return fail(&receipt, ActionMessage.cannotDo)
+            return await noWrite(receipt, ActionMessage.cannotDo)
         }
 
-        // 3. Another proposal for the same thing (the mail was noticed again) whose item is still
-        //    there, unchanged: answer with that one instead of a second item.
-        if var twin = book.findLive(kind: target.kind, saved: values), twin.proposalID != offer.proposalID,
-           let id = twin.itemID, target.read(id: id)?.snapshot == values {
+        // Two proposals can refer to the same live item. Only the original earns a verified run.
+        if var twin = book.findLive(kind: target.kind, saved: values), twin.demo == offer.isDemo,
+           twin.caseID == offer.caseID, let id = twin.itemID, matches(twin, id: id) {
             twin.alsoProposals.append(offer.proposalID)
             twin.updatedAt = now()
-            try? book.put(twin)
+            do { try book.put(twin) } catch { return await noWrite(receipt, ActionMessage.receiptFailed) }
+            _ = await report(.notSaved, for: receipt)
             return .alreadySaved(twin)
         }
 
-        // 4. Write the intent first, so a stop between "saved" and "written down" can be repaired.
-        receipt.status = .pending
-        receipt.note = ""
         receipt.saved = values
         receipt.placeName = place.name
         receipt.updatedAt = now()
-        do { try book.put(receipt) } catch { return .failed(ActionMessage.receiptFailed) }
+        do { try book.put(receipt) } catch { return await noWrite(receipt, ActionMessage.receiptFailed) }
 
-        // 5. Perform: exactly one item.
         let id: String
         do {
             id = try target.create(values)
+            guard !id.isEmpty else { return fail(receipt, ActionMessage.notVerified(app)) }
         } catch {
-            return fail(&receipt, ActionMessage.notSaved(app))
+            // The store may have committed even if the call failed. Do not release the reservation.
+            return fail(receipt, ActionMessage.notVerified(app))
         }
         receipt.itemID = id
-        receipt.updatedAt = now()
         try? book.put(receipt)
-
-        // 6. Verify by read-back before saying Done.
-        return await verify(receipt, id: id, progress: progress)
+        return await verify(receipt, id: id, started: started, progress: progress)
     }
 
-    /// Undo for the proposal (or any later proposal answered by the same receipt).
-    public func undo(proposalID: String) -> UndoResult {
+    public func undo(proposalID: String) async -> UndoResult {
+        guard !busy else { return .failed("Etc. is still checking the last change.") }
+        busy = true
+        defer { busy = false }
         let app = target.appName
-        guard var receipt = book.find(proposalID: proposalID), receipt.canUndo, let id = receipt.itemID else {
-            return .failed(ActionMessage.nothingToUndo)
-        }
+        guard var receipt = book.find(proposalID: proposalID), receipt.kind == target.kind,
+              receipt.canUndo, let id = receipt.itemID else { return .failed(ActionMessage.nothingToUndo) }
         guard target.access() == .allowed else { return .failed("\(app) access is off. Nothing was changed.") }
         guard let item = target.read(id: id) else {
             receipt.status = .undone
@@ -184,64 +203,75 @@ public actor ActionService {
             try? book.put(receipt)
             return .alreadyGone
         }
-        guard item.snapshot == receipt.saved else {
+        guard item.id == id, item.snapshot == receipt.saved else {
             receipt.status = .undoRefused
             receipt.note = ActionMessage.edited
             receipt.updatedAt = now()
             try? book.put(receipt)
             return .refused
         }
-        do { try target.delete(id: id) } catch { return .failed(ActionMessage.notDeleted(app)) }
-        guard target.read(id: id) == nil else { return .failed(ActionMessage.notDeleted(app)) }
+        do { try target.delete(id: id, matching: receipt.saved) } catch {
+            return .failed(ActionMessage.notDeleted(app))
+        }
+        guard target.access() == .allowed, target.read(id: id) == nil else {
+            return .failed(ActionMessage.notDeleted(app))
+        }
         receipt.status = .undone
         receipt.note = ""
         receipt.updatedAt = now()
+        if receipt.offerRevision != nil && !receipt.demo { receipt.pendingReport = .undone }
         try? book.put(receipt)
+        _ = await deliver(receipt)
         return .removed
     }
 
-    // MARK: Internals
+    private func matches(_ receipt: Receipt, id: String) -> Bool {
+        guard !receipt.saved.isEmpty, target.access() == .allowed, let item = target.read(id: id) else { return false }
+        return item.id == id && item.snapshot == receipt.saved
+    }
 
-    private func verify(_ receipt: Receipt, id: String,
+    private func verify(_ receipt: Receipt, id: String, started: ContinuousClock.Instant?,
                         progress: (@Sendable (Int) async -> Void)?) async -> SaveOutcome {
         var receipt = receipt
-        receipt.itemID = id
-        await progress?(3)
-        guard !receipt.saved.isEmpty, target.read(id: id)?.snapshot == receipt.saved else {
-            return fail(&receipt, ActionMessage.notVerified(target.appName))
+        guard matches(receipt, id: id) else { return fail(receipt, ActionMessage.notVerified(target.appName)) }
+        if let started {
+            let time = started.duration(to: .now).components
+            receipt.elapsedMS = max(0, Int(time.seconds * 1000 + time.attoseconds / 1_000_000_000_000_000))
         }
         receipt.status = .saved
         receipt.note = ""
         receipt.updatedAt = now()
-        do { try book.put(receipt) } catch {
-            // The item exists and is right, but Pip could not write it down: say so, never "Done".
-            return .failed(ActionMessage.notVerified(target.appName))
-        }
-        return .saved(receipt)
+        if receipt.offerRevision != nil && !receipt.demo { receipt.pendingReport = .finished }
+        do { try book.put(receipt) } catch { return .failed(ActionMessage.notVerified(target.appName)) }
+        await progress?(3)
+        return .saved(await deliver(receipt))
     }
 
-    private enum Adoption {
-        case none, unclear
-        case one(Receipt, id: String)
+    private func report(_ kind: NativeReminderAPI.Kind, for receipt: Receipt) async -> Bool {
+        guard !receipt.demo, receipt.forwarded, receipt.kind == "reminder" else { return true }
+        if let injectedAPI { return await injectedAPI.send(kind, receipt: receipt) }
+        guard let api = await BackendSupervisor.reminderAPI else { return false }
+        return await api.send(kind, receipt: receipt)
     }
 
-    /// A receipt left "pending" without an identifier: the app stopped between the save and the note.
-    /// If exactly one matching item was created since then, it is ours. More than one: unclear.
-    private func adopt(_ receipt: Receipt) -> Adoption {
-        guard !receipt.saved.isEmpty else { return .none }   // it never got as far as the save
-        guard target.access() == .allowed else { return .unclear }
-        let since = receipt.updatedAt.addingTimeInterval(-2)
-        let matches = target.find(receipt.saved).filter { ($0.createdAt ?? .distantPast) >= since }
-        guard let match = matches.first else { return .none }
-        guard matches.count == 1 else { return .unclear }
-        var adopted = receipt
-        adopted.itemID = match.id
-        adopted.updatedAt = now()
-        try? book.put(adopted)
-        return .one(adopted, id: match.id)
+    private func deliver(_ receipt: Receipt) async -> Receipt {
+        guard let kind = receipt.pendingReport else { return receipt }
+        var result = receipt
+        if await report(kind, for: receipt) { result.pendingReport = nil }
+        else { return receipt }
+        try? book.put(result)
+        return result
     }
 
-    private func fail(_ receipt: inout Receipt, _ message: String) -> SaveOutcome {
+    private func noWrite(_ receipt: Receipt, _ message: String) async -> SaveOutcome {
+        var receipt = receipt
+        receipt.saved = [:]
+        _ = await report(.notSaved, for: receipt)
+        return fail(receipt, message)
+    }
+
+    private func fail(_ receipt: Receipt, _ message: String) -> SaveOutcome {
+        var receipt = receipt
         receipt.status = .failed
         receipt.note = message
         receipt.updatedAt = now()
