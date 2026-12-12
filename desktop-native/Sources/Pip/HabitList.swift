@@ -21,7 +21,7 @@ struct HabitList: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(Theme.body(.semibold))
                     Quiet(model.learnsHabits
-                        ? "Enter two PDFs of the same kind into a table. Eti sees which label fills which column and offers the rest. It keeps the labels, never your values."
+                        ? "Enter two PDFs of the same kind into a table. Eti sees which label fills which column and offers the rest. For this it keeps the labels, not your values."
                         : "Eti doesn’t look at the rows you type from a PDF.")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

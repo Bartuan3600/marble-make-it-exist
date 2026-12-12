@@ -313,8 +313,10 @@ public final class HabitBook: @unchecked Sendable {
     public func recognise(_ signals: [ActivitySignal], table headers: [String]?, now: Date = Date()) -> (match: ProcessMatch, habit: Habit)? {
         let habits = lock.withLock { saved.isOn ? saved.habits : [] }
         let warm = lock.withLock { self.warm }
+        guard habits.contains(where: \.isReady), let text = Self.newestText(signals) else { return nil }
+        let words = " " + KnownProcess.Field.plain(text) + " "      // once, before the full look at each candidate
         let fitting = habits.filter { (habit: Habit) -> Bool in
-            guard habit.isReady else { return false }
+            guard let title = habit.title, words.contains(" " + KnownProcess.Field.plain(title) + " ") else { return false }
             guard let headers else { return true }
             guard habit.isOn else { return false }
             if let quiet = habit.quietUntil, quiet > now { return false }
@@ -328,6 +330,14 @@ public final class HabitBook: @unchecked Sendable {
                                  columns: seen.columns), habit)
         }
         return found.count == 1 ? found[0] : nil
+    }
+
+    private static func newestText(_ signals: [ActivitySignal]) -> String? {
+        var newest: (at: Date, text: String)?
+        for signal in signals {
+            if case .document(_, let text) = signal.what, newest.map({ signal.at >= $0.at }) ?? true { newest = (signal.at, text) }
+        }
+        return newest?.text
     }
 
     /// What the open document is, with everything the person taught. `told`: they asked for it, so it does not
