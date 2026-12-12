@@ -668,7 +668,7 @@ public actor TableBatch {
     }
 
     /// Asks for the change while this review cannot be approved. Stop and dismiss still work.
-    func askForChange(_ id: TableRun.ID, _ ask: @Sendable () async -> TableChange?) async -> TableChange? {
+    func askForChange<Change: Sendable>(_ id: TableRun.ID, _ ask: @Sendable () async -> Change?) async -> Change? {
         changing = id
         defer { if changing == id { changing = nil } }
         return await ask()
