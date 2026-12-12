@@ -83,6 +83,8 @@ final class TableWatcher {
     }
 
     var isRunning: Bool { task != nil }
+    /// Two tables on the sheet belong together: the next typed row can teach Eti.
+    var canLearn: Bool { !watches.isEmpty }
 
     func start() {
         guard task == nil else { return }

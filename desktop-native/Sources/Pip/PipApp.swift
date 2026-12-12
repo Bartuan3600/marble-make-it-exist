@@ -90,6 +90,18 @@ struct MenuBarMenu: View {
             }
             Button(model.documentFiles == nil ? "Use Files…" : "Use Other Files…") { model.chooseDocumentFiles() }
         }
+        if model.liveDemo.isOn {
+            Menu("Live demo") {
+                Text(model.liveDemo.status)
+                ForEach(LiveDemo.Scene.allCases) { scene in
+                    Button("\(scene.key)  \(scene.title)") { model.liveDemo.play(scene) }
+                }
+                Button("⌃⌥0  Start over") { model.liveDemo.startOver() }
+                Divider()
+                Button("Show the notes") { show(.demo) }
+                Button("Turn off") { model.liveDemo.setOn(false) }
+            }
+        }
         Divider()
         Button("Open Etc.") { show() }
         Button("Settings…") { show(.settings) }

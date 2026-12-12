@@ -344,6 +344,40 @@ itself. Nothing is written before the yes.
 - The table is the one that was open last, or the one this work went to before. Eti opens it.
 - It works in English. Speech is turned into text on the Mac if macOS can do that, otherwise by Apple.
 
+## Live demo (hidden)
+
+For showing Etc. on stage, one key per scene of the film. ⌥-click Eti in the window's sidebar, turn the switch on.
+The page lists the scenes, what to say, and what is still missing on this Mac (permissions, a second copy of Etc.).
+It stays on across restarts; turn it off there or in the menu bar.
+
+**One key is enough: Page Down** (fn ↓ on a MacBook, or the forward button of a clicker). It does what comes next:
+sets up the scene, gives Eti the words, glides the pointer to the button and says yes, takes the first run back,
+then goes on to the next scene. It looks at what is on the screen, so you can also speak or click yourself in
+between. A second press while something is happening does nothing. **Page Up** (fn ↑) plays the scene again.
+⌃⌥→ and ⌃⌥← do the same. 12 presses play the whole film.
+
+| Key | Scene | What you do |
+|---|---|---|
+| ⌃⌥1 | It recognises the work, one yes, across apps, Stop and Undo | ⌃⏎. Four rows, then the mail. ⌃⎋ stops |
+| ⌃⌥2 | Other work, too: supplier invoice | ⌃⏎ if you want the rows |
+| ⌃⌥3 | Your rules | Hold the talk key: “Leave amounts over €1,000 to me”. Or ⌃⌥3 again |
+| ⌃⌥4 | Just say it | Hold the talk key: “Log these”. Or ⌃⌥4 again |
+| ⌃⌥5 | Office party: Eti stays quiet | Nothing |
+| ⌃⌥6 | Coming next: Teach Eti | The labelled preview with made-up steps |
+| ⌃⌥7 | Not in the film: learns from one row | Type INV-204 from Invoices into Invoice Log. Or ⌃⌥7 again |
+| ⌃⌥0 | Start over | Closes the demo's files |
+
+- **Real:** recognition, offers, rows, checks, Stop, Undo and the mail are the normal app. A scene only opens
+  fresh fictional files. The second press of 3, 4 and 7 gives Eti the same words, or the same row, as typed.
+- **Made up:** Eti's past. The logs already hold September and October, and Activity, Routines and the rules show
+  earlier runs from [fixtures/live-demo](fixtures/live-demo). The window says "sample history". Don't present it as
+  something Eti learned on its own: it recognises known work, and learns columns from one typed row.
+- Your own history, rules and settings are set aside and come back when you turn it off.
+- Listening after offers is off in the demo, because you talk all the time. Only the held key listens.
+- A scene hides other apps and puts other Mail, Numbers and Preview windows in the Dock. The mail draft shows the
+  sender set in Mail.
+- The files are in `~/Etc Live Demo`.
+
 ## Known work
 
 Open a commission statement in Preview, then the commission log in Numbers. Etc. says

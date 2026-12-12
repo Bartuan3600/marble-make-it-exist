@@ -24,7 +24,7 @@ enum Log {
 
 /// What the window shows: the run's story, Settings, or the first-start screen.
 enum Tab: Equatable {
-    case story, knows, activity, routines, connectors, settings, welcome
+    case story, knows, activity, routines, connectors, settings, welcome, demo
 }
 
 /// Everything the window, the menu-bar item and the pill share. Lives on the main actor.
@@ -138,6 +138,9 @@ final class AppModel {
 
     /// Teach Eti: record a routine once, then confidence offers, review and self-heal (TeachEtiState.swift).
     let teach = TeachEtiModel()
+
+    /// The hidden stage mode (LiveDemo.swift).
+    let liveDemo = LiveDemo()
 
     @ObservationIgnored private var supervisor: BackendSupervisor!
     @ObservationIgnored private var driver: PillDriver!
@@ -417,6 +420,8 @@ final class AppModel {
         supervisor.onChange = { [weak self] in self?.backendChanged() }
         refreshReceipts()
         refreshAccess()
+        liveDemo.model = self
+        if !scripted { liveDemo.begin() }
         watching ? startBackend() : pauseBackend()
 
         if demoMode {
@@ -563,7 +568,7 @@ final class AppModel {
             return
         }
         routines = cards
-        learned = (try? await api.learned()) ?? []
+        learned = liveDemo.isOn ? [] : (try? await api.learned()) ?? []
         routinesLoaded = true
     }
 
@@ -945,7 +950,7 @@ final class AppModel {
 
     func refreshReceipts() {
         guard let book else { return }   // the window can appear before start(); start() reads them itself
-        receipts = book.history
+        receipts = liveDemo.isOn ? [] : book.history      // real mail has no place on a stage
         refreshAccess()
     }
 
@@ -961,6 +966,60 @@ final class AppModel {
             await MainActor.run { self.access.numbers = numbers }
         }
     }
+
+    // MARK: Live demo (LiveDemo.swift)
+
+    /// An offer is on the pill and waits for an answer.
+    var isAsking: Bool { tableRoutine.stage == .review }
+    var isWritingRows: Bool { tableRoutine.isBusy }
+    func hasSeen(_ document: URL) -> Bool {
+        trail.log.recent().contains {
+            if case .document(let file, _) = $0.what { file == document.standardizedFileURL } else { false }
+        }
+    }
+
+    /// The demo has its own history and rules, made up, in its own folder. The person's own files are not touched.
+    func useDemoBooks(_ demo: Bool) {
+        let paths = demo ? DemoFiles.freshPast(in: paths.root) : paths
+        runBook = TableRunBook(url: paths.tableRuns)
+        ruleBook = RuleBook(url: paths.rules)
+        routineBook = RoutineBook(url: paths.learnedRoutines)
+        ownRuleBook = OwnRuleBook(url: paths.ownRules)
+        let rules = ruleBook
+        tableRoutine.keepLimit = { rules.keep($0) }
+        tableRoutine.forgetKept()
+        (story, keptStory, taughtBy) = (nil, nil, nil)
+        tableRuns = runBook.all
+        rule = ruleBook.rule
+        learnedRoutines = routineBook.all
+        ownRules = ownRuleBook.all
+        switchTables(to: demo ? nil : DocumentSource.current(CommandLine.arguments))
+        refreshReceipts()
+        Task { await loadRoutines() }
+    }
+
+    /// The table Eti opens when it is told to do this work.
+    func useDemoTable(_ path: String, for process: String) { KnownTables.saved[process] = path }
+
+    /// Eti forgets the last scene and looks at nothing until `openStage`. false: rows are being written.
+    func clearStage() -> Bool {
+        guard !tableRoutine.isBusy else { return false }
+        stopTelling()
+        if teach.ownsPill { teach.waveOff() }
+        tables?.stop()
+        trail.stop()
+        if tableRoutine.isOnScreen { tableRoutine.waveOff() }
+        _ = ruleBook.forget()
+        rule = nil
+        return true
+    }
+
+    func openStage() { syncTables() }
+    func sayYes() { tableRoutine.accept() }
+    /// The middle of a button on the pill, counted from the top left of the first screen. nil: no pill.
+    func place(of button: LiveDemo.PillButton) -> CGPoint? { pill.place(fromRight: button == .yes ? 72 : 38) }
+    /// Eti looks at the tables and waits for an example row.
+    var canLearn: Bool { tables?.canLearn == true }
 
     // MARK: The window: the run's story, first start, routines, login item
 

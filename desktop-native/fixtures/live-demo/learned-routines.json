@@ -1,0 +1,50 @@
+[
+ {
+  "id": "/Users/Shared/Etc Live Demo/Packing.numbers › Sheet 1 › Packing list ‹ Orders",
+  "document": "/Users/Shared/Etc Live Demo/Packing.numbers",
+  "table": "Packing list",
+  "sourceTable": "Orders",
+  "key": "Order",
+  "columns": [
+   {
+    "source": "Order",
+    "destination": "Order"
+   },
+   {
+    "source": "Customer",
+    "destination": "Ship to"
+   },
+   {
+    "source": "Parcels",
+    "destination": "Parcels"
+   }
+  ],
+  "example": "O-5511",
+  "learnedAt": "2026-11-24T15:12:00Z",
+  "isOn": true
+ },
+ {
+  "id": "/Users/Shared/Etc Live Demo/Travel.numbers › Sheet 1 › Travel costs ‹ Expenses",
+  "document": "/Users/Shared/Etc Live Demo/Travel.numbers",
+  "table": "Travel costs",
+  "sourceTable": "Expenses",
+  "key": "Trip",
+  "columns": [
+   {
+    "source": "Trip",
+    "destination": "Trip"
+   },
+   {
+    "source": "Traveller",
+    "destination": "Name"
+   },
+   {
+    "source": "Total",
+    "destination": "Amount"
+   }
+  ],
+  "example": "T-71",
+  "learnedAt": "2026-11-09T08:41:00Z",
+  "isOn": true
+ }
+]

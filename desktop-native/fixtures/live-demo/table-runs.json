@@ -1,0 +1,305 @@
+[
+ {
+  "id": "sample-1",
+  "startedAt": "2026-11-24T15:12:00Z",
+  "outcome": "done",
+  "example": "O-5511",
+  "document": "/Users/Shared/Etc Live Demo/Packing.numbers",
+  "table": "Packing list",
+  "sourceTable": "Orders",
+  "key": "Order",
+  "columns": [
+   {
+    "source": "Order",
+    "destination": "Order"
+   },
+   {
+    "source": "Customer",
+    "destination": "Ship to"
+   },
+   {
+    "source": "Parcels",
+    "destination": "Parcels"
+   }
+  ],
+  "rows": [
+   {
+    "caseID": "O-5512",
+    "values": [
+     "O-5512",
+     "Café Morgenrot",
+     "2"
+    ],
+    "range": "A3:C3",
+    "state": "verified"
+   },
+   {
+    "caseID": "O-5513",
+    "values": [
+     "O-5513",
+     "Atelier Nuss",
+     "1"
+    ],
+    "range": "A4:C4",
+    "state": "verified"
+   },
+   {
+    "caseID": "O-5514",
+    "values": [
+     "O-5514",
+     "Kontor Siebeck",
+     "4"
+    ],
+    "range": "A5:C5",
+    "state": "verified"
+   }
+  ]
+ },
+ {
+  "id": "sample-2",
+  "startedAt": "2026-11-18T10:05:00Z",
+  "outcome": "done",
+  "example": "",
+  "document": "/Users/Shared/Etc Live Demo/Invoice log.numbers",
+  "table": "Invoice log",
+  "sourceTable": "supplier invoices",
+  "key": "Invoice",
+  "columns": [
+   {
+    "source": "Invoice",
+    "destination": "Invoice"
+   },
+   {
+    "source": "Supplier",
+    "destination": "Supplier"
+   },
+   {
+    "source": "Date",
+    "destination": "Date"
+   },
+   {
+    "source": "Amount",
+    "destination": "Amount"
+   }
+  ],
+  "rows": [
+   {
+    "caseID": "INV-294",
+    "values": [
+     "INV-294",
+     "Papierhaus Quendel",
+     "2026-11-04",
+     "€98.20"
+    ],
+    "range": "A4:D4",
+    "state": "verified"
+   },
+   {
+    "caseID": "INV-298",
+    "values": [
+     "INV-298",
+     "Studio Farnkraut",
+     "2026-11-18",
+     "€357.00"
+    ],
+    "range": "A5:D5",
+    "state": "verified"
+   }
+  ]
+ },
+ {
+  "id": "sample-3",
+  "startedAt": "2026-11-09T08:41:00Z",
+  "outcome": "done",
+  "example": "T-71",
+  "document": "/Users/Shared/Etc Live Demo/Travel.numbers",
+  "table": "Travel costs",
+  "sourceTable": "Expenses",
+  "key": "Trip",
+  "columns": [
+   {
+    "source": "Trip",
+    "destination": "Trip"
+   },
+   {
+    "source": "Traveller",
+    "destination": "Name"
+   },
+   {
+    "source": "Total",
+    "destination": "Amount"
+   }
+  ],
+  "rows": [
+   {
+    "caseID": "T-72",
+    "values": [
+     "T-72",
+     "Jonas Albers",
+     "€214.60"
+    ],
+    "range": "A3:C3",
+    "state": "verified"
+   },
+   {
+    "caseID": "T-73",
+    "values": [
+     "T-73",
+     "Mira Solberg",
+     "€88.00"
+    ],
+    "range": "A4:C4",
+    "state": "verified"
+   }
+  ],
+  "leftOutLine": "T-74 left for you: Birchwood Legal."
+ },
+ {
+  "id": "sample-4",
+  "startedAt": "2026-11-03T09:20:00Z",
+  "outcome": "done",
+  "example": "",
+  "document": "/Users/Shared/Etc Live Demo/Commission log.numbers",
+  "table": "Commission log",
+  "sourceTable": "commission statements",
+  "key": "Statement",
+  "columns": [
+   {
+    "source": "Statement",
+    "destination": "Statement"
+   },
+   {
+    "source": "Insurer",
+    "destination": "Insurer"
+   },
+   {
+    "source": "Period",
+    "destination": "Period"
+   },
+   {
+    "source": "Commission",
+    "destination": "Commission"
+   }
+  ],
+  "rows": [
+   {
+    "caseID": "COM-1091",
+    "values": [
+     "COM-1091",
+     "Nordlicht",
+     "Oct 2026",
+     "€1,180.00"
+    ],
+    "range": "A6:D6",
+    "state": "verified"
+   },
+   {
+    "caseID": "COM-1092",
+    "values": [
+     "COM-1092",
+     "Alpenrose",
+     "Oct 2026",
+     "€815.50"
+    ],
+    "range": "A7:D7",
+    "state": "verified"
+   },
+   {
+    "caseID": "COM-1093",
+    "values": [
+     "COM-1093",
+     "Hafenblick",
+     "Oct 2026",
+     "€2,205.00"
+    ],
+    "range": "A8:D8",
+    "state": "verified"
+   },
+   {
+    "caseID": "COM-1094",
+    "values": [
+     "COM-1094",
+     "Meridian",
+     "Oct 2026",
+     "€598.00"
+    ],
+    "range": "A9:D9",
+    "state": "verified"
+   }
+  ]
+ },
+ {
+  "id": "sample-5",
+  "startedAt": "2026-10-05T09:34:00Z",
+  "outcome": "done",
+  "example": "",
+  "document": "/Users/Shared/Etc Live Demo/Commission log.numbers",
+  "table": "Commission log",
+  "sourceTable": "commission statements",
+  "key": "Statement",
+  "columns": [
+   {
+    "source": "Statement",
+    "destination": "Statement"
+   },
+   {
+    "source": "Insurer",
+    "destination": "Insurer"
+   },
+   {
+    "source": "Period",
+    "destination": "Period"
+   },
+   {
+    "source": "Commission",
+    "destination": "Commission"
+   }
+  ],
+  "rows": [
+   {
+    "caseID": "COM-1081",
+    "values": [
+     "COM-1081",
+     "Nordlicht",
+     "Sep 2026",
+     "€1,105.00"
+    ],
+    "range": "A2:D2",
+    "state": "verified"
+   },
+   {
+    "caseID": "COM-1082",
+    "values": [
+     "COM-1082",
+     "Alpenrose",
+     "Sep 2026",
+     "€790.00"
+    ],
+    "range": "A3:D3",
+    "state": "verified"
+   },
+   {
+    "caseID": "COM-1083",
+    "values": [
+     "COM-1083",
+     "Hafenblick",
+     "Sep 2026",
+     "€2,040.00"
+    ],
+    "range": "A4:D4",
+    "state": "verified"
+   },
+   {
+    "caseID": "COM-1084",
+    "values": [
+     "COM-1084",
+     "Meridian",
+     "Sep 2026",
+     "€612.50"
+    ],
+    "range": "A5:D5",
+    "state": "verified"
+   }
+  ]
+ }
+]

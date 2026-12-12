@@ -24,6 +24,11 @@ struct MainWindow: View {
                 }
                 .padding(8)
                 .background(Theme.sidebar)
+                .overlay(alignment: .bottomTrailing) {
+                    if model.liveDemo.isOn {       // the past in the window is made up, so the window says so
+                        Tag("Live demo · sample history", on: false).padding(20)
+                    }
+                }
             }
         }
         .frame(minWidth: 1040, idealWidth: 1080, maxWidth: 1240, minHeight: 600, idealHeight: 720, maxHeight: 900)
@@ -42,6 +47,7 @@ struct MainWindow: View {
         case .activity: ActivityView(model: model)
         case .routines: RoutinesView(model: model)
         case .connectors: ConnectorsView(model: model)
+        case .demo: LiveDemoView(model: model)
         case .settings:
             VStack(alignment: .leading, spacing: 14) {
                 Text("Settings")
@@ -70,6 +76,8 @@ private struct Sidebar: View {
             .padding(.top, 34)
             .padding(.bottom, 14)
             .accessibilityElement(children: .combine)
+            .contentShape(Rectangle())
+            .onTapGesture { if NSEvent.modifierFlags.contains(.option) { model.tab = .demo } }   // the hidden live demo
             item("Home", "house", .story)
             item("What Eti knows", "book", .knows)
             item("Activity", "clock", .activity)

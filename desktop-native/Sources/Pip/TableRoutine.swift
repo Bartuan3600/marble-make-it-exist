@@ -67,6 +67,7 @@ final class TableRoutine {
     }
     /// The last approved run and its Undo. It outlives the pill and any later offer.
     private(set) var kept: Latest?
+    func forgetKept() { if !isBusy { kept = nil } }
     /// What the window tells: the review on the pill while one is asked, else the last approved run.
     var latest: Latest? {
         if stage == .review, let run, let batch { return Latest(run: run, batch: batch) }

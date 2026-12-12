@@ -26,11 +26,25 @@ final class TableMemoryTests: XCTestCase {
                           rows: [docs[0]] + Array(repeating: ["", "", ""], count: 4)))
     }
 
+    /// The live demo's made-up past is read by the same books as a real one. A broken file would leave it empty on stage.
+    func testTheLiveDemoHistoryLoads() throws {
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("fixtures/live-demo")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.copyItem(at: fixtures, to: folder)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let paths = AppPaths(root: folder)
+        XCTAssertEqual(TableRunBook(url: paths.tableRuns).all.map(\.verifiedCount), [3, 2, 2, 4, 4])
+        XCTAssertEqual(RoutineBook(url: paths.learnedRoutines).all.map(\.example), ["O-5511", "T-71"])
+        XCTAssertEqual(OwnRuleBook(url: paths.ownRules).names, ["Birchwood Legal"])
+    }
+
     func testOnlyOneKindOfSentenceBecomesALimit() {
         for (text, unit, value) in [
             ("Leave invoices over €1,000 to me", "€", 1000.0), ("leave rows over 1000 euros to me.", "€", 1000),
             ("Leave everything above 1.000 € to me", "€", 1000), ("Skip invoices over €1,250.50", "€", 1250.5),
             ("leave all invoices more than $2 500 to me", "$", 2500), ("Leave rows over 300 to me", nil, 300),
+            ("leave amounts over a thousand euros to me", "€", 1000), ("Leave amounts over one thousand euros to me", "€", 1000),
             ("Leave any invoices that are over £1,000,000 alone", "£", 1_000_000),
         ] as [(String, String?, Double)] {
             XCTAssertEqual(AmountLimit(phrase: text), AmountLimit(unit: unit, value: value), text)

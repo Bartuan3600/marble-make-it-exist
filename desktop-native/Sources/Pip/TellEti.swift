@@ -119,7 +119,8 @@ enum KnownTables {
         saved[process.id].flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
     }
 
-    private static var saved: [String: String] {
-        UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+    static var saved: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: key) }
     }
 }

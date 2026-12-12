@@ -16,6 +16,9 @@ public extension AmountLimit {
         line.removeSubrange(head)
         if let tail = line.range(of: #"(?: to me| for me| alone)$"#, options: .regularExpression) { line.removeSubrange(tail) }
 
+        // Dictation may write "a thousand" where a person means 1,000.
+        line = line.replacingOccurrences(of: #"\b(?:a|one) thousand\b"#, with: "1000", options: .regularExpression)
+
         let words = ["euros": "€", "euro": "€", "eur": "€", "dollars": "$", "usd": "$", "pounds": "£", "gbp": "£"]
         var unit: String?
         for symbol in ["€", "$", "£"] where line.contains(symbol) {

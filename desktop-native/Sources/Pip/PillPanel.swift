@@ -143,6 +143,14 @@ final class PillController {
         Log.write("pill slot \(slot.rawValue) frame \(Int(x)) \(Int(bottom)) \(Int(size.width)) \(Int(size.height))")
     }
 
+    /// A point in the middle of the pill's height, this far from its right end, counted from the top left of
+    /// the first screen as the pointer is. For the live demo. nil: no pill.
+    func place(fromRight distance: CGFloat) -> CGPoint? {
+        guard scene.pillOpen, !scene.pillFrame.isEmpty, let first = NSScreen.screens.first else { return nil }
+        return CGPoint(x: panel.frame.minX + scene.pillFrame.maxX - distance,
+                       y: first.frame.maxY - panel.frame.maxY + scene.pillFrame.midY)
+    }
+
     // MARK: Click-through and hover
 
     /// The panel ignores the mouse except over the pill and the why card. A cheap poll, running
