@@ -165,6 +165,52 @@ final class TableMemoryTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).contains { $0.contains("unreadable") })
     }
 
+    func testOnlyASentenceThatNamesSomethingIsFollowed() {
+        for (text, name) in [("Leave Fern Press to me", "Fern Press"), ("leave invoices from fern press to me.", "fern press"),
+                             ("Please always skip Ochre Paper", "Ochre Paper"), ("Leave everything from Birch & Co to me", "Birch & Co"),
+                             ("Leave INV-205 to me", "INV-205"), ("leave fern press to me", "fern press"), ("Skip “Studio Eight”", "Studio Eight")] {
+            XCTAssertEqual(OwnRule.name(in: text), name, text)
+        }
+        for text in ["eee", "Always write dates as 12 Dec", "skip the last one", "leave big invoices to me", "Skip it", "Leave rows under €5 to me", "Leave A to me",
+                     "Leave Fern Press and Ochre Paper to me", "Leave Fern Press to me if it is late", "Leave 2026 to me"] {
+            XCTAssertNil(OwnRule.name(in: text), text)
+        }
+        XCTAssertEqual(OwnRule.match(["fern"], in: ["INV-1", "Fern Press"]), "fern")
+        XCTAssertNil(OwnRule.match(["Fern"], in: ["INV-1", "Ferndale"]), "Whole words only")
+        XCTAssertEqual(OwnRule.match(["Fern"], in: ["Ferndale Fern"]), "Fern")
+    }
+
+    func testOwnRulesNarrowTheOfferAndSurviveARestart() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("own.json")
+        let book = OwnRuleBook(url: file)
+        XCTAssertTrue(book.add("Leave  Fern Press to me"))
+        XCTAssertTrue(book.add("leave fern press to me"), "The same sentence replaces itself")
+        XCTAssertTrue(book.add("Always write dates as 12 Dec"))
+        XCTAssertFalse(book.add("  "))
+        XCTAssertFalse(book.add(String(repeating: "a", count: 201)))
+        XCTAssertEqual(OwnRuleBook(url: file).all.count, 2)
+        XCTAssertEqual(OwnRuleBook(url: file).names, ["fern press"], "Case does not matter; the other sentence is a note")
+        XCTAssertTrue(book.add("Leave Fern Press to me"))
+        let saved = OwnRuleBook(url: file)
+        XCTAssertEqual(saved.names, ["Fern Press"], "The newer spelling replaced it")
+
+        let target = log()
+        let batch = TableBatch(table: target, source: source(), key: "Invoice",
+                               limit: { AmountLimit(unit: "€", value: 1000) }, names: { saved.names })
+        let offer = await batch.prepare()
+        XCTAssertEqual(offer?.preview.rows.map(\.caseID), ["INV-207"])
+        XCTAssertEqual(offer?.preview.leftOutLine, "INV-205 left for you: Fern Press. INV-206 left for you: over €1,000.")
+        // Forgetting the rule while the offer is up brings the row back, with a new id.
+        XCTAssertTrue(saved.forget(try XCTUnwrap(saved.all.first { $0.name != nil }).id))
+        let wider = await batch.applyLimit(try XCTUnwrap(offer).id)
+        XCTAssertEqual(wider?.preview.rows.map(\.caseID), ["INV-205", "INV-207"])
+        XCTAssertNotEqual(wider?.id, offer?.id)
+        XCTAssertEqual(target.state.rows[1], ["", "", ""], "A rule never writes")
+    }
+
     func testAnApprovedFillTeachesOneRoutineThatCanBeSwitchedOffAndForgotten() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

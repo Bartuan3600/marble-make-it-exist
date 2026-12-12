@@ -34,7 +34,7 @@ struct StoryView: View {
                     PanelTitle("What Eti knows")
                     HStack(alignment: .top, spacing: 20) {
                         ExampleCard(model: model)
-                        RuleCard(model: model)
+                        RulesCard(model: model, most: 2)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     LessonCards(model: model)
@@ -66,7 +66,7 @@ struct KnowsView: View {
         Page(title: "What Eti knows") {
             VStack(alignment: .leading, spacing: 22) {
                 part("From your last example") { ExampleCard(model: model) }
-                part("Your rule") { RuleCard(model: model) }
+                part("Your rules") { RulesCard(model: model) }
                 if !model.lessons.isEmpty { part("Noticed in mail") { LessonCards(model: model) } }
             }
             .frame(maxWidth: 560, alignment: .leading)
@@ -92,7 +92,22 @@ struct RoutinesView: View {
                     PanelTitle("Eti can do now")
                     RoutineSwitches(model: model, detailed: true)
                     Quiet("What is off makes no offers. Eti never acts without your yes.")
-                    PanelTitle("Learned from you").padding(.top, 14)
+                    HStack {
+                        PanelTitle("Learned from you")
+                        Spacer(minLength: 8)
+                        Menu {
+                            Button("Show Eti in Numbers") { model.showInNumbers() }
+                            Button("Show Eti in a file…") { model.chooseDocumentFiles() }
+                        } label: {
+                            Label("Add", systemImage: "plus")
+                        }
+                        .menuStyle(.button)
+                        .menuIndicator(.hidden)
+                        .buttonStyle(EtiButtonStyle(kind: .honey))
+                        .fixedSize()
+                        .accessibilityLabel("Add a routine by showing Eti")
+                    }
+                    .padding(.top, 14)
                     LearnedRoutines(model: model)
                 }
                 .frame(maxWidth: 560, alignment: .leading)
@@ -450,54 +465,94 @@ private struct ExampleCard: View {
     }
 }
 
-/// The one kind of rule Eti knows, as a sentence with a blank. An open text field would promise more.
-private struct RuleCard: View {
+/// The person's own rules, with Add. Eti follows an amount limit and names. Any other sentence is kept
+/// as a note, and its tag says so, so the list never promises more than Eti does.
+private struct RulesCard: View {
     let model: AppModel
+    /// Home shows the newest few; the rest is one click away.
+    var most = Int.max
+    @State private var adding = false
     @State private var draft = ""
     @State private var problem: String?
-    @State private var changing = false
-    /// macOS gives a new window's first text field the keyboard. Nobody asked for that here, so the
-    /// field joins a moment later, and only a click starts typing.
-    @State private var ready = false
     @FocusState private var typing: Bool
 
+    private static let ideas = ["Leave amounts over €1,000 to me", "Leave Fern Press to me"]
+
     var body: some View {
+        let shown = Array(model.ownRules.prefix(max(0, most - (model.rule == nil ? 0 : 1))))
+        let hidden = model.ownRules.count - shown.count
         Card {
             VStack(alignment: .leading, spacing: 10) {
-                if let rule = model.rule, !changing {
-                    HStack(spacing: 8) {
-                        Text(rule.limit.sentence).font(Theme.body(.semibold)).fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 4)
-                        Button("Change") { draft = rule.limit.label; changing = true; typing = true }.buttonStyle(EtiButtonStyle())
-                        Button("Forget") { model.forgetRule() }.buttonStyle(EtiButtonStyle())
-                    }
+                if let rule = model.rule {
+                    row(rule.limit.sentence, followed: true) { model.forgetRule() }
+                }
+                ForEach(shown) { own in
+                    row(own.text, followed: own.name != nil) { model.forget(own) }
+                }
+                if adding {
+                    field
                 } else {
-                    HStack(spacing: 8) {
-                        Text("Leave amounts over").font(Theme.body(.semibold)).fixedSize()
-                        TextField("Amount", text: $draft, prompt: Text("€1,000"))
-                            .textFieldStyle(.plain)
-                            .font(Theme.body())
-                            .focused($typing)
-                            .disabled(!ready)
-                            .padding(.horizontal, 10)
-                            .frame(width: 92, height: 30)
-                            .background(Theme.cream, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(typing ? Theme.bronze : Theme.line))
-                            .onSubmit(save)
-                            .accessibilityLabel("Leave amounts over this to me")
-                        Text("to me").font(Theme.body(.semibold)).fixedSize()
-                        Spacer(minLength: 4)
-                        Button("Save", action: save).buttonStyle(EtiButtonStyle(kind: .honey)).disabled(empty)
+                    if model.rule == nil, model.ownRules.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("No rules yet").font(Theme.body(.semibold))
+                            Quiet("Tell Eti how you work, in your own words.")
+                        }
+                    }
+                    HStack(spacing: 10) {
+                        Button { adding = true; typing = true } label: { Label("Add", systemImage: "plus") }
+                            .buttonStyle(EtiButtonStyle(kind: .honey))
+                            .accessibilityLabel("Add a rule")
+                        if hidden > 0 {
+                            Button("\(hidden) more ›") { model.tab = .knows }.buttonStyle(.plain).font(Theme.small(.semibold))
+                        }
                     }
                 }
-                Quiet(problem ?? "Eti skips them and tells you which. You can also say this when Eti asks.")
             }
         }
-        .task {
-            try? await Task.sleep(for: .milliseconds(600))
-            ready = true
+    }
+
+    private func row(_ text: String, followed: Bool, forget: @escaping () -> Void) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(text).font(Theme.body(.medium)).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Tag(followed ? "On" : "Note", on: followed)
+                .help(followed ? "Eti follows this when it fills things in." : "Eti keeps this, but can’t follow it yet.")
+            Button("Forget", action: forget).buttonStyle(.plain).font(Theme.small(.semibold))
+                .accessibilityLabel("Forget \(text)")
         }
-        .onChange(of: model.rule) { changing = false; draft = ""; problem = nil }   // also when it was said aloud
+    }
+
+    private var field: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                TextField("New rule", text: $draft, prompt: Text("In your own words"))
+                    .textFieldStyle(.plain)
+                    .font(Theme.body())
+                    .focused($typing)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(Theme.cream, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(typing ? Theme.bronze : Theme.line))
+                    .onSubmit(save)
+                    .onExitCommand(perform: close)
+                    .accessibilityLabel("New rule")
+                Button("Save", action: save).buttonStyle(EtiButtonStyle(kind: .honey)).disabled(empty)
+                Button("Cancel", action: close).buttonStyle(EtiButtonStyle())
+            }
+            HStack(spacing: 6) {
+                ForEach(Self.ideas.prefix(most == Int.max ? 2 : 1), id: \.self) { idea in
+                    Button(idea) { draft = idea; typing = true }
+                        .buttonStyle(.plain)
+                        .font(Theme.small(.medium))
+                        .padding(.horizontal, 9)
+                        .frame(height: 24)
+                        .background(Theme.wash, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Theme.line))
+                }
+            }
+            Quiet(problem ?? "Eti follows amounts and names today. Anything else is kept as a note.")
+        }
+        .task { typing = true }
     }
 
     private var empty: Bool { draft.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -505,8 +560,10 @@ private struct RuleCard: View {
     private func save() {
         guard !empty else { return }
         problem = model.addRule(draft)
-        if problem == nil { draft = ""; typing = false; changing = false }
+        if problem == nil { close() }
     }
+
+    private func close() { draft = ""; problem = nil; typing = false; adding = false }
 }
 
 /// What the brain noticed in mail. A pending lesson changes nothing until the person says yes.

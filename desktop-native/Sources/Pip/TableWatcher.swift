@@ -55,13 +55,16 @@ final class TableWatcher {
 
     /// The person's saved limit, read by the engine at every new offer.
     private let limit: @Sendable () -> AmountLimit?
+    /// The names whose rows the person keeps, read by the engine at every new offer.
+    private let names: @Sendable () -> [String]
     /// The person switched this learned routine off: no offer for its tables.
     private let isOff: @Sendable (TableRun) -> Bool
 
     init(source: TableSource, routine: TableRoutine, limit: @escaping @Sendable () -> AmountLimit?,
-         isOff: @escaping @Sendable (TableRun) -> Bool) {
+         names: @escaping @Sendable () -> [String], isOff: @escaping @Sendable (TableRun) -> Bool) {
         self.source = source
         self.limit = limit
+        self.names = names
         self.isOff = isOff
         self.routine = routine
         routine.onFinished = { [weak self] batch in self?.renew(batch) }
@@ -95,7 +98,7 @@ final class TableWatcher {
     private func renew(_ batch: TableBatch) {
         guard let index = watches.firstIndex(where: { $0.batch === batch }) else { return }
         let pair = watches[index].pair
-        let fresh = TableBatch(table: pair.table, source: pair.source, key: pair.key, limit: limit)
+        let fresh = TableBatch(table: pair.table, source: pair.source, key: pair.key, limit: limit, names: names)
         watches[index].batch = fresh
         Task { _ = await fresh.observe() }   // the baseline: only rows typed from now on count
     }
@@ -150,7 +153,7 @@ final class TableWatcher {
         let chosen = await Task.detached { pairs(found) }.value
         guard place == found else { return }
         watches = chosen.prefix(Self.maxSources).map { pair in
-            Watch(pair: pair, batch: TableBatch(table: pair.table, source: pair.source, key: pair.key, limit: limit))
+            Watch(pair: pair, batch: TableBatch(table: pair.table, source: pair.source, key: pair.key, limit: limit, names: names))
         }
         Log.write("tables: \(found.tables.count) on the sheet, \(watches.count) source(s) to learn from")
         for watch in watches { _ = await watch.batch.observe() }
