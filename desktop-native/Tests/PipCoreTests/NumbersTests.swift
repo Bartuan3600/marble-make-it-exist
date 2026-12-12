@@ -358,6 +358,9 @@ final class NumbersTests: XCTestCase {
             if text == "Why?" {
                 guard case .explanation(let why) = answer else { return XCTFail() }
                 XCTAssertFalse(why.isEmpty)
+            } else if text == "Save it" {
+                XCTAssertEqual(note.intent, .save)
+                XCTAssertEqual(answer, .unavailable, "Saving a routine must never approve spreadsheet writes")
             } else {
                 XCTAssertEqual(answer, .approve)
             }

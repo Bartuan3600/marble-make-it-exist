@@ -2,6 +2,81 @@ import XCTest
 @testable import PipCore
 
 final class OfferInputTests: XCTestCase {
+    @MainActor func testLateSpeechExtendsOnlyToTwelveSeconds() async throws {
+        let target = try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.current)))
+        for cutoff in [false, true] {
+            let mic = FakeVoice()
+            let input = OfferInput(voice: mic)
+            var clock = ContinuousClock.now
+            input.now = { clock }
+            input.listenAfterOffers = true
+            input.onStatus = { _ in }
+            var notes: [Instruction] = []
+            input.onInstruction = { notes.append($0) }
+            input.show(target, cue: .followUp)
+            let preview = try XCTUnwrap(mic.onPreview)
+            clock += .milliseconds(4700)
+            preview(.partial("Yes, but"))
+            XCTAssertEqual(try XCTUnwrap(input.status.listenEndsAt).timeIntervalSinceNow, 2, accuracy: 0.3)
+            clock += .milliseconds(900)
+            preview(.partial("Yes, but skip one"))
+            if cutoff {
+                for _ in 0..<7 {
+                    clock += .seconds(1)
+                    preview(.level(0.002))
+                    preview(.level(0.12))
+                }
+            }
+            mic.completion?("Yes, but skip one")
+            XCTAssertEqual(notes.map(\.intent), cutoff ? [] : [.edit("skip one")])
+        }
+    }
+
+    @MainActor func testRuleThenSaveUsesFreshCaptureOnSameTable() async throws {
+        struct Rows: TableWriter {
+            let name: String
+            let rows: [[String]]
+            func read() throws -> TableState {
+                TableState(documentID: "/tmp/Test.numbers", sheet: "Ledger", table: name,
+                           headers: ["Invoice", "Vendor"], rows: rows)
+            }
+            func replace(row: Int, expected: TableState, with values: [String]) throws {
+                XCTFail("No writes from a routine instruction")
+            }
+        }
+        let example = ["INV-101", "Fern"]
+        let batch = TableBatch(table: Rows(name: "Paid", rows: [example, ["", ""], ["", ""]]),
+                               source: Rows(name: "Inbox", rows: [example, ["INV-102", "Acme"], ["INV-103", "Oak"]]),
+                               key: "Invoice")
+        let run = await batch.prepare()
+        let target = ReviewTarget.table(try XCTUnwrap(run?.id))
+        let mic = FakeVoice()
+        let input = OfferInput(voice: mic)
+        var notes: [Instruction] = []
+        input.listenAfterOffers = true
+        input.onStatus = { _ in }
+        input.onInstruction = { notes.append($0) }
+        input.show(target, cue: .rows(2))
+        let first = try XCTUnwrap(mic.completion)
+        first("Yes, but always skip Acme.")
+        input.showPrompt(target, cue: .confirmRule)
+        first("Yes")
+        XCTAssertEqual(notes.map(\.intent), [.rule("always skip Acme", .routine)])
+        mic.completion?("Yes")
+        input.showPrompt(target, cue: .saveRoutine)
+        mic.completion?("Save this as Weekly Invoices.")
+        XCTAssertEqual(mic.starts, 3)
+        XCTAssertEqual(notes.map(\.intent), [.rule("always skip Acme", .routine), .approve, .name("Weekly Invoices")])
+        XCTAssertEqual(Instruction("Never include Acme everywhere.", for: target)?.intent,
+                       .rule("Never include Acme", .everywhere))
+        XCTAssertEqual(Instruction("Always skip Acme", for: target)?.intent, .rule("Always skip Acme", .routine))
+        XCTAssertEqual(Instruction("Save", for: target)?.intent, .save)
+        XCTAssertEqual(Instruction("Name it Weekly invoices", for: target)?.intent, .name("Weekly invoices"))
+        XCTAssertEqual(Instruction("Save?", for: target)?.intent, .edit("Save?"))
+        XCTAssertEqual(Instruction("Save", for: .open(UUID()))?.intent, .approve)
+        XCTAssertNil(Instruction("Always skip\nAcme", for: target))
+    }
+
     @MainActor func testSilenceDetachesCaptureBeforeHidingIndicatorAndIgnoresLateSpeech() async throws {
         let mic = FakeVoice()
         var input: OfferInput? = OfferInput(voice: mic)
