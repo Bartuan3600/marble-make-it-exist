@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Company ERP (practice)</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:16px -apple-system,system-ui,sans-serif;background:#eef1f5;color:#1f2d38}
+header{background:#1f3a4d;color:#fff;padding:14px 24px;display:flex;justify-content:space-between;align-items:center}
+header b{font-size:20px}header span{color:#b9cbd8}
+.app{display:grid;grid-template-columns:150px 1fr 1.1fr;gap:28px;min-height:calc(100vh - 92px)}
+nav{background:#e0e6ec;padding:16px 10px;color:#5f7280}nav div{padding:9px 12px;border-radius:7px}
+nav .on{background:#fff;color:#1f3a4d;font-weight:700}h2{font-size:21px;margin:22px 0 14px}
+label{display:block;color:#5f7280;font-weight:600;font-size:14px;margin-bottom:14px}
+input{display:block;width:100%;margin-top:6px;padding:11px 12px;font:600 18px inherit;font-family:inherit;border:1.5px solid #cbd5dd;border-radius:7px;background:#fff;color:#1f2d38}
+input.now{border:2px solid #e8b93c}button{background:#1f3a4d;color:#fff;border:0;border-radius:8px;padding:12px 24px;font:700 16px inherit;font-family:inherit}
+#no{color:#a3261b;min-height:24px;margin-top:10px}.post{background:#fff;border-radius:9px;padding:12px 16px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center}
+.post small{display:block;color:#5f7280;margin-top:2px}.post b.sum{font-size:19px}.back{opacity:.55}.back .sum{text-decoration:line-through}
+footer{background:#fff4d2;color:#5c4a12;padding:9px 24px;font-size:14px}main,section{padding-right:24px}
+@media(max-width:760px){.app{grid-template-columns:1fr;padding:0 16px;gap:0}nav{display:none}}
+</style></head><body>
+<header><b>Company ERP</b><span>Finance › Commission income</span></header>
+<div class="app"><nav><div>Partners</div><div class="on">Commission</div><div>Invoices</div><div>Payments</div><div>Reports</div></nav>
+<main><h2>New posting</h2><form id="f">
+<label>Statement no.<input name="statement" autocomplete="off"></label><label>Partner<input name="partner" autocomplete="off"></label>
+<label>Period<input name="period" autocomplete="off" placeholder="11/2026"></label><label>Amount in EUR<input name="amount" autocomplete="off" placeholder="1240.00"></label>
+<button>Post</button><div id="no" role="alert"></div></form></main>
+<section><h2>Posted today</h2><div id="list"></div></section></div>
+<footer>Practice ERP on this Mac with fictional data. It is not connected to a real company system.</footer>
+<script>
+const f=document.getElementById('f'),no=document.getElementById('no'),list=document.getElementById('list'),names=['statement','partner','period','amount'];
+const ask=async(p,b)=>{const r=await fetch(p,b&&{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}),j=await r.json();if(!r.ok)throw Error(j.error);return j};
+let sending=0,last='';
+names.forEach(n=>f[n].addEventListener('input',async()=>{sending++;try{await ask('/api/type',{field:n,text:f[n].value})}catch(e){no.textContent=e.message}sending--}));
+f.addEventListener('submit',async e=>{e.preventDefault();no.textContent='';try{await ask('/api/post',{})}catch(x){no.textContent=x.message}});
+const el=(t,c,s)=>{const x=document.createElement(t);if(c)x.className=c;if(s!=null)x.textContent=s;return x};
+async function look(){try{const s=await ask('/api/state');if(!sending)names.forEach(n=>{const on=f[n].value!==s.draft[n];f[n].classList.toggle('now',on);if(on)f[n].value=s.draft[n]});
+ const k=JSON.stringify(s.postings);if(k!==last){last=k;list.replaceChildren(...s.postings.slice().reverse().map(p=>{const d=el('div','post'+(p.reversed_by||p.reverses?' back':'')),l=el('div');
+  l.append(el('b','',p.statement),el('small','',p.partner+' · '+p.period+' · no. '+p.number+(p.reverses?' · reverses '+p.reverses:p.reversed_by?' · reversed by '+p.reversed_by:'')));
+  d.append(l,el('b','sum',(p.reverses?'−€':'€')+Math.abs(p.amount).toLocaleString('en',{minimumFractionDigits:2})));return d}))}}catch(e){no.textContent='The ERP is not running.'}
+ setTimeout(look,150)}
+look();
+</script></body></html>

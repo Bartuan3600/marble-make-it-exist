@@ -232,7 +232,7 @@ chose the threshold for `gpt-6-luna` after seeing the replies, so that row still
 The 16 exposed one mistake on their first run, which we then fixed. Eti misses a lot on the hard set, and it never names the
 wrong job. That is the trade we want. All of this is fictional data, so it says nothing about how often each case occurs in a real office.
 
-**Tests:** 414 Swift and 517 Python tests pass on this version. They use simulated windows, a fake microphone and a fake Reminders store.
+**Tests:** 415 Swift and 539 Python tests pass on this version. They use simulated windows, a fake microphone and a fake Reminders store.
 
 ## Trust and privacy
 
@@ -279,6 +279,8 @@ sh desktop-native/check-app.sh                                        # starts t
 | [Etc. for the Mac](desktop-native/README.md) | **Real** | Reads the open documents and writes to Numbers, your chosen file or Reminders. |
 | Teach Eti › **Record a routine** | **Real, early** | Records the apps you choose and replays with a yes per action. Not yet checked from start to finish. |
 | Teach Eti › **bundled examples** | **Practice** | Accepts only the unchanged files in `demo-kit/`. Writes real copies and real Reminders. The expense example fills Eti's own local page, not a real portal. |
+| [ERP posting](backend/erp/README.md) | **Practice** | Posts rows Eti filled and checked into a small ERP on this Mac: one yes, read-back, Stop, Undo by reversal. Runs from the Terminal, not yet from the app. The film's ERP scene is drawn. |
+| ["Is this your work?"](backend/discover/README.md) | **Prototype** | Finds jobs that repeat, and their rhythm, in the history Eti keeps. Runs from the Terminal, not yet in the app. The film's scene is an animation. |
 | Teach Eti › **Preview** and `--demo-…` start flags | **Scripted** | Made-up steps for showing the design. The pill has no demo tag. The window says it is a demo. `--demo-table` runs the real table code on made-up tables. |
 | [Practice desk and Cua](app/README.md), [Chrome extension](chrome-extension/README.md), [website](website/README.md), [judge desk](demo-site/README.md), [Windows](desktop-shell/README.md) and [macOS practice app](desktop-macos/README.md) | **Earlier experiments** | Our way here, when Eti was still called Pip. Practice data only. |
 
@@ -305,7 +307,7 @@ one), record and replay in live apps, OpenAI from inside the app, and a signed a
 | Folder | Contents |
 |---|---|
 | [`desktop-native/`](desktop-native/README.md) | The Mac app. `PipCore` holds the logic, `Pip` the interface. |
-| [`backend/`](backend/watch/README.md) | The engine: mail recognition, model gateway, recorder and replay, evaluation |
+| [`backend/`](backend/watch/README.md) | The engine: mail recognition, model gateway, recorder and replay, evaluation, practice ERP, search for repeated work |
 | [`contracts/`](contracts/README.md) | The local API |
 | [`docs/`](docs/architecture.md) | Architecture, Langfuse evidence, the challenge |
 | `app/`, `browser/`, `chrome-extension/`, `desktop-shell/`, `website/` and others | Earlier experiments |
