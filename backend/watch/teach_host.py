@@ -18,7 +18,7 @@ def emit(**event):
     print(json.dumps(event), flush=True)
 
 
-def capture(root, apps, read, send=emit, recorder=record):
+def capture(root, apps, read, send=emit, recorder=record, *, visual=False):
     if not apps or any(not isinstance(a, str) or not a.strip() for a in apps):
         raise ValueError("Choose the apps to record first.")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -39,7 +39,7 @@ def capture(root, apps, read, send=emit, recorder=record):
     with tempfile.TemporaryDirectory(dir=root) as temp:
         path = Path(temp) / "capture"
         try:
-            recorder(path, apps, 120, stop, on_session=update)
+            recorder(path, apps, 120, stop, on_session=update, **({"visual": True} if visual else {}))
         except ValueError:
             if name == "":
                 return
@@ -141,9 +141,9 @@ def main():
         # New values go through the private pipe, never the command line.
         values = json.loads(sys.stdin.readline())["values"]
 
-        def approve(title, detail):
+        def approve(title, detail, point=None):
             token = uuid4().hex
-            emit(approval={"id": token, "title": title, "detail": detail})
+            emit(approval={"id": token, "title": title, "detail": detail, "point": point})
             line = sys.stdin.readline()
             return bool(line and json.loads(line).get("approve") == token)
 
@@ -154,7 +154,7 @@ def main():
     elif request["action"] == "match":
         match_recording(Path(request["root"]), request["apps"])
     elif request["action"] == "record":
-        capture(Path(request["root"]), request["apps"], read_command)
+        capture(Path(request["root"]), request["apps"], read_command, visual=request.get("visual") is True)
     else:
         from backend.watch.teach_kit import plan, write_document
 

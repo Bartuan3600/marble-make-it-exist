@@ -13,6 +13,8 @@ from backend.executor.hybrid_router import ActionRequest, HybridActionRouter
 from backend.executor.mac_driver import MacOSUIDriver
 from backend.executor.review import ExpectedState
 from backend.watch.confidence import _pattern
+from backend.watch.visual_click import load_reference
+from backend.watch.visual_navigation import VisualNavigation
 
 WRITES = {"type", "paste"}
 EDITABLE = {"AXTextField", "AXTextArea", "AXComboBox", "AXCell", "Edit"}
@@ -137,10 +139,16 @@ def _document(root, source, mode, steps, values, approve):
         raise
 
 
+def _window(snapshot, step, *, untitled=False):
+    title = step["anchor"]["window"]["title"]
+    require(snapshot.app_name == step["app"] and (_pattern(title, snapshot.window_title)
+            or (untitled and title == snapshot.window_title == "")),
+            "Wrong app or window. Open the recorded destination and try again.")
+
+
 def _target(snapshot, step):
     anchor = step["anchor"]
-    require(snapshot.app_name == step["app"] and _pattern(anchor["window"]["title"], snapshot.window_title),
-            "Wrong app or window. Open the recorded destination and try again.")
+    _window(snapshot, step)
     hits = [e for e in snapshot.elements if e.role == anchor["role"] and e.name == anchor["label"]]
     require(len(hits) == 1 and hits[0].enabled, "The recorded control is missing, disabled or ambiguous.")
     return hits[0]
@@ -174,31 +182,54 @@ def run(root, apps, request, values, approve, send, stopped, *, driver_factory=M
         return _document(root, Path(request["document"]), desc["fileMode"], steps, values, approve)
 
     actions = []
+    visual = request.get("visual") is True
     for i, step in enumerate(steps):
         if i == trigger or step["kind"] == "copy":
             continue  # Trigger already occurred. A copy is a binding, never read the clipboard.
         anchor = step["anchor"]
-        require(anchor["role"] not in {"visual", ""} and anchor["window"]["title"],
-                "This recording needs an accessible control and window title.")
+        reference = None
+        if visual and step["kind"] == "click" and anchor.get("image"):
+            reference = load_reference(root / key, step)
+        require(reference or (anchor["role"] not in {"visual", ""} and anchor["window"]["title"]),
+                "Enable Visual clicks for a recording made with that option, or record again.")
         require(not anchor.get("column"), "Choose a table copy for recorded column actions.")
         if step["kind"] in WRITES:
             require(anchor["role"] in EDITABLE, "This recorded control is not editable.")
             # ui_type already focuses the target; never double click an input.
-            if (actions and actions[-1]["kind"] in {"click", "focus"} and actions[-1]["app"] == step["app"]
-                    and all(actions[-1]["anchor"][k] == anchor[k] for k in ("window", "role", "label"))):
+            if (actions and actions[-1][0]["kind"] in {"click", "focus"} and actions[-1][0]["app"] == step["app"]
+                    and all(actions[-1][0]["anchor"][k] == anchor[k] for k in ("window", "role", "label"))):
                 actions.pop()
         else:
-            require(anchor["label"] or anchor["role"] in EDITABLE, "Cannot identify an unnamed button.")
-        actions.append(step)
+            require(anchor["label"] or anchor["role"] in EDITABLE or reference,
+                    "Cannot identify an unnamed button.")
+        actions.append((step, reference))
     require(actions, "No actions remain after this trigger.")
     fixes = 0
-    for i, step in enumerate(actions, 1):
+    for i, (step, reference) in enumerate(actions, 1):
         require(not stopped(), "Stopped before the next action.")
         app = step["app"]
         wait(app, step["anchor"]["window"]["title"], send, stopped)
         driver = driver_factory(app_name=app)
+        if reference:
+            driver.allow_visual = True
         snap = driver.observe()
-        target = _target(snap, step)
+        _window(snap, step, untitled=bool(reference))
+        anchor = step["anchor"]
+        hits = [e for e in snap.elements if e.role == anchor["role"] and e.name == anchor["label"]]
+        # Never route around a disabled or ambiguous accessibility target.
+        by_image = reference and (anchor["role"] == "visual" or not hits or not snap.window_title)
+        if by_image:
+            require(not hits or len(hits) == 1 and hits[0].enabled, "Unsafe visual fallback.")
+            following = None
+            if i < len(actions):
+                next_step, next_reference = actions[i]
+                if next_step["app"] == app and next_reference:
+                    following = next_step["anchor"]["window"]["title"], next_reference
+            driver = VisualNavigation(driver, step, reference, stopped, following)
+            snap = driver.acquire()
+            target = snap.elements[0]
+        else:
+            target = _target(snap, step)
         identity = getattr(driver, "identity", None)
         writing = step["kind"] in WRITES
         if writing:
@@ -210,17 +241,17 @@ def run(root, apps, request, values, approve, send, stopped, *, driver_factory=M
             call = ("ui_type", dict(target_id=target.id, text=expected.value, clear_first=True))
         else:
             expected = ExpectedState(app, snap.window_title, target.name, role=target.role,
-                                     changed_from=snap.state_hash())
+                                     changed_from=snap.state_hash(), visual_click=bool(by_image))
             call = ("ui_click", dict(target_id=target.id))
         calls = [call, ("ui_done", {"success": True})]
-        router = HybridActionRouter(driver=driver, model_fn=scripted_model(calls))
+        router = HybridActionRouter(driver=driver, model_fn=driver.decide if by_image else scripted_model(calls))
         first = True
 
         def confirm(action, decision, current):
             nonlocal first
             if (stopped() or getattr(driver, "identity", None) != identity or
                     (first and current.state_hash() != snap.state_hash()) or
-                    _target(current, step).id != action.target_id):
+                    (target if by_image else _target(current, step)).id != action.target_id):
                 return False
             verb = "Click" if not writing else ("Replace" if first else "Correct")
             first = False
@@ -228,14 +259,20 @@ def run(root, apps, request, values, approve, send, stopped, *, driver_factory=M
             detail = f"{app} · {current.window_title}"
             if writing:
                 detail += f" → {action.text}"
-            if not approve(title, detail):
+            if by_image:
+                if not approve(title, f"{detail} · Check the marked spot", driver.point):
+                    return False
+            elif not approve(title, detail):
                 return False
             fresh = driver.observe()
             return (not stopped() and getattr(driver, "identity", None) == identity
-                    and fresh.state_hash() == current.state_hash() and _target(fresh, step).id == target.id)
+                    and fresh.state_hash() == current.state_hash()
+                    and (by_image or _target(fresh, step).id == target.id))
 
         result = router.run(ActionRequest("Replay one reviewed step", operation="ui_interact", expected=expected),
                             approve_fn=confirm)
+        if by_image and driver.pressed and not result.verified:
+            raise ValueError(f"Clicked step {i} once. Could not confirm a response. Check the app before retrying.")
         require(result.status == "done" and result.verified and any(s.executed for s in result.steps),
                 f"Stopped at step {i}. Check the target app before retrying.")
         fixes += result.corrections

@@ -36,8 +36,9 @@ bundled file sets. Drop unchanged inputs from the demo kit on the card or choose
 * Reminders needs one writable list called Etc Demo. Creation and completing the
   existing paid reminder require separate approval. Undo checks for later edits.
 
-To teach a routine, choose apps in Settings, enable watching and press
-**Record a routine**. Use fictional data and close unrelated windows. The packaged
+To teach a routine, enable watching and select **On this Mac**. **Apps for this
+routine** lets you select running apps for Teach Eti without changing background
+watching. The selection starts with your apps from Settings. Press **Record a routine**. Use fictional data and close unrelated windows. The packaged
 recorder needs Accessibility, Input Monitoring and Screen Recording. Save within
 two minutes. Cancel discards the session. Saved workflow JSON, labels and window
 images stay under Application Support/Pip/Teach.
@@ -52,9 +53,35 @@ Review the steps and enter fresh, single-line values for this run. A copy and
 its pastes share one input. Eti does not save the characters or read the clipboard.
 For live controls, switch to each requested app. Control-Return confirms each
 target, including any correction. Escape stops future steps. Check the target app
-for earlier edits and use its own Undo. A changed window, ambiguous label, secure
-field or visual-only target stops the run. A click is checked for a visible state
+for earlier edits and use its own Undo. A changed window, ambiguous label or
+detected secure field stops the run. A click is checked for a visible state
 change, which cannot verify delivery to an external service.
+
+### Visual clicks in custom apps
+
+1. Enable **Visual clicks** before recording. Open the selected app, pause briefly
+   after switching windows and click a distinctive icon. Wait for the screen to
+   respond before the next click. Save the routine.
+2. Select it from **Saved routines** with **Visual clicks** enabled. Automatic
+   matching uses accessible events only. Older visual recordings need re-recording.
+3. Choose **Run routine**. Switch to each requested app. Check the orange ring
+   before pressing Control-Return. Escape cancels the remaining steps.
+
+Eti prefers a unique accessible control. For a canvas or missing control it
+searches the current window for the recorded image patch. Each visual step
+checks the app, window and patch again after approval. If another window covers
+the target, several icons look alike, or there is too little detail, replay stops.
+After a click Eti looks for a visible change nearby or the appearance of the next
+recorded target in the same window. It can wait for a delayed
+response and will never repeat a click to force a change. Check the app if a
+click has no visible local effect.
+
+Image matching runs locally with the bundled macOS bridges. It needs no model
+download or API key. Window screenshots may show private text even when the app
+does not expose it through Accessibility. Keep sensitive windows closed. Use
+ordinary, visible windows and single left clicks. Dragging, scrolling, protected
+screens, global menus and typing into custom canvases are outside this mode.
+Text entry still requires a verifiable accessible field.
 
 For recordings with named next-row columns, choose a CSV, TSV or XLSX file with
 matching headers. For a plain unnamed editor in a TXT or Markdown recording,

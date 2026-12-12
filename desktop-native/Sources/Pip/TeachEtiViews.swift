@@ -58,6 +58,21 @@ struct TeachEtiCard: View {
     private func liveControls(_ bridge: TeachBridge) -> some View {
         @Bindable var bridge = bridge
         return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Menu("Apps for this routine") {
+                    ForEach(bridge.appChoices, id: \.self) { app in
+                        Toggle(app, isOn: Binding(
+                            get: { bridge.apps.contains(app) },
+                            set: { bridge.selectApp(app, enabled: $0) }))
+                    }
+                }
+                Toggle("Visual clicks", isOn: $bridge.visualClicks)
+                    .help("Find controls by comparing local window screenshots. Review the orange ring before each click.")
+            }
+            .disabled(bridge.busy)
+            if bridge.visualClicks {
+                Quiet("Pause briefly before clicking a distinct icon. Window images stay on this Mac.")
+            }
             if !bridge.saved.isEmpty {
                 HStack {
                     Menu("Saved routines") {
@@ -148,7 +163,7 @@ struct TeachEtiCard: View {
                     .font(Theme.small(.medium))
                     .foregroundStyle(Theme.quietInk)
                 } else {
-                    Quiet(teach.live ? "Records selected apps for up to 2 min · " + (teach.bridge?.apps.isEmpty == false ? teach.bridge!.apps.joined(separator: ", ") : "select apps in Settings")
+                    Quiet(teach.live ? "Records selected apps for up to 2 min · " + (teach.bridge?.apps.isEmpty == false ? teach.bridge!.apps.joined(separator: ", ") : "choose apps below and resume watching")
                                      : "Try an example. No apps are recorded or changed.")
                 }
             }

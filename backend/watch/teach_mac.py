@@ -16,10 +16,11 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from backend.teach import Observation, Recorder
+from backend.watch.visual_click import reference, window_bounds
 from backend.watch.macos import MacSystem, ScreencaptureShot
 
 
-def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, *, on_session=None, name=""):
+def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, *, on_session=None, name="", visual=False):
     if sys.platform != "darwin" or os.getenv("MOCK_MODE", "true").lower() not in ("0", "false", "no"):
         raise RuntimeError("Live Mac recording is off. Use Recorder with fictional observations offline.")
     if not 0 < seconds <= 120 or not apps or directory.resolve().is_relative_to(Path.cwd().resolve()):
@@ -47,7 +48,7 @@ def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, 
             failed = True  # tap disabled, never silently save a partial routine
             return event
         front = workspace.frontmostApplication()
-        if front.localizedName() not in recorder.allowed:
+        if not front or front.localizedName() not in recorder.allowed:
             return event
         point = None
         if kind == q.kCGEventLeftMouseDown:
@@ -60,7 +61,8 @@ def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, 
                 return event
         else:
             action = "type"  # never decode character data
-        item = (front.processIdentifier(), action, point)
+        timestamp = q.CGEventGetTimestamp(event) if point else None
+        item = (front.processIdentifier(), action, point, timestamp)
         if action != "type" or not queue or queue[-1] != item:
             queue.append(item)
         return event
@@ -77,13 +79,14 @@ def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, 
 
     def current():
         front = workspace.frontmostApplication()
-        if front.localizedName() not in recorder.allowed:
+        if not front or front.localizedName() not in recorder.allowed:
             return None
         pid = front.processIdentifier()
         app = ax.AXUIElementCreateApplication(pid)
+        ax.AXUIElementSetMessagingTimeout(app, 0.15)
         focus = attr(app, "AXFocusedUIElement")
         window = attr(app, "AXFocusedWindow")
-        if window is None or focus is None or secure(focus):
+        if secure(focus) or (not visual and (window is None or focus is None)):
             return None
         title, wid = mac.window(pid)
         if not wid:
@@ -133,6 +136,8 @@ def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, 
     mode = cf.kCFRunLoopDefaultMode
     deadline = time.monotonic() + seconds
     before, last = None, None
+    captured, geometry, last_title = 0, None, None
+    previous = None
     try:
         recorder.start(apps)
         cf.CFRunLoopAddSource(loop, source, mode)
@@ -144,20 +149,45 @@ def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, 
             state = current()
             if state is None:
                 queue.clear()
-                before, last = None, None
+                before, last, previous = None, None, None
                 continue
             identity, name, title, app, window, focus = state
             pid, wid = identity
             if identity != last:
-                before = None
-            if not queue and before:
+                before, previous = None, None
+            # Keep one pre-click image in memory. A post-click screenshot must never
+            # become the reference for an event queued during screencapture.
+            if not queue and before and (not visual or time.monotonic_ns() - captured < 400_000_000):
                 continue
+            bounds = window_bounds(q, wid) if visual else None
             after = shot(wid)
+            finished = time.monotonic_ns()
+            if visual:
+                check = current()
+                if not check or check[0] != identity or bounds != window_bounds(q, wid):
+                    before, last, previous = None, None, None
+                    queue.clear()
+                    continue
             last = identity
+            # A click can arrive during an idle capture. Retain the preceding
+            # sample until events from that interval have drained, only in RAM.
+            next_previous = (before, geometry, captured, last_title) if visual and not queue else None
             while queue and len(recorder.events) < 100:
-                owner, kind, point = queue.pop(0)
+                owner, kind, point, timestamp = queue.pop(0)
                 if owner != pid:
                     continue
+                if visual and not point and focus is None:
+                    continue
+                image = None
+                if point and visual:
+                    if not bounds or not (bounds[0] <= point[0] < bounds[0]+bounds[2]
+                                         and bounds[1] <= point[1] < bounds[1]+bounds[3]):
+                        continue
+                    if timestamp < captured and previous is not None:
+                        before, geometry, captured, last_title = previous
+                    previous = None
+                    if before and geometry == bounds and 0 <= timestamp - captured < 1_500_000_000:
+                        image = reference(before, bounds, point)
                 target = focus
                 if point:
                     error, target = ax.AXUIElementCopyElementAtPosition(app, *point, None)
@@ -167,6 +197,14 @@ def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, 
                                       ("AXTextField", "AXTextArea", "AXComboBox", "AXCell")):
                     continue
                 role = str(attr(target, "AXRole") or "visual")
+                if visual and point and (
+                        (image and last_title != title)
+                        or role in {"AXGroup", "AXWebArea", "AXWindow", "AXScrollArea", "AXImage",
+                                    "AXUnknown", "AXApplication", "AXLayoutArea"}
+                        or not label(target) and role not in {"AXTextField", "AXTextArea", "AXComboBox", "AXCell"}):
+                    role = "visual"
+                    if not image:
+                        raise ValueError("No pre-click image. Pause briefly after switching windows and record again.")
                 headers = attr(target, "AXColumnHeaderUIElements") or []
                 column = label(headers[0] if headers else attr(target, "AXColumnHeaderUIElement"))
                 path = unquote(urlsplit(str(attr(window, "AXDocument") or "")).path)
@@ -178,11 +216,15 @@ def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, 
                         save(after, prior.after or f"{index-1}-after.jpg")
                         continue
                 recorder.capture(Observation(
-                    name, title, kind, role, label(target), path, column,
+                    name, last_title if image else title, kind, role, label(target), path, column,
+                    image=image,
                     clipboard_revision=revision, before=save(before, f"{index}-before.jpg"),
                     after=save(after, f"{index}-after.jpg"),
                     crop=crop(before or after, wid, point, f"{index}-crop.tiff")))
-            before = after
+                if point and visual:
+                    before = None  # a second click needs its own observation
+            before, geometry, captured, last_title = after, bounds, finished, title
+            previous = next_previous
     finally:
         q.CGEventTapEnable(tap, False)
         cf.CFRunLoopRemoveSource(loop, source, mode)

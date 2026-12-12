@@ -24,6 +24,7 @@ class MacOSUIDriver:
         self.app_name = app_name
         self.settle_s = settle_s
         self.identity = None
+        self.allow_visual = False
         self.mac = None
         self.targets = {}
         self.before = self.after = None
@@ -67,7 +68,7 @@ class MacOSUIDriver:
     def _front(self):
         self._connect()
         front = self.workspace.frontmostApplication()
-        if front.localizedName() != self.app_name:
+        if not front or front.localizedName() != self.app_name:
             raise PermissionError("Unexpected foreground app")
         pid = front.processIdentifier()
         title, wid = self.mac.window(pid)
@@ -75,7 +76,7 @@ class MacOSUIDriver:
         self.ax.AXUIElementSetMessagingTimeout(app, 0.15)
         focus = self._attr(app, "AXFocusedUIElement")
         window = self._attr(app, "AXFocusedWindow")
-        if not wid or window is None or (focus is not None and self._secure(focus)):
+        if not wid or (window is None and not self.allow_visual) or (focus is not None and self._secure(focus)):
             raise PermissionError("No accessible non-secure foreground window")
         return (pid, wid, title), window, focus
 
@@ -106,7 +107,7 @@ class MacOSUIDriver:
         self.identity, root, focus = self._front()
         self.targets = {}
         elements = []
-        todo = deque([root])
+        todo = deque([root] if root is not None else [])
         deadline = time.monotonic() + 1.5
         for _ in range(400):
             if not todo or len(elements) >= 120 or time.monotonic() >= deadline:
@@ -140,6 +141,37 @@ class MacOSUIDriver:
             raise RuntimeError("Quartz could not create event")
         self.q.CGEventPost(self.q.kCGHIDEventTap, event)
 
+    def visual_frame(self):
+        from backend.watch.visual_click import decode, window_bounds
+        if not self.allow_visual:
+            raise PermissionError("Visual clicks are off")
+        self.identity, _, _ = self._front()
+        wid = self.identity[1]
+        bounds = window_bounds(self.q, wid)
+        data = self.screenshot()
+        self._guard()
+        if not bounds or bounds != window_bounds(self.q, wid):
+            raise PermissionError("Window moved during capture")
+        return decode(data, bounds), data
+
+    def visual_press(self, identity, bounds, point):
+        from backend.watch.visual_click import uncovered, window_bounds
+        self._guard()
+        q = self.q
+        if (not self.allow_visual or self.identity != identity or window_bounds(q, identity[1]) != bounds
+                or not uncovered(q, identity, point)):
+            raise PermissionError("Target window moved or covered")
+        error, hit = self.ax.AXUIElementCopyElementAtPosition(
+            self.ax.AXUIElementCreateSystemWide(), *point, None)
+        if not error and hit is not None:
+            err, pid = self.ax.AXUIElementGetPid(hit, None)
+            if (err or pid != identity[0] or self._secure(hit) or not self._attr(hit, "AXEnabled", True)):
+                raise PermissionError("Unsafe visual target")
+        self._guard()
+        if not uncovered(q, identity, point):
+            raise PermissionError("Target covered")
+        self._mouse(*point, "left", False)
+
     def click(self, x, y, button="left", double=False):
         self._guard()
         hits = [e for e in self.snapshot.elements if e.center == (x, y)]
@@ -164,6 +196,10 @@ class MacOSUIDriver:
                     return
                 if err != self.ax.kAXErrorActionUnsupported:
                     raise RuntimeError("AXPress failed, refusing a possible duplicate click")
+        self._mouse(x, y, button, double)
+
+    def _mouse(self, x, y, button, double):
+        q = self.q
         right = button == "right"
         pair = ((q.kCGEventRightMouseDown, q.kCGEventRightMouseUp) if right
                 else (q.kCGEventLeftMouseDown, q.kCGEventLeftMouseUp))

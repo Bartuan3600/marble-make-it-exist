@@ -47,6 +47,7 @@ class Observation:
     after: str = ""
     crop: str = ""
     secure: bool = False
+    image: dict | None = None
 
 
 def compile_workflow(events: list[Observation]) -> WorkflowBlueprint:
@@ -60,6 +61,8 @@ def compile_workflow(events: list[Observation]) -> WorkflowBlueprint:
         if ext in TABLES or ext in DOCUMENTS:
             window["extension"] = ext
         anchor = {"role": event.role, "label": event.label, "window": window}
+        if event.kind == "click" and event.image:
+            anchor["image"] = event.image
         if event.crop:
             anchor["crop"] = event.crop
         if event.column:

@@ -27,7 +27,38 @@ final class TeachBridge {
         let id, name: String
     }
 
-    private struct Approval: Decodable { let id, title, detail: String }
+    private struct Approval: Decodable {
+        let id, title, detail: String
+        let point: [CGFloat]?
+    }
+
+    /// Show the exact proposed Quartz point without taking focus from the destination.
+    private var marker: NSPanel?
+
+    private func showTarget(_ point: [CGFloat]) -> Bool {
+        guard point.count == 2, let main = NSScreen.screens.first else { return false }
+        let center = NSPoint(x: point[0], y: main.frame.maxY - point[1])
+        guard NSScreen.screens.contains(where: { $0.frame.contains(center) }) else { return false }
+        let rect = NSRect(x: center.x - 16, y: center.y - 16, width: 32, height: 32)
+        let panel = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        let ring = NSView(frame: NSRect(origin: .zero, size: rect.size))
+        ring.wantsLayer = true
+        ring.layer?.cornerRadius = 16
+        ring.layer?.borderWidth = 3
+        ring.layer?.borderColor = NSColor.systemOrange.cgColor
+        panel.contentView = ring
+        marker = panel
+        panel.orderFrontRegardless()
+        return true
+    }
 
     private struct Reply: Decodable {
         var recording: Recording?
@@ -57,7 +88,14 @@ final class TeachBridge {
     private var selectedID = ""
     var values: [String: String] = [:]
     private var document: URL?
-    private var pending: Approval?
+    private var pending: Approval? {
+        didSet {
+            if pending == nil {
+                marker?.orderOut(nil)
+                marker = nil
+            }
+        }
+    }
     var reviewingStep: Bool { pending != nil }
     var canReplay: Bool {
         guard let recording, model?.canStart == true, !apps.isEmpty else { return false }
@@ -123,7 +161,28 @@ final class TeachBridge {
         message = "Repeat the first click or copy in your selected apps within 45 seconds. Review the matched steps on Home."
         request("match")
     }
-    var apps: [String] { allowed() }
+    var visualClicks = false
+    private var selectedApps: [String]?
+    var apps: [String] {
+        let defaults = allowed()
+        return defaults.isEmpty ? [] : selectedApps ?? defaults
+    }
+
+    var appChoices: [String] {
+        let running = NSWorkspace.shared.runningApplications.compactMap { app -> String? in
+            guard app.activationPolicy == .regular, app.processIdentifier != ProcessInfo.processInfo.processIdentifier
+            else { return nil }
+            return app.localizedName
+        }
+        return Set(running + allowed() + apps).sorted()
+    }
+
+    func selectApp(_ app: String, enabled: Bool) {
+        guard !busy, !allowed().isEmpty else { return }
+        var selection = Set(apps)
+        if enabled { selection.insert(app) } else { selection.remove(app) }
+        selectedApps = selection.sorted()
+    }
 
     init(_ model: TeachEtiModel, root: URL, repo: @escaping () -> URL?, allowed: @escaping () -> [String]) {
         self.model = model
@@ -252,7 +311,7 @@ final class TeachBridge {
         guard let repo = repo() else { fail("Choose the local engine in Settings."); return }
         busy = true
         let process = Process(), stream = Pipe(), commands = Pipe()
-        var payload: [String: Any] = ["action": action, "root": root.path, "apps": apps,
+        var payload: [String: Any] = ["action": action, "root": root.path, "apps": apps, "visual": visualClicks,
                                      "files": selection.map(\.path), "case": example, "digest": current?.digest ?? ""]
         do {
             if action == "prepare" { payload["id"] = selectedID }
@@ -286,6 +345,10 @@ final class TeachBridge {
                     guard child === process else { continue }
                     let reply = try JSONDecoder().decode(Reply.self, from: Data(line.utf8))
                     if let approval = reply.approval {
+                        if let point = approval.point, !showTarget(point) {
+                            fail("The target is outside the visible displays.")
+                            continue
+                        }
                         pending = approval
                         message = approval.title + " · " + approval.detail
                         model?.replayPill(approval.title, detail: approval.detail)

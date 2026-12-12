@@ -20,6 +20,7 @@ class ExpectedState:
     frame_hash: str = ""
     role: str = ""
     changed_from: str = ""
+    visual_click: bool = False
 
     @classmethod
     def from_step(cls, step, *, window, slots, frame_bytes=None):
@@ -130,7 +131,13 @@ def review_result(router, request, trace, approve):
                         or (expected.app and snap.app_name != expected.app)
                         or (expected.window and snap.window_title != expected.window)):
                     break
-            if expected.changed_from:
+            if expected.visual_click:
+                # The adapter pins the process and window ID even if navigation changes the title.
+                # A missing target after dispatch alone is not evidence of a response.
+                if (not snap or snap.app_name != expected.app or not getattr(driver, "effect_seen", False)
+                        or not any(step.executed for step in trace.steps)):
+                    break
+            elif expected.changed_from:
                 # A recorded click is never repeated to manufacture a visible change.
                 if (not snap or not any(step.executed for step in trace.steps)
                         or snap.app_name != expected.app or snap.window_title != expected.window
