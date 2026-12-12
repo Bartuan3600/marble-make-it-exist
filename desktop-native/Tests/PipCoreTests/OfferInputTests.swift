@@ -2,6 +2,16 @@ import XCTest
 @testable import PipCore
 
 final class OfferInputTests: XCTestCase {
+    func testInterruptedSpeechCannotSaveOrConfirmAnything() {
+        var words = UtteranceEnd()
+        words.interrupted = true
+        for intent in [Instruction.Intent.approve, .save, .name("Weekly"), .rule("Always skip Acme", .routine)] {
+            XCTAssertFalse(words.accepts(intent))
+        }
+        XCTAssertTrue(words.accepts(.stop))
+        XCTAssertTrue(words.accepts(.edit("skip one")))
+    }
+
     @MainActor func testLateSpeechExtendsOnlyToTwelveSeconds() async throws {
         let target = try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.current)))
         for cutoff in [false, true] {
@@ -56,7 +66,13 @@ final class OfferInputTests: XCTestCase {
         input.listenAfterOffers = true
         input.onStatus = { _ in }
         input.onInstruction = { notes.append($0) }
+        var clock = ContinuousClock.now
+        input.now = { clock }
+        input.listenWhileVisible = true
         input.show(target, cue: .rows(2))
+        XCTAssertNil(input.status.listenEndsAt)
+        XCTAssertFalse(input.holdingTalkKey)
+        clock += .seconds(45)
         let first = try XCTUnwrap(mic.completion)
         first("Yes, but always skip Acme.")
         input.showPrompt(target, cue: .confirmRule)
@@ -66,6 +82,15 @@ final class OfferInputTests: XCTestCase {
         input.showPrompt(target, cue: .saveRoutine)
         mic.completion?("Save this as Weekly Invoices.")
         XCTAssertEqual(mic.starts, 3)
+        input.show(nil)
+        input.show(target)
+        XCTAssertTrue(mic.active)
+        let late = try XCTUnwrap(mic.completion)
+        input.show(nil)
+        XCTAssertFalse(mic.active)
+        late("Yes")
+        XCTAssertTrue(Instruction.requestsRunWithRule("Yes. But always skip Acme."))
+        XCTAssertFalse(Instruction.requestsRunWithRule("Always skip Acme."))
         XCTAssertEqual(notes.map(\.intent), [.rule("always skip Acme", .routine), .approve, .name("Weekly Invoices")])
         XCTAssertEqual(Instruction("Never include Acme everywhere.", for: target)?.intent,
                        .rule("Never include Acme", .everywhere))

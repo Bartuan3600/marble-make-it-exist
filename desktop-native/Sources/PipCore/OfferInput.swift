@@ -39,6 +39,15 @@ struct UtteranceEnd {
     private var lastActivity: ContinuousClock.Instant?
     private(set) var text = ""
     var canApprove = true
+    var interrupted = false
+
+    func accepts(_ intent: Instruction.Intent) -> Bool {
+        switch intent {
+        case .save, .name, .rule: return !interrupted
+        case .approve: return !interrupted && canApprove
+        default: return true
+        }
+    }
 
     mutating func level(_ value: Double, at now: ContinuousClock.Instant) {
         guard value.isFinite else { return }
@@ -124,6 +133,12 @@ public extension LocalVoice {
     public var listenAfterOffers = false {
         didSet { if !listenAfterOffers && automatic { cancel() } }
     }
+    /// Only for a visible Numbers prompt whose host calls show(nil) on focus loss or dismissal.
+    public var listenWhileVisible = false {
+        didSet { if !listenWhileVisible && automatic && listenDeadline == nil { cancel() } }
+    }
+    public var holdingTalkKey: Bool { state == .listening && !automatic }
+
     public var speakOffers = false {
         didSet { if oldValue && !speakOffers { cancel() } }
     }
@@ -164,7 +179,11 @@ public extension LocalVoice {
         guard current == target, let target else { return }
         let fresh = lastPresented != target
         lastPresented = target
-        guard let cue else { return }
+        guard let cue else {
+            // A revised Numbers review remains visible but must not repeat the spoken cue.
+            if case .table = target, listenWhileVisible { start(automatic: true) }
+            return
+        }
         guard fresh, listenAfterOffers, onStatus != nil, voice.isAvailable else {
             // The first time listening is needed, macOS asks. This offer then shows the mic chip;
             // audio starts only on a later offer or a press, never on a permission reply.
@@ -217,9 +236,12 @@ public extension LocalVoice {
         let seconds = automatic ? 5 : 12
         let start = now()
         let hardStop = start + .seconds(12)
-        listenDeadline = start + .seconds(seconds)
+        let continuous: Bool
+        if case .table = target { continuous = automatic && listenWhileVisible }
+        else { continuous = false }
+        listenDeadline = continuous ? nil : start + .seconds(seconds)
         let indicator = Status(state: .listening,
-                               listenEndsAt: automatic ? Date().addingTimeInterval(Double(seconds)) : nil,
+                               listenEndsAt: automatic && !continuous ? Date().addingTimeInterval(Double(seconds)) : nil,
                                micAvailable: true)
         // Publish the indicator first. Closing the review here must prevent capture.
         if automatic {
@@ -230,7 +252,7 @@ public extension LocalVoice {
         voice.onPreview = { [weak self] preview in
             guard let self, self.generation == token, self.current == target, self.state == .listening else { return }
             let now = self.now()
-            guard let deadline = self.listenDeadline, now < deadline else { return }
+            if let deadline = self.listenDeadline, now >= deadline { return }
             switch preview {
             case .level(let value):
                 self.status.level = value.isFinite ? min(1, max(0, value)) : 0
@@ -238,14 +260,14 @@ public extension LocalVoice {
             case .partial(let text):
                 guard text.unicodeScalars.count <= 280,
                       !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
-                else { self.utterance.canApprove = false; self.status.heard = nil; return }
+                else { self.utterance.interrupted = true; self.status.heard = nil; return }
                 self.utterance.partial(text, at: now)
                 self.status.heard = text
             }
             // Leave enough room for a complete pause after words near the deadline.
             // Avoid moving a timer on every audio buffer. Never renew a stale capture.
             if self.automatic, self.generation == token, self.state == .listening,
-               deadline < hardStop, deadline - now < UtteranceEnd.unclear,
+               let deadline = self.listenDeadline, deadline < hardStop, deadline - now < UtteranceEnd.unclear,
                self.utterance.stillSpeaking(at: now) {
                 let extended = min(now + .seconds(2), hardStop)
                 self.listenDeadline = extended
@@ -265,10 +287,11 @@ public extension LocalVoice {
             var text = text
             if text == nil, case .open = target { text = self.status.heard }
             let valid = self.finalDeadline.map { ContinuousClock.now <= $0 }
-                ?? (automatic && self.state == .listening && (self.listenDeadline.map { self.now() < $0 } ?? false))
+                ?? (automatic && self.state == .listening && (self.listenDeadline.map { self.now() < $0 } ?? continuous))
             guard valid, let text, let note = Instruction(text, for: target),
-                  note.intent != .approve || (self.utterance.canApprove &&
-                      (!automatic || Instruction.handsFreeApprovals.contains(Instruction.answer(text)))) else {
+                  self.utterance.accepts(note.intent),
+                  note.intent != .approve || !automatic ||
+                      Instruction.handsFreeApprovals.contains(Instruction.answer(text)) else {
                 if automatic { self.cancel() } else { self.unavailable() }
                 return
             }
@@ -280,7 +303,7 @@ public extension LocalVoice {
         }
         guard generation == token else { return }
         guard started else { unavailable(); return }
-        expire(after: .seconds(seconds))
+        if !continuous { expire(after: .seconds(seconds)) }
         if !automatic { status = indicator }
     }
 
@@ -332,7 +355,7 @@ public extension LocalVoice {
             if !self.automatic { self.unavailable() }
             else if self.state == .listening {
                 // The time limit may have cut off "yes, but …". Allow a final edit only.
-                self.utterance.canApprove = false
+                self.utterance.interrupted = true
                 self.release()
             } else { self.cancel() }
         }

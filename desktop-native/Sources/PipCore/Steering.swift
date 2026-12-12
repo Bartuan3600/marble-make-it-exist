@@ -40,6 +40,14 @@ public struct Instruction: Sendable, Equatable {
     static let declines: Set<String> = ["no", "no thanks", "not now", "no not now", "nope", "stop", "cancel",
                                         "stop now", "cancel this", "skip it", "skip this"]
 
+    private static let correctionPrefix = #"^(?:yes|ok|okay)[ ,.!—]+but[ ,.!—]+"#
+
+    public static func requestsRunWithRule(_ words: String) -> Bool {
+        let line = words.trimmingCharacters(in: .whitespaces)
+        return line.lowercased().hasPrefix("yes") &&
+            line.range(of: correctionPrefix, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     public init?(_ text: String, for target: ReviewTarget) {
         guard text.unicodeScalars.count <= 280,
               !text.unicodeScalars.contains(where: {
@@ -64,7 +72,7 @@ public struct Instruction: Sendable, Equatable {
             intent = .approve
             return
         }
-        if let prefix = line.range(of: #"^(?:yes|ok|okay)[ ,]+but[ ,]+"#, options: [.regularExpression, .caseInsensitive]) {
+        if let prefix = line.range(of: Self.correctionPrefix, options: [.regularExpression, .caseInsensitive]) {
             line.removeSubrange(prefix)
             if case .table = target, let routine = Self.routineIntent(line) {
                 intent = routine
