@@ -83,3 +83,24 @@ dialog img { display: block; max-width: 100%; max-height: 80vh }
 #pill .pip-pill { transition: padding .3s var(--pip-spring, ease), box-shadow .3s }
 main { padding-bottom: 96px }
 #pill { bottom: max(14px, env(safe-area-inset-bottom)) }
+
+/* Brain mode (Offline rules / Local LLM / Cloud): compact, Soft Ambient palette only. */
+#brain { margin: 16px 0 14px; border: 1px solid #eae1bf; border-radius: 14px; background: #fffdf6; font-size: 14px }
+#brain summary { display: flex; align-items: center; gap: 8px; padding: 9px 13px; cursor: pointer; font-weight: 550; color: #3b2d03; list-style: none; border-radius: 14px }
+#brain summary::-webkit-details-marker { display: none }
+#brain summary::after { content: "▾"; margin-left: auto; color: #b08734; transition: transform .18s }
+#brain[open] summary::after { transform: rotate(180deg) }
+#brain summary:focus-visible { outline: 3px solid #b08734; outline-offset: 2px }
+#brain-now { font-weight: 550; color: #6b4e08; background: #f5efa6; border-radius: 999px; padding: 1px 9px; font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.brain-body { padding: 2px 13px 13px; display: grid; gap: 6px; min-width: 0 }
+.brain-body label { font-size: 12px; color: #6b5832; margin-top: 4px }
+.brain-body select { width: 100%; min-width: 0; font: inherit; font-size: 14px; color: #3b2d03; background: #fbf7ec; border: 1px solid #eae1bf; border-radius: 10px; padding: 7px 9px }
+.brain-body select:focus-visible { outline: 3px solid #b08734; outline-offset: 2px }
+.brain-row { display: flex; gap: 6px; align-items: center; min-width: 0 }
+.brain-row select { flex: 1 }
+#llm-refresh { border: 1px solid #eae1bf; background: #fbf7ec; color: #6b4e08; padding: 6px 11px; border-radius: 10px; flex: none }
+#llm-refresh:hover { background: #f5efa6 }
+#llm-status { margin-top: 6px; display: flex; gap: 7px; align-items: baseline; font-size: 13px }
+#llm-status::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #eae1bf; border: 1px solid #b08734; transform: translateY(-1px) }
+#llm-status[data-state="ready"]::before { background: #f4d36b; border-color: #b08734 }
+#llm-status[data-state="offline"]::before { background: transparent; border-color: #6b4e08 }

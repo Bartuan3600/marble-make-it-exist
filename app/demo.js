@@ -456,6 +456,40 @@ window.addEventListener("pagehide", () => {
   if (proposal) fetch("/api/v1/cancel", { method: "POST", keepalive: true,
     headers: { "Content-Type": "application/json" }, body: JSON.stringify({ proposal_id: proposal.proposal_id }) });
 });
+// Brain mode: Offline rules (default) / Local LLM (Ollama) / Cloud OpenAI. Any failure here stays quiet:
+// Pip keeps working with the offline rules.
+const brainLabel = { mock: "Offline rules", local: "Local LLM", cloud: "Cloud OpenAI" };
+function renderBrain(s) {
+  const mode = s.mode, local = s.local || {}, active = s.active_model || "";
+  const models = [...new Set([local.default_model, ...(local.models || []), mode === "local" ? active : null].filter(Boolean))];
+  $("llm-mode").value = mode;
+  $("llm-local").hidden = mode !== "local";
+  $("llm-model").replaceChildren(...models.map(name => { const o = element("option", name); o.value = name; return o; }));
+  if (mode === "local" && models.includes(active)) $("llm-model").value = active;
+  $("brain-now").textContent = mode === "local" ? "Local · " + (active || local.default_model) : brainLabel[mode];
+  const status = $("llm-status");
+  if (mode === "local") {
+    status.dataset.state = local.available ? "ready" : "offline";
+    status.textContent = local.available ? "Ollama ready · " + active : "Ollama offline · rules fallback";
+  } else if (mode === "cloud") {
+    status.dataset.state = s.cloud_configured ? "ready" : "offline";
+    status.textContent = s.cloud_configured ? "OpenAI key set · practice text goes to OpenAI" : "No OpenAI key · rules fallback";
+  } else {
+    status.dataset.state = "";
+    status.textContent = "Deterministic rules, nothing leaves this computer.";
+  }
+}
+async function brainRequest(path, body) {
+  $("llm-mode").disabled = true;
+  try { renderBrain(await api(path, body)); }
+  catch { $("llm-status").dataset.state = "offline"; $("llm-status").textContent = "Brain unavailable · rules fallback"; }
+  $("llm-mode").disabled = false;
+}
+$("llm-mode").onchange = () => brainRequest("llm/mode", { mode: $("llm-mode").value });
+$("llm-model").onchange = () => brainRequest("llm/mode", { mode: "local", model: $("llm-model").value });
+$("llm-refresh").onclick = () => brainRequest("llm/status");
+brainRequest("llm/status");
+
 sprite("logo", "header");
 syncPill();
 idle();
