@@ -10,7 +10,14 @@ repo=$(dirname "$here")
 resources=$1
 
 engine="$resources/engine"
-rm -rf "$engine" "$resources/python"
+if [ -z "$resources" ] || [ "$resources" = / ] || [ -e "$engine" ] || [ -e "$resources/python" ]; then
+    echo "engine.sh: use a fresh Resources folder." >&2
+    exit 1
+fi
+if [ -n "${ETC_RELEASE:-}" ] && [ -n "${ETC_SYSTEM_PYTHON:-}" ]; then
+    echo "engine.sh: release builds require bundled Python." >&2
+    exit 1
+fi
 mkdir -p "$engine/docs/marble-reference/upstream"
 # Only what the two helpers read at run time: no tests, no caches, no .env, no Git data.
 (cd "$repo" && find backend -type f \( -name '*.py' -o -name '*.json' -o -name '*.js' \) ! -path 'backend/tests/*' -print) |

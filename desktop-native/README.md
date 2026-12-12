@@ -12,7 +12,10 @@ Run from the repository root with Python 3.9 or later.
 sh desktop-native/verify.sh
 ```
 
-Every platform replays six fictional messages against the local watcher and API.
+Every platform copies the engine into a temporary app folder and imports its helpers
+outside the repo with the host Python and no site packages. It also checks that a
+release cannot opt out of bundled Python. The Mac release check runs the actual bundled
+interpreter. Every platform replays six fictional messages against the local watcher and API.
 The window reader and saved-item reports are simulated. No mailbox, microphone or
 real Reminders are needed. On macOS the script also builds the app and runs the
 Swift tests with a fake store. The full package requires Xcode 26, Swift 6.2 and
@@ -31,6 +34,7 @@ and a saved notary profile in `ETC_NOTARY_PROFILE`. Without both, the script say
 is a test build. The signed and notarized path has not been run yet.
 
 If a local helper stops on its own, Etc. starts it again up to three times in ten minutes.
+Recovery uses the current list of allowed apps, even when it changes during setup.
 The log of the run that ended stays in `logs/previous-server.log` or `previous-watcher.log`.
 
 ## First start

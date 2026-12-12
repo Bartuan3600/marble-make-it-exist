@@ -77,6 +77,26 @@ final class SupervisorTests: XCTestCase {
         XCTAssertEqual(supervisor.status, .paused)
     }
 
+    func testServerCrashRespectsChangedAppsWhileWaitingForAccessibility() async throws {
+        await supervisor.start(repo: repo, apps: "Mail", today: nil)
+        let server = try XCTUnwrap(try pids().first)
+        await supervisor.start(repo: repo, apps: "Notes", today: nil)
+        XCTAssertEqual(supervisor.status, .needsAccessibility(app: ""))
+        XCTAssertEqual(try pids().first, server)
+        XCTAssertEqual(supervisor.plan?.apps, "Notes")
+        allow()
+        XCTAssertEqual(kill(server, SIGKILL), 0)
+        await wait(15) { status in
+            if case .watching = status { return true }
+            return false
+        }
+        XCTAssertEqual(supervisor.status, .watching(apps: "Notes"))
+        XCTAssertNotEqual(try pids().first, server)
+        let watcher = try XCTUnwrap(supervisor.plan?.watcherArguments)
+        XCTAssertTrue(watcher.contains("Notes"))
+        XCTAssertFalse(watcher.contains("Mail"))
+    }
+
     func testRestartsAreFewAndSpacedOut() {
         var policy = RestartPolicy()
         let now = Date(timeIntervalSince1970: 0)

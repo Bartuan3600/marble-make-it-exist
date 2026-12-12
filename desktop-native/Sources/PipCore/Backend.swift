@@ -167,6 +167,7 @@ public struct BackendPlan: Equatable, Sendable {
             "TMPDIR": NSTemporaryDirectory(),
             "PYTHONPATH": repo.path,
             "PYTHONUNBUFFERED": "1",
+            "PYTHONNOUSERSITE": "1",   // do not load packages or startup hooks from the user's Python
             "PYTHONDONTWRITEBYTECODE": "1",   // leave no files in the repo
             "MOCK_MODE": "true",
             "API_PORT": String(apiPort),

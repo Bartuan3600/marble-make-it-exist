@@ -171,6 +171,7 @@ final class BackendTests: XCTestCase {
                                paths: paths, today: "2026-12-07")
         let env = plan.environment
         XCTAssertEqual(env["MOCK_MODE"], "true")
+        XCTAssertEqual(env["PYTHONNOUSERSITE"], "1")
         XCTAssertEqual(env["PIP_DIARY_PATH"], "/tmp/pip-test/Pip/diary.sqlite")
         XCTAssertEqual(env["PIP_LEARNED_PATH"], "/tmp/pip-test/Pip/learned.json")
         XCTAssertEqual(env["PIP_TODAY"], "2026-12-07")
