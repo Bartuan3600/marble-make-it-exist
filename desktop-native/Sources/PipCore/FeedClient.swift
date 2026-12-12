@@ -63,6 +63,34 @@ public struct FeedClient: Sendable {
         return try FeedSnapshot.decode(body)
     }
 
+    /// Correction receipts are deliberately distinct from approval receipts.
+    func steer(_ note: String?, id: String, revision: Int) async -> SteeringReply {
+        struct Response: Decodable {
+            let mode: String
+            let offer_id: String
+            let revision: Int?
+            let forwarded: Bool?
+        }
+        let action = note == nil ? "dismiss" : "note"
+        var body: [String: Any] = ["action": action, "offer_id": id, "revision": revision]
+        body["user_note"] = note
+        var request = URLRequest(url: base.appendingPathComponent("v1/act"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 10
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        do {
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let (status, data) = try await http.send(request)
+            if status == 409 { return .stale }
+            let result = try JSONDecoder().decode(Response.self, from: data)
+            guard result.offer_id == id else { return .unavailable }
+            if note == nil, status == 200, result.mode == "dismissed" { return .stopped }
+            if note != nil, status == 202, result.mode == "pending", result.revision == revision,
+               result.forwarded != true { return .pending }
+        } catch { return .unavailable }
+        return .unavailable
+    }
+
     /// `POST /v1/act` with the exact offer id and the revision it was published at.
     /// Never throws: a failed or unreadable answer is `.unknown`, which callers treat as "not confirmed".
     public func act(_ action: FeedAction, offerID: String, revision: Int) async -> FeedAnswer {

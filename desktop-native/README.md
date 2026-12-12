@@ -52,6 +52,31 @@ minutes. A review expires for nudges after 30 minutes. Dismissal leaves the
 work untouched. This measures absence from a review, not distraction or time in
 other apps. The host supplies presence and decides how to present the notice.
 
+## Correct a preview
+
+[OfferInput](Sources/PipCore/OfferInput.swift) starts silent. Keep the current
+review visible and call `show(nil)` on pause, leaving the task or closing a
+review. Only short built-in phrases can be spoken. Press starts one recording.
+Release ends capture. Cancel on the first keystroke. A cancelled, early, old or
+low-confidence transcript cannot edit a proposal.
+
+[MacVoice](Sources/PipCore/MacVoice.swift) requires the microphone and speech
+usage descriptions in the app bundle, both permissions and on-device US English
+recognition. The app must request access separately from a press. If unavailable,
+use typing. Unit tests use a fake microphone and never request access.
+
+Both paths produce an [Instruction](Sources/PipCore/Steering.swift) tied to the
+original offer. For three rows, “Yes, but skip the last one and use Wednesday”
+previews two rows. It requires one unambiguous ISO date column named Date, Due
+or Due date. A weekday means its next occurrence. The same weekday as today
+needs clarification. A new review invalidates the old approval. Only a fresh
+click or key can save.
+
+For Mail, `PillDriver.respond` answers why locally and sends corrections to the
+[watcher](../backend/watch/README.md) using the note protocol from #120. A
+pending correction can be stopped. No correction request can authorize a write.
+The watcher, app controls and Mac permissions must all be connected for a live run.
+
 ## Run on a recording Mac
 
 1. Use a test account with an empty default Reminders list and only the fictional

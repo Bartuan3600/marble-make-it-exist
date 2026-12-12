@@ -1,0 +1,134 @@
+import Foundation
+
+/// Capture when editing begins. A note may only address that exact review.
+public enum ReviewTarget: Equatable, Sendable {
+    case table(TableRun.ID)
+    case mail(session: String, offer: String, revision: Int, proposal: String, binding: String, window: String)
+
+    public init?(snapshot: FeedSnapshot) {
+        guard !snapshot.closed, let item = snapshot.current, !snapshot.session.isEmpty,
+              !item.offerID.isEmpty, item.revision > 0, !item.proposal.proposalID.isEmpty,
+              !item.window.isEmpty, item.binding == snapshot.session + "/" + item.proposal.caseID,
+              PillOffer(feed: item) != nil || item.proposal.kind == "question" else { return nil }
+        self = .mail(session: snapshot.session, offer: item.offerID, revision: item.revision,
+                     proposal: item.proposal.proposalID, binding: item.binding, window: item.window)
+    }
+}
+
+/// No instruction, including a spoken "yes", has an approval action.
+public struct Instruction: Sendable, Equatable {
+    enum Intent: Equatable, Sendable {
+        case why, stop, confirmManually, edit(String)
+    }
+    public let target: ReviewTarget
+    let intent: Intent
+
+    public init?(_ text: String, for target: ReviewTarget) {
+        guard text.unicodeScalars.count <= 280,
+              !text.unicodeScalars.contains(where: {
+                  [.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+              }) else { return nil }
+        self.target = target
+        var line = text.trimmingCharacters(in: .whitespaces)
+        guard !line.isEmpty else { return nil }
+        let query = line.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))
+        if query == "why" || query.hasPrefix("why ") { intent = .why; return }
+        if ["stop", "cancel", "stop now", "cancel this"].contains(query), !line.contains("?") {
+            intent = .stop
+            return
+        }
+        if ["yes", "confirm", "approve", "save", "save it", "do it", "okay", "ok"].contains(query) {
+            intent = .confirmManually
+            return
+        }
+        if let prefix = line.range(of: #"^(?:yes|ok|okay)[ ,]+but[ ,]+"#, options: [.regularExpression, .caseInsensitive]) {
+            line.removeSubrange(prefix)
+        }
+        guard !line.isEmpty else { return nil }
+        intent = .edit(line)
+    }
+}
+
+public enum SteeringReply: Equatable, Sendable {
+    case explanation(String), confirmManually, review(TableRun), pending, stopped, stale, unavailable
+}
+
+public extension TableBatch {
+    func respond(to instruction: Instruction, today: DayDate) -> SteeringReply {
+        guard case .table(let id) = instruction.target, let run = reviewForInput(id) else { return .stale }
+        if instruction.intent == .stop {
+            stop()
+            return .stopped
+        }
+        guard run.phase == .review else { return .stale }
+        switch instruction.intent {
+        case .why: return .explanation("The completed row for \(run.example) matched one source row and column order.")
+        case .confirmManually: return .confirmManually
+        case .stop: return .stale
+        case .edit(let text):
+            guard let review = revise(id, { $0.edit(text, today: today) }) else { return .stale }
+            return .review(review)
+        }
+    }
+}
+
+private extension TablePreview {
+    /// Apply the complete request or none of it. Never guess which date field to change.
+    func edit(_ text: String, today: DayDate) -> TablePreview? {
+        var result = self
+        let line = text.lowercased().replacingOccurrences(of: "’", with: "'")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        let parts = line.components(separatedBy: " and ")
+        guard (1...2).contains(parts.count) else { return nil }
+        var skipped = false, changedDate = false
+        for part in parts {
+            if ["skip the last one", "skip the last row", "skip the last", "skip last"].contains(part) {
+                guard !skipped, result.rows.count > 1 else { return nil }
+                result.rows.removeLast()
+                skipped = true
+            } else {
+                guard !changedDate, let prefix = ["use ", "make it ", "change the date to ", "set the date to "]
+                    .first(where: { part.hasPrefix($0) }),
+                      let date = today.resolve(String(part.dropFirst(prefix.count))) else { return nil }
+                let dates = headers.indices.filter { ["date", "due", "due date"].contains(headers[$0].lowercased()) }
+                guard dates.count == 1, let column = dates.first,
+                      rows.allSatisfy({ $0.values[column] != $0.caseID && DayDate(iso: $0.values[column]) != nil })
+                else { return nil }
+                for i in result.rows.indices { result.rows[i].values[column] = date.iso }
+                changedDate = true
+            }
+        }
+        return result
+    }
+}
+
+private extension DayDate {
+    func resolve(_ phrase: String) -> DayDate? {
+        if let exact = DayDate(iso: phrase), exact.iso > iso { return exact }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        guard let start = calendar.date(from: components) else { return nil }
+        let offset: Int
+        if ["tomorrow", "tomorrow's date"].contains(phrase) {
+            offset = 1
+        } else {
+            let days = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+            guard let day = days.firstIndex(of: phrase) else { return nil }
+            offset = (day + 8 - calendar.component(.weekday, from: start)) % 7
+            guard offset > 0 else { return nil }
+        }
+        guard let next = calendar.date(byAdding: .day, value: offset, to: start) else { return nil }
+        return DayDate(date: next, calendar: calendar)
+    }
+}
+
+extension FeedSnapshot {
+    func matches(_ target: ReviewTarget) -> Bool {
+        guard !closed else { return false }
+        if let pending, case .mail(let source, let id, let revision, _, let binding, let window) = target {
+            return source == session && pending.offerID == id && pending.revision == revision
+                && pending.binding == binding && pending.window == window
+        }
+        return target == ReviewTarget(snapshot: self)
+    }
+}

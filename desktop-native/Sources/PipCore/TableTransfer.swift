@@ -118,10 +118,11 @@ public struct TablePreview: Equatable, Sendable {
         public let caseID: String
         public let label: String
         public let range: String
-        public let values: [String]
+        public internal(set) var values: [String]
     }
 
     public let destination: String
+    public let headers: [String]
     public internal(set) var rows: [Row]
     public let learnedFrom: [String]
     public let verifiedRunCount: Int?
@@ -145,6 +146,7 @@ public struct TableRun: Equatable, Sendable {
     public internal(set) var phase: Phase
     public internal(set) var preview: TablePreview
     public let example: String
+    public internal(set) var needsClarification = false
 }
 
 private enum TableError: Error { case changed }
@@ -173,7 +175,7 @@ public actor TableBatch {
     }
 
     /// A reminder can only refer to the current unapproved review.
-    public var pendingReviewID: TableRun.ID? { current?.phase == .review ? current?.id : nil }
+    public var pendingReviewID: TableRun.ID? { current?.phase == .review && current?.needsClarification == false ? current?.id : nil }
 
     public func observe() -> TableRun? { review(requireNewRow: true) }
 
@@ -204,10 +206,33 @@ public actor TableBatch {
         }
         first = pattern.first
         let destination = [base.documentID, base.sheet, base.table].joined(separator: " › ")
-        let preview = TablePreview(destination: destination, rows: pattern.rows, learnedFrom: [], verifiedRunCount: nil)
+        let preview = TablePreview(destination: destination, headers: base.headers, rows: pattern.rows, learnedFrom: [], verifiedRunCount: nil)
         let run = TableRun(id: TableRun.ID(), phase: .review, preview: preview, example: pattern.example)
         current = run
         return run
+    }
+
+    func reviewForInput(_ id: TableRun.ID) -> TableRun? {
+        guard let current, current.id == id else { return nil }
+        switch current.phase {
+        case .working, .review: return current
+        default: return nil
+        }
+    }
+
+    /// An edit consumes the old approval ID, including when the edit is unclear.
+    /// The public steering path can only remove the last row or change a date.
+    func revise(_ id: TableRun.ID, _ edit: @Sendable (TablePreview) -> TablePreview?) -> TableRun? {
+        guard let run = current, run.id == id, run.phase == .review else { return nil }
+        guard let original, let inputs, (try? table.read()) == original, (try? source.read()) == inputs else {
+            stop()
+            return nil
+        }
+        let next = edit(run.preview)
+        let updated = TableRun(id: .init(), phase: .review, preview: next ?? run.preview,
+                               example: run.example, needsClarification: next == nil)
+        current = updated
+        return updated
     }
 
     public func dismiss(_ id: TableRun.ID) -> TableRun? {
@@ -227,7 +252,8 @@ public actor TableBatch {
 
     @discardableResult
     public func approve(_ id: TableRun.ID, progress: @Sendable (TableRun) async -> Void = { _ in }) async -> TableRun? {
-        guard var run = current, run.id == id, run.phase == .review, var expected = original, let inputs else { return nil }
+        guard var run = current, run.id == id, run.phase == .review, !run.needsClarification,
+              var expected = original, let inputs else { return nil }
         stopRequested = false
         let clock = ContinuousClock.now
         for index in run.preview.rows.indices {

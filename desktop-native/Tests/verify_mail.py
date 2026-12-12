@@ -55,9 +55,42 @@ class MailReplay(unittest.TestCase):
                     self.assertTrue(proposal["requires_send_confirmation"])
                     self.assertEqual([g["field_id"] for g in proposal["ghost_fields"]], ["reminder-draft"])
 
-    def test_one_accept_switch_retry_and_undo(self):
-        feed = FeedServer(self.board, 0, self.watcher.on_feed_action, log=lambda _: None).start()
+    def start_feed(self):
+        hooks = {}
+        if hasattr(self.watcher, "verify_source"):
+            hooks = dict(verify=self.watcher.verify_source, on_note=self.watcher.on_feed_note)
+        feed = FeedServer(self.board, 0, self.watcher.on_feed_action, log=lambda _: None, **hooks).start()
         self.addCleanup(feed.stop)
+        return feed
+
+    def test_correction_needs_a_fresh_approval_on_the_same_message(self):
+        if not hasattr(self.watcher, "on_feed_note"):
+            self.skipTest("Needs the correction service from #120")
+        feed = self.start_feed()
+        before = self.open_message("INV-204")
+        rev = self.board.revision
+
+        def submit(action, item, **fields):
+            request = dict(action=action, offer_id=item["offer_id"], revision=item["revision"], **fields)
+            return self.api.post(request, "/v1/act", port=feed.port)
+
+        self.assertEqual(submit("note", before, user_note="Make it Friday")[0], 202)
+        revised = self.board.wait(rev + 1, 3)["current"]
+        self.assertIsNotNone(revised)
+        self.assertEqual(revised["binding"], before["binding"])
+        self.assertNotEqual(revised["offer_id"], before["offer_id"])
+        self.assertEqual(revised["state"]["proposal"]["ghost_fields"][0]["value"], "2026-12-18")
+        self.assertEqual(submit("accept", before)[0], 409)
+        self.assertEqual(self.api.diary.verified_reminders(), 0)
+        code, result = submit("accept", revised)
+        self.assertEqual(code, 200)
+        self.assertTrue(result["forwarded"])
+        self.assertEqual(result["proposal_id"], revised["state"]["proposal"]["proposal_id"])
+        self.assertEqual(submit("accept", revised)[0], 409)
+        self.assertEqual(self.api.diary.verified_reminders(), 0, "Approval alone is not a verified receipt")
+
+    def test_one_accept_switch_retry_and_undo(self):
+        feed = self.start_feed()
         offer = self.open_message("INV-204")
         self.assertIsNotNone(offer)
         p = offer["state"]["proposal"]

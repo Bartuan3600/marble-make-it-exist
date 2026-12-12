@@ -105,6 +105,95 @@ final class NumbersTests: XCTestCase {
         }
     }
 
+    func testSkipLastAndUseWednesdayRequiresNewAcceptance() async throws {
+        let t = table()
+        let batch = session(t)
+        let monday = try XCTUnwrap(DayDate(iso: "2026-12-14"))
+        let pending = await batch.prepare()
+        let old = try XCTUnwrap(pending)
+        let note = try XCTUnwrap(Instruction("Yes, but skip the last one and use Wednesday.", for: .table(old.id)))
+        let answer = await batch.respond(to: note, today: monday)
+        guard case .review(let changed) = answer else { return XCTFail("Expected revised preview") }
+        XCTAssertFalse(changed.needsClarification)
+        XCTAssertNotEqual(old.id, changed.id)
+        XCTAssertEqual(changed.preview.rows.map(\.values), [
+            ["FP-2058", "Fern Press", "€320.00", "2026-12-16"],
+            ["OP-3071", "Ochre Paper", "€780.00", "2026-12-16"]
+        ])
+        let oldApproval = await batch.approve(old.id)
+        let replay = await batch.respond(to: note, today: monday)
+        XCTAssertNil(oldApproval)
+        XCTAssertEqual(replay, .stale)
+        XCTAssertTrue(t.writes.isEmpty)
+        let saved = await batch.approve(changed.id)
+        XCTAssertEqual(saved?.phase, .done)
+        XCTAssertEqual(t.writes, [3, 4])
+        XCTAssertEqual(t.state.rows[3], blank)
+        XCTAssertEqual(t.state.rows[2][3], "2026-12-16")
+        let undone = await batch.undo(changed.id)
+        XCTAssertEqual(undone, .removed)
+        XCTAssertEqual(t.state.rows, [docs[0], blank, blank, blank])
+    }
+
+    func testAdviceIsBoundToCurrentRowsAndNeverSaves() async throws {
+        let t = table()
+        let batch = session(t)
+        let day = try XCTUnwrap(DayDate(iso: "2026-12-14"))
+        let pending = await batch.prepare()
+        var review = try XCTUnwrap(pending)
+        for text in ["Why?", "Yes", "Approve", "Save it"] {
+            let note = try XCTUnwrap(Instruction(text, for: .table(review.id)))
+            let answer = await batch.respond(to: note, today: day)
+            if text == "Why?" {
+                guard case .explanation(let why) = answer else { return XCTFail() }
+                XCTAssertFalse(why.isEmpty)
+            } else {
+                XCTAssertEqual(answer, .confirmManually)
+            }
+        }
+        for text in ["Do not skip the last one", "Use Monday", "Wednesday or Thursday", "Set total to 3"] {
+            let note = try XCTUnwrap(Instruction(text, for: .table(review.id)))
+            let result = await batch.respond(to: note, today: day)
+            guard case .review(let blocked) = result else { return XCTFail(text) }
+            XCTAssertTrue(blocked.needsClarification)
+            XCTAssertFalse(blocked.face.clickAccepts)
+            let previous = await batch.approve(review.id)
+            let current = await batch.approve(blocked.id)
+            XCTAssertNil(previous)
+            XCTAssertNil(current)
+            review = blocked
+        }
+        let edit = try XCTUnwrap(Instruction("Use tomorrow’s date", for: .table(review.id)))
+        guard case .review(let clear) = await batch.respond(to: edit, today: day) else { return XCTFail() }
+        XCTAssertFalse(clear.needsClarification)
+        XCTAssertEqual(clear.preview.rows[0].values[3], "2026-12-15")
+        let stop = try XCTUnwrap(Instruction("Stop", for: .table(clear.id)))
+        let stopped = await batch.respond(to: stop, today: day)
+        XCTAssertEqual(stopped, .stopped)
+        let denied = await batch.approve(clear.id)
+        XCTAssertNil(denied)
+        XCTAssertTrue(t.writes.isEmpty)
+    }
+
+    func testDateCorrectionNeedsOneDateFieldAndUnchangedTables() async throws {
+        let today = try XCTUnwrap(DayDate(iso: "2026-12-14"))
+        for headings in [["Ref", "Received", "Status"], ["Ref", "Due", "Date"]] {
+            let records = [["A", "2026-12-16", "2026-12-18"], ["B", "2026-12-17", "2026-12-23"]]
+            let input = TestTable(TableState(documentID: "One", sheet: "A", table: "B", headers: headings, rows: records))
+            let t = TestTable(TableState(documentID: "One", sheet: "A", table: "C", headers: headings, rows: [records[0], ["", "", ""]]))
+            let batch = TableBatch(table: t, source: input, key: "Ref")
+            let first = await batch.prepare()
+            let note = try XCTUnwrap(Instruction("Use Wednesday", for: .table(try XCTUnwrap(first?.id))))
+            guard case .review(let held) = await batch.respond(to: note, today: today) else { return XCTFail() }
+            XCTAssertTrue(held.needsClarification)
+            t.state.rows[1][0] = "Human edit"
+            let again = try XCTUnwrap(Instruction("Skip the last one", for: .table(held.id)))
+            let result = await batch.respond(to: again, today: today)
+            XCTAssertEqual(result, .stale)
+            XCTAssertTrue(t.writes.isEmpty)
+        }
+    }
+
     func testEveryColumnOrderAndRoundTrip() async throws {
         var count = 0
         for a in 0..<4 {

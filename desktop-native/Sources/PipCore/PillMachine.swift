@@ -84,10 +84,11 @@ public extension TableRun {
         func face(_ text: String, _ mood: PillFace.Mood, _ accessory: PillFace.Accessory,
                   _ why: WhyCard? = nil) -> PillFace {
             PillFace(text: text, accessory: accessory, mood: mood, demo: false, why: why,
-                     numbers: preview, clickAccepts: phase == .review)
+                     numbers: preview, clickAccepts: phase == .review && !needsClarification)
         }
         switch phase {
         case .review:
+            if needsClarification { return face("Which rows or date should I use?", .question, .none) }
             let why = WhyCard(what: "Fill \(count) in \(preview.destination)",
                               reason: "You just logged \(example) this way.",
                               source: preview.verifiedRunCount.map { "Learned from \($0) verified runs" } ?? "")
@@ -343,6 +344,12 @@ public struct PillMachine: Sendable {
                 return []
             }
         }
+    }
+
+    /// Park approval immediately. Replayed snapshots of the old offer stay hidden.
+    mutating func retireForCorrection(_ id: String) {
+        remember(id)
+        if case .offer(let o) = phase, o.offerID == id { _ = settle() }
     }
 
     // MARK: Internals

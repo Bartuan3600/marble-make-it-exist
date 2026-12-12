@@ -194,7 +194,7 @@ public struct FeedOffer: Decodable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case offerID = "offer_id", revision, binding, window, ageS = "age_s", expiresInS = "expires_in_s", state
     }
-    enum StateKeys: String, CodingKey { case proposal }
+    enum StateKeys: String, CodingKey { case proposal, mode }
 
     public init(offerID: String, revision: Int, binding: String = "", window: String = "",
                 ageS: Double = 0, expiresInS: Double = 0, proposal: Proposal) {
@@ -255,11 +255,21 @@ public struct ParkedOffer: Decodable, Equatable, Sendable, Identifiable {
     }
 }
 
+/// Corrections have no approvable proposal until the watcher publishes the next revision.
+public struct PendingNote: Decodable, Equatable, Sendable {
+    public let offerID: String
+    public let revision: Int
+    public let binding: String
+    public let window: String
+    enum CodingKeys: String, CodingKey { case offerID = "offer_id", revision, binding, window }
+}
+
 public struct FeedSnapshot: Decodable, Equatable, Sendable {
     public var session: String
     public var revision: Int
     public var closed: Bool
     public var current: FeedOffer?
+    public private(set) var pending: PendingNote?
     public var parked: [ParkedOffer]
 
     public init(session: String, revision: Int, closed: Bool = false, current: FeedOffer? = nil, parked: [ParkedOffer] = []) {
@@ -277,7 +287,19 @@ public struct FeedSnapshot: Decodable, Equatable, Sendable {
         session = try c.decode(String.self, forKey: .session)
         revision = try c.decode(Int.self, forKey: .revision)
         closed = try c.decodeIfPresent(Bool.self, forKey: .closed) ?? false
-        current = try c.decodeIfPresent(FeedOffer.self, forKey: .current)
+        if c.contains(.current), try !c.decodeNil(forKey: .current) {
+            let item = try c.nestedContainer(keyedBy: FeedOffer.CodingKeys.self, forKey: .current)
+            let state = try item.nestedContainer(keyedBy: FeedOffer.StateKeys.self, forKey: .state)
+            if try state.decodeIfPresent(String.self, forKey: .mode) == "pending" {
+                guard try state.decodeNil(forKey: .proposal) else {
+                    throw DecodingError.dataCorruptedError(forKey: .proposal, in: state,
+                                                           debugDescription: "Unexpected pending proposal")
+                }
+                pending = try c.decode(PendingNote.self, forKey: .current)
+            } else {
+                current = try c.decode(FeedOffer.self, forKey: .current)
+            }
+        }
         parked = try c.decodeIfPresent([ParkedOffer].self, forKey: .parked) ?? []
     }
 

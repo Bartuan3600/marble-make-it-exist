@@ -105,6 +105,12 @@ public actor ActionService {
 
     public func save(offer: PillOffer, forwarded: Bool, started: ContinuousClock.Instant? = nil,
                      progress: (@Sendable (Int) async -> Void)? = nil) async -> SaveOutcome {
+        await save(offer: offer, forwarded: forwarded, started: started, stopped: { false }, progress: progress)
+    }
+
+    func save(offer: PillOffer, forwarded: Bool, started: ContinuousClock.Instant? = nil,
+              stopped: @Sendable () async -> Bool,
+                     progress: (@Sendable (Int) async -> Void)? = nil) async -> SaveOutcome {
         let app = target.appName
         guard !busy else { return .failed("Pip is still checking the last change.") }
         busy = true
@@ -141,8 +147,13 @@ public actor ActionService {
                               summary: target.summary(for: offer), forwarded: forwarded, at: now())
         receipt.offerRevision = offer.revision
 
+        let interrupted = "Stopped before saving."
+        if await stopped() { return await noWrite(receipt, interrupted) }
         var access = target.access()
-        if access == .notAsked { access = await target.requestAccess() }
+        if access == .notAsked {
+            access = await target.requestAccess()
+            if await stopped() { return await noWrite(receipt, interrupted) }
+        }
         guard access == .allowed else { return await noWrite(receipt, ActionMessage.accessOff(app)) }
         guard let place = target.place() else { return await noWrite(receipt, ActionMessage.noPlace(app)) }
         guard let values = target.snapshot(for: offer, placeID: place.id) else {
