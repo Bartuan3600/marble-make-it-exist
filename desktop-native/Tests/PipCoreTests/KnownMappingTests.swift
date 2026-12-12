@@ -122,12 +122,109 @@ final class KnownMappingTests: XCTestCase {
         XCTAssertEqual(found?.preview.rows.map(\.range), ["A3:C3", "A4:C4"])
         ids = await offered([second, ["ST-1", "Nordlicht", "€1,240.00"], ["ST-3", "Ochre", "€948.00"], blank])
         XCTAssertNil(ids, "Nothing is left")
-        // Another amount or name, another spelling of the ID, or the ID in another column.
-        for row in [["ST-2", "Fern Press", "€621.00"], ["ST-2", "Fern", "€620.00"], ["st-2", "Fern Press", "€620.00"],
-                    ["Fern Press", "ST-2", "€620.00"]] {
+        // Another spelling of the ID, or the ID in another column.
+        for row in [["st-2", "Fern Press", "€620.00"], ["Fern Press", "ST-2", "€620.00"]] {
             ids = await offered([mine, row, blank, blank, blank])
             XCTAssertNil(ids, "\(row)")
         }
+    }
+
+    func testARowWithOtherValuesIsLeftToThePerson() async throws {
+        for wrong in [["ST-2", "Fern Press", "€621.00"], ["ST-2", "Fern", "€620.00"]] {
+            let target = log([mine, wrong, blank, blank, blank])
+            let batch = batch(target, source())
+            let first = await batch.observe()
+            let run = try XCTUnwrap(first)
+            XCTAssertEqual(run.preview.rows.map(\.caseID), ["ST-1", "ST-3"])
+            XCTAssertEqual(run.preview.leftOut, [.init(caseID: "ST-2", unclear: false, differs: true)])
+            XCTAssertEqual(run.preview.leftOutLine, "ST-2 differs in the log, left for you.")
+            XCTAssertEqual(run.face.why?.source, "ST-2 differs in the log, left for you.")
+
+            let done = await batch.approve(run.id)
+            XCTAssertEqual(done?.phase, .done)
+            XCTAssertEqual(done?.preview.leftOutLine, "ST-2 differs in the log, left for you.")
+            XCTAssertEqual(target.state.rows, [mine, wrong, ["ST-1", "Nordlicht", "€1,240.00"], ["ST-3", "Ochre", "€948.00"], blank])
+            let undone = await batch.undo(run.id)
+            XCTAssertEqual(undone, .removed)
+            XCTAssertEqual(target.state.rows, [mine, wrong, blank, blank, blank], "The person's row is as it was")
+        }
+    }
+
+    func testConflictsAloneAreNoOfferAndTypingStillStopsIt() async {
+        let wrong = docs.map { [$0[1], $0[0], "€1.00"] }
+        var ids = await offered(wrong + [blank, blank])
+        XCTAssertNil(ids, "Only conflicts are left")
+        ids = await offered([wrong[0], ["ST-2", "", ""], blank, blank, blank])
+        XCTAssertNil(ids, "The person is still typing")
+        // Twice in the log, once right and once wrong: named once, never added again.
+        let twice = await batch(log([wrong[0], ["ST-1", "Nordlicht", "€1,240.00"], wrong[0], blank, blank]), source()).observe()
+        XCTAssertEqual(twice?.preview.rows.map(\.caseID), ["ST-2", "ST-3"])
+        XCTAssertEqual(twice?.preview.leftOut.map(\.caseID), ["ST-1"])
+        let two = await batch(log([wrong[0], wrong[1], blank]), source()).observe()
+        XCTAssertEqual(two?.preview.leftOutLine, "ST-1, ST-2 differ in the log, left for you.")
+        // A pattern learned from a typed row keeps its rule: a row that disagrees means no offer.
+        let names = ["Statement", "Customer", "Commission"]
+        let typed = Memory(TableState(documentID: "/tmp/L.numbers", sheet: "S", table: "Log", headers: names,
+                                      rows: [wrong[0], ["ST-2", "Fern Press", "€620.00"], blank, blank]))
+        let learned = await TableBatch(table: typed, source: source(), key: "Statement", today: { "a" }).prepare()
+        XCTAssertNil(learned)
+    }
+
+    func testAConflictStaysNamedWhenARuleChanges() async throws {
+        let book = RuleBook(url: nil)
+        let target = log([["ST-2", "Fern Press", "€621.00"], blank, blank])
+        let batch = TableBatch(table: target, source: source(), key: "Statement", mapping: mapping, limit: { book.limit })
+        let first = await batch.observe()
+        book.keep(AmountLimit(unit: "€", value: 1000))
+        let limited = await batch.applyLimit(try XCTUnwrap(first).id)
+        XCTAssertEqual(limited?.preview.rows.map(\.caseID), ["ST-3"])
+        XCTAssertEqual(limited?.preview.leftOutLine, "ST-2 differs in the log, left for you. ST-1 left for you: over €1,000.")
+    }
+
+    func testARowTakenOutNeedsANewYes() async throws {
+        let target = log([mine, blank, blank, blank])
+        let batch = batch(target, source())
+        let first = await batch.observe()
+        let old = try XCTUnwrap(first)
+        let unknown = await batch.leaveOut("ST-9", from: old.id)
+        XCTAssertNil(unknown)
+        let second = await batch.leaveOut("ST-2", from: old.id)
+        let run = try XCTUnwrap(second)
+        XCTAssertNotEqual(run.id, old.id)
+        XCTAssertEqual(run.preview.rows.map(\.caseID), ["ST-1", "ST-3"])
+        XCTAssertEqual(run.preview.rows.map(\.range), ["A3:C3", "A4:C4"])
+        let stale = await batch.approve(old.id)
+        XCTAssertNil(stale, "The yes to three rows is void")
+        let late = await batch.leaveOut("ST-1", from: old.id)
+        XCTAssertNil(late)
+        XCTAssertEqual(target.writes, 0)
+        let again = await batch.observe()
+        XCTAssertNil(again, "The row does not come back by itself")
+
+        let third = await batch.leaveOut("ST-1", from: run.id)
+        let last = try XCTUnwrap(third)
+        let none = await batch.leaveOut("ST-3", from: last.id)
+        XCTAssertNil(none, "One row stays")
+        let pending = await batch.pendingReviewID
+        XCTAssertEqual(pending, last.id)
+        let done = await batch.approve(last.id)
+        XCTAssertEqual(done?.phase, .done)
+        XCTAssertEqual(target.state.rows, [mine, ["ST-3", "Ochre", "€948.00"], blank, blank])
+        let undone = await batch.undo(last.id)
+        XCTAssertEqual(undone, .removed)
+        XCTAssertEqual(target.state.rows, [mine, blank, blank, blank])
+    }
+
+    func testTakingARowOutOfAChangedTableEndsTheReview() async throws {
+        let target = log([blank, blank, blank])
+        let batch = batch(target, source())
+        let first = await batch.observe()
+        target.state.rows[0] = mine
+        let revised = await batch.leaveOut("ST-2", from: try XCTUnwrap(first).id)
+        XCTAssertNil(revised)
+        let pending = await batch.pendingReviewID
+        XCTAssertNil(pending)
+        XCTAssertEqual(target.writes, 0)
     }
 
     func testAStoredNumberEqualsTheWrittenAmount() async {
@@ -137,7 +234,7 @@ final class KnownMappingTests: XCTestCase {
         XCTAssertEqual(same?.preview.rows.map(\.caseID), ["ST-2", "ST-3"])
         target.state.numbers = [0: [nil, nil, 1240.004]]
         let other = await batch(target, source()).observe()
-        XCTAssertNil(other)
+        XCTAssertEqual(other?.preview.leftOut.map(\.caseID), ["ST-1"])
         let german = await offered([["ST-1", "Nordlicht", "1.240,00 €"], blank, blank])
         XCTAssertEqual(german, ["ST-2", "ST-3"])
         // An ID that Numbers stored as a number is still the same ID.

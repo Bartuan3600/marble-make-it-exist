@@ -10,14 +10,14 @@ enum PlanDemo {
     static var looks: [(name: String, look: PillLook)] {
         var offer = PillLook(text: "Looks like: Log commission statements", accessory: .key(yes: true), dog: .offer,
                              demo: true, clickAccepts: true, routine: routine(), plan: plan)
-        offer.plan?.set(.readDocuments, .pending, detail: "4 PDFs")
+        offer.plan?.set(.readDocuments, .done, detail: "4 PDFs, already read")
 
         var running = offer
         running.text = "Row 4 of 4"
         running.accessory = .progress(step: 3, of: 4, stop: true)
         running.dog = .working
         running.routine = routine([.verified, .verified, .verified, .pending])
-        running.plan?.set(.readDocuments, .done, detail: "4 PDFs")
+        running.plan?.set(.readDocuments, .done, detail: "4 PDFs, already read")
         running.plan?.set(.fillTable, .running, detail: "3 of 4")
 
         var done = running
@@ -46,7 +46,12 @@ enum PlanDemo {
             .init(id: $0.id, label: $0.label, detail: $0.detail.replacingOccurrences(of: " · €", with: " · Q4 2026 · Household and liability · €"))
         }
         wide.routine?.remainingCount = 2
-        return [("offer", offer), ("running", running), ("done", done), ("failed", failed), ("long", long), ("wide", wide)]
+        var conflict = offer
+        conflict.plan?.leftOut = "COM-1102 differs in the log, left for you."
+        conflict.plan?.set(.fillTable, .pending, detail: "3 rows")
+        conflict.routine?.items.remove(at: 1)
+        conflict.routine?.remainingCount = 3
+        return [("conflict", conflict), ("offer", offer), ("running", running), ("done", done), ("failed", failed), ("long", long), ("wide", wide)]
     }
 
     /// Writes one PNG for each state into `folder`, on a plain surface: a picture has no glass.
