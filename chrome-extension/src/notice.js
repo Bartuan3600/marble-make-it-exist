@@ -26,6 +26,10 @@ export function validNotice(event, submitted = null) {
 function clearEvidence(text, quote) {
   if (!/\b(pay(?:ing|ment|ments)?|wire|transfer|remit(?:tance)?|settle|funds)\b/i.test(quote)) return false;
   if (/\b(cleared|went\s+through|settled|received|already|yesterday|copy|re-?send)\b/i.test(text)) return false;
+  // The quoted promise can omit a completed payment or a request for the invoice.
+  if (/\b(?:payment|transfer|wire)\s+(?:(?:was|is|has\s+been)\s+)?completed?\b/i.test(text)) return false;
+  if (/\bcompleted\s+(?:(?:the|our|your|this|that|a)\s+)?(?:payment|transfer|wire)\b/i.test(text)) return false;
+  if (/\b(?:send|email|forward)\s+(?:(?:us|me)\s+)?(?:the|this|that|our|an)\s+invoice\b/i.test(text)) return false;
   if (/\?|\b(or|either|instead|whether|maybe|might|perhaps|hopefully|unless|if|could|cannot|possibly|pending|unsure|unconfirmed|never|won['’]t|can['’]t|may (?:be|pay|settle|send|transfer))\b/i.test(text)) return false;
   // An unpaid status in a preceding sentence does not negate a separate
   // commitment. Never remove a negation from the engine's evidence itself.
