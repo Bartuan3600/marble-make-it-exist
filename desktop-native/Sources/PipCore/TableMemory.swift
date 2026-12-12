@@ -418,3 +418,198 @@ public final class OwnRuleBook: @unchecked Sendable {
         }
     }
 }
+
+// MARK: Explicitly saved routines
+
+public enum RuleScope: String, Codable, Sendable { case routine, everywhere }
+
+/// Bound to the exact pair the person selected. No examples, cell values or row IDs.
+struct RoutineTables: Codable, Equatable, Sendable {
+    let sourceDocument, sourceSheet, sourceTable: String
+    let document, sheet, table, key: String
+
+    init(_ source: TableState, _ target: TableState, key: String) {
+        sourceDocument = source.documentID
+        sourceSheet = source.sheet
+        sourceTable = source.table
+        document = target.documentID
+        sheet = target.sheet
+        table = target.table
+        self.key = key
+    }
+}
+
+public struct RoutineCandidate: Equatable, Sendable {
+    let tables: RoutineTables
+    public let columns: [TablePreview.Column]
+    public var key: String { tables.key }
+    public var sourceTable: String { tables.sourceTable }
+    public var table: String { tables.table }
+    public var suggestedName: String { String("\(sourceTable) to \(table) by \(key)".prefix(80)) }
+}
+
+public struct SavedRoutine: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    let tables: RoutineTables
+    public fileprivate(set) var name: String
+    public fileprivate(set) var columns: [TablePreview.Column]
+    public fileprivate(set) var rules: [String]
+    public var sourceTable: String { tables.sourceTable }
+    public var table: String { tables.table }
+    public var key: String { tables.key }
+    public var document: String { tables.document }
+}
+
+public extension TableRun {
+    /// Short enough for the pill. Counts and reasons come from the engine's exclusions.
+    var skippedSummary: String? {
+        let skipped = preview.leftOut
+        let total = skipped.count + preview.manuallySkipped
+        guard total > 0 else { return nil }
+        var reasons: [String] = []
+        for row in skipped {
+            let reason: String
+            if let name = row.name { reason = name }
+            else if row.differs { reason = "already in the log with changes" }
+            else if row.unclear { reason = "unclear amount" }
+            else if let limit = preview.limit { reason = "over \(limit.label)" }
+            else { reason = "left for you" }
+            if !reasons.contains(reason) { reasons.append(reason) }
+        }
+        if preview.manuallySkipped > 0 { reasons.append("your choice") }
+        return "\(total) skipped · " + reasons.joined(separator: ", ")
+    }
+
+    /// Only a completed, fully read-back copy can teach Eti. A partial form is not a copy.
+    var candidate: RoutineCandidate? {
+        guard phase == .done, fromRoutine == nil, !preview.rows.isEmpty, preview.remainingCount == 0,
+              let tables = preview.routineTables, !preview.columns.isEmpty,
+              preview.columns.count == preview.headers.count,
+              preview.columns.contains(where: { $0.source == tables.key }) else { return nil }
+        return RoutineCandidate(tables: tables, columns: preview.columns)
+    }
+}
+
+/// A confirmed sentence can predate saving the routine. Keep it scoped to its tables, but
+/// grant automatic offers only when the person explicitly saves the verified mapping.
+public final class SavedRoutineBook: @unchecked Sendable {
+    private struct Storage: Codable {
+        var items: [SavedRoutine] = []
+        var everywhere: [String] = []
+    }
+    private let lock = NSLock()
+    private let file: PrivateFile<Storage>
+    private var storage: Storage
+
+    public init(url: URL?) {
+        file = PrivateFile(url: url)
+        storage = file.load() ?? Storage()
+    }
+
+    public var all: [SavedRoutine] { lock.withLock { storage.items.filter { !$0.columns.isEmpty } } }
+    public var unsaved: [SavedRoutine] { lock.withLock { storage.items.filter { $0.columns.isEmpty } } }
+    public var everywhere: [String] { lock.withLock { storage.everywhere } }
+
+    struct Match: Equatable, Sendable {
+        let saved: SavedRoutine?
+        let rules: [String]
+    }
+
+    /// Only automatic discovery may replace its guessed ID column. Explicit keys are binding.
+    func preferredKey(source: TableState, target: TableState, fallback: String) -> String {
+        lock.withLock {
+            let choices = storage.items.filter { !$0.columns.isEmpty &&
+                $0.tables == RoutineTables(source, target, key: $0.key) }
+            return choices.count == 1 ? choices[0].key : fallback
+        }
+    }
+
+    func match(_ tables: RoutineTables) -> Match {
+        lock.withLock {
+            let item = storage.items.first { $0.tables == tables }
+            return Match(saved: item?.columns.isEmpty == false ? item : nil,
+                         rules: storage.everywhere + (item?.rules ?? []))
+        }
+    }
+
+    private func change(_ edit: (inout Storage) -> Bool) -> Bool {
+        lock.withLock {
+            var next = storage
+            guard edit(&next), (try? file.save(next)) != nil else { return false }
+            storage = next
+            return true
+        }
+    }
+
+    private static func clean(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    @discardableResult
+    public func save(_ candidate: RoutineCandidate, name: String) -> Bool {
+        let name = Self.clean(name)
+        guard !name.isEmpty, name.count <= 80 else { return false }
+        return change { state in
+            guard !state.items.contains(where: { !$0.columns.isEmpty &&
+                ($0.tables == candidate.tables || $0.name.caseInsensitiveCompare(name) == .orderedSame) }) else { return false }
+            let old = state.items.first { $0.tables == candidate.tables }
+            state.items.removeAll { $0.tables == candidate.tables }
+            state.items.insert(SavedRoutine(id: old?.id ?? UUID().uuidString, tables: candidate.tables,
+                                            name: name, columns: candidate.columns, rules: old?.rules ?? []), at: 0)
+            return true
+        }
+    }
+
+    @discardableResult
+    public func remove(_ id: String) -> Bool {
+        change { state in
+            guard let index = state.items.firstIndex(where: { $0.id == id }) else { return false }
+            state.items.remove(at: index)
+            return true
+        }
+    }
+
+    public static func isActionable(_ text: String) -> Bool {
+        let text = clean(text)
+        return OwnRule.name(in: text) != nil || AmountLimit(phrase: text) != nil
+    }
+
+    /// The caller invokes this only on a second Yes, never at transcription time.
+    @discardableResult
+    public func confirm(_ text: String, scope: RuleScope, for run: TableRun) -> Bool {
+        let text = Self.clean(text)
+        guard run.phase == .review, !text.isEmpty, text.count <= OwnRuleBook.longest,
+              let tables = run.preview.routineTables else { return false }
+        func add(_ list: inout [String]) {
+            if !list.contains(where: { $0.caseInsensitiveCompare(text) == .orderedSame }) { list.append(text) }
+        }
+        return change { state in
+            if scope == .everywhere {
+                add(&state.everywhere)
+            } else if let i = state.items.firstIndex(where: { $0.tables == tables }) {
+                add(&state.items[i].rules)
+            } else {
+                let name = RoutineCandidate(tables: tables, columns: []).suggestedName
+                state.items.insert(SavedRoutine(id: UUID().uuidString, tables: tables, name: name,
+                                                columns: [], rules: [text]), at: 0)
+            }
+            return true
+        }
+    }
+
+    @discardableResult
+    public func removeRule(_ text: String, routineID: String?) -> Bool {
+        change { state in
+            if let routineID {
+                guard let i = state.items.firstIndex(where: { $0.id == routineID }),
+                      let r = state.items[i].rules.firstIndex(of: text) else { return false }
+                state.items[i].rules.remove(at: r)
+                if state.items[i].columns.isEmpty && state.items[i].rules.isEmpty { state.items.remove(at: i) }
+            } else {
+                guard let i = state.everywhere.firstIndex(of: text) else { return false }
+                state.everywhere.remove(at: i)
+            }
+            return true
+        }
+    }
+}
