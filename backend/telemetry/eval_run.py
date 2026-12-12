@@ -157,7 +157,7 @@ def scenario_undo_drops_back(engine: RecallEngine) -> dict:
 
 
 def scenario_backtest_blocks_bad_rule(engine: RecallEngine) -> dict:
-    reply = "The money left our account on Monday."
+    reply = "The transfer is booked for Monday."
     for cid in ("INV-391", "INV-392", "INV-393"):  # the person accepted follow-ups for this reply
         p = engine.evaluate_notice(_inv(cid, reply))
         engine.record_outcome("eval-s", cid, "accepted", proposal_id=p["proposal_id"])

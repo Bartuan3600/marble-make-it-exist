@@ -499,6 +499,20 @@ def load_cards(directory: Optional[Path] = None) -> Tuple[List[dict], List[str]]
 
 
 # ------------------------------------------------------------- text matching
+_QUOTE = re.compile(r"^[ \t]*(?:>|on [^\n]{1,250} wrote:|--+[ \t]*(?:original|forwarded) message)", re.I | re.M)
+
+
+def latest_reply(text: str) -> str:
+    """Keep the original span offsets. An interleaved reply cannot be attributed reliably."""
+    header = _QUOTE.search(text)
+    if not header:
+        return text
+    if header[0].endswith(">") and any(line.strip() and not line.lstrip().startswith(">")
+                                      for line in text[header.start():].splitlines()):
+        return ""
+    return text[:header.start()].rstrip()
+
+
 def normalize(text: str) -> str:
     """Same length as the input (spans stay valid): curly quotes -> straight."""
     return str(text or "").translate({0x2019: "'", 0x2018: "'", 0x201C: '"', 0x201D: '"'})
@@ -643,6 +657,22 @@ def read_facts(card: dict, text: str, today: date, record: Optional[dict] = None
             _derive(f, facts)
         else:
             _read_raw(f, text or "", today, facts)
+    if card.get("id") == "invoice-follow-up" and "payment_date" in facts.values:
+        # A notice may give the invoice date, a meeting date and a payment date.
+        # Keep a date only when exactly one day has a promise in its own sentence.
+        days = find_all_dates(text, today)
+        if len({m.value for m in days}) > 1:
+            option = option_by_id(card, "promises_date")
+            cues = (option or {}).get("cues", {}).get("any", [])
+            matches = {m.value: m for m in days
+                       if find_phrase(cues, sentence_around(text, m.start, m.end))}
+            if len(matches) == 1:
+                m = next(iter(matches.values()))
+                facts.values["payment_date"] = m.value
+                facts.spans["payment_date"] = (m.start, m.end)
+            else:
+                facts.values.pop("payment_date")
+                facts.spans.pop("payment_date", None)
     if any(facts.values.get(f["name"]) is not None for f in raw_facts):
         facts.source = "screen"
     required = (card.get("limits") or {}).get("required_facts") or []
