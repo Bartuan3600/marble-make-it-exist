@@ -20,6 +20,12 @@ struct RoutineCardView: View {
     var answered = false
     var solid: Bool
     var strong: Bool
+    /// Teach Eti: how sure the match is and how it runs ("88% match · Instant"). Signals open with the why lines.
+    var confidence: BlueprintConfidence? = nil
+    /// Teach Eti: the look at the result after the run, as the card's last line.
+    var review: CompletionReviewState? = nil
+    /// Teach Eti: spoken improvements ("skip rows under €100"), as warm note chips at the bottom.
+    var refinements: [String] = []
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -33,6 +39,10 @@ struct RoutineCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
+            if let confidence {
+                ConfidenceStrip(confidence: confidence, open: open, strong: strong)
+                    .padding(.bottom, 6)
+            }
             ForEach(Array(zip(shown.indices, shown)), id: \.1.id) { index, item in
                 line(item, waits: !proposes && item.state == .pending && index != active)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 14)))
@@ -46,14 +56,24 @@ struct RoutineCardView: View {
             if let why, !(why.reason.isEmpty && why.source.isEmpty) {
                 reason(why)
             }
+            if let review, review != .idle {
+                ReviewLine(state: review, strong: strong)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
+            }
+            if !refinements.isEmpty {
+                RefinementNotes(notes: refinements)
+                    .transition(.opacity)
+            }
         }
         .foregroundStyle(Theme.ink)
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .frame(width: Self.width, alignment: .leading)
+        .frame(width: confidence == nil ? Self.width : PillMetrics.cardWidth, alignment: .leading)
         .modifier(PillSurface(solid: solid, strong: strong, shape: RoundedRectangle(cornerRadius: 18, style: .continuous)))
         .animation(Theme.fade, value: routine.items.map(\.state))
         .animation(Theme.fade, value: runs)
+        .animation(Theme.fade, value: review)
+        .animation(Theme.fade, value: refinements)
     }
 
     // MARK: Items on screen
@@ -72,12 +92,16 @@ struct RoutineCardView: View {
     /// The item in work: the first one that is neither checked nor failed.
     private var active: Int? {
         guard runs else { return nil }
+        if confidence != nil {
+            return routine.items.firstIndex { $0.state == .pending } ?? routine.items.indices.last
+        }
         return routine.items.firstIndex { $0.state == .pending || $0.state == .written }
     }
 
     private var focus: Int? {
         if proposes { return nil }
-        return active ?? routine.items.firstIndex { $0.state == .failed || $0.state == .written }
+        return active ?? routine.items.firstIndex { $0.state == .failed } ??
+            routine.items.firstIndex { $0.state == .written }
     }
 
     // MARK: Parts
@@ -128,7 +152,8 @@ struct RoutineCardView: View {
                 .frame(width: 12)
             }
             .frame(height: 22)
-            if showsValues, !item.detail.isEmpty {
+            // Teach Eti's review: the item being fixed shows its values, so the fix can be read.
+            if showsValues || (review?.isBusy == true && item.state == .failed), !item.detail.isEmpty {
                 Text(item.detail)
                     .font(.system(size: 12))
                     .monospacedDigit()

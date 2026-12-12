@@ -330,7 +330,7 @@ struct DogBody: ViewModifier {
         } else if solid {
             content.overlay(outline.stroke(Theme.ink.opacity(contrast ? 1 : 0.5), lineWidth: contrast ? 2 : 1))
         } else {
-            content.glassEffect(Theme.glass, in: outline)
+            content.etiGlass(in: outline)
         }
     }
 }

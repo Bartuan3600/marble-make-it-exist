@@ -25,6 +25,10 @@ mkdir -p "$engine/docs/marble-reference/upstream"
         mkdir -p "$engine/$(dirname "$file")"
         cp "$repo/$file" "$engine/$file"
     done
+mkdir -p "$engine/demo-kit"
+for part in "$repo"/demo-kit/case-*; do
+    cp -R "$part" "$engine/demo-kit/"
+done
 for part in app data; do
     cp -R "$repo/docs/marble-reference/upstream/$part" "$engine/docs/marble-reference/upstream/$part"
 done

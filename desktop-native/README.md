@@ -18,8 +18,33 @@ release cannot opt out of bundled Python. The Mac release check runs the actual 
 interpreter. Every platform replays six fictional messages against the local watcher and API.
 The window reader and saved-item reports are simulated. No mailbox, microphone or
 real Reminders are needed. On macOS the script also builds the app and runs the
-Swift tests with a fake store. The full package requires Xcode 26, Swift 6.2 and
-macOS 26. The Command Line Tools alone may lack XCTest.
+Swift tests with a fake store. The app targets macOS 15 or newer with Swift 6.1 or later.
+Building with Xcode 26 enables Liquid Glass and SpeechAnalyzer on macOS 26.
+The Command Line Tools alone may lack XCTest.
+
+## Teach Eti on Home
+
+Preview runs use made-up steps. Choose **On this Mac** to review one of the four
+bundled file sets. Drop unchanged inputs from the demo kit on the card or choose
+**Review files**. Confirm with Control-Return. Escape dismisses the offer.
+
+* PDF and notes produce new copies in Application Support/Pip/Teach. Each copy
+  includes the taught example once. Finder reveals it after read-back. Undo
+  trashes only a copy whose contents still match.
+* ClearLedger submits four expenses to a private, local WebKit form. Undo closes
+  the form. It never types into your browser.
+* Reminders needs one writable list called Etc Demo. Creation and completing the
+  existing paid reminder require separate approval. Undo checks for later edits.
+
+To teach a routine, choose apps in Settings, enable watching and press
+**Record a routine**. Use fictional data and close unrelated windows. The packaged
+recorder needs Accessibility, Input Monitoring and Screen Recording. Save within
+two minutes. Cancel discards the session. Saved workflow JSON, labels and window
+images stay under Application Support/Pip/Teach. **Match recording** listens for
+the first click or copy in selected apps for up to 45 seconds. Only a unique
+match at or above 70% offers the corresponding bundled example. The example
+adapters use the kit's known formats. Arbitrary recordings are not replayed.
+Spoken refinements are notes and never authorize an action.
 
 ## Make a download
 

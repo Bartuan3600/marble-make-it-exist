@@ -1,0 +1,30 @@
+AUSGABEN, DIE IM PORTAL ERFASST WERDEN (ClearLedger - Internal Expense Portal)
+==============================================================================
+
+Eingabeformat: Datum als TT.MM.JJJJ, Betrag mit Komma.
+
+1) DU MACHST ES VOR (Teach Eti)
+   Date:        08.12.2026
+   Vendor:      Deutsche Bahn Fahrkarte München-Nürnberg (Kundentermin)
+   Category:    Travel
+   Amount (EUR): 39,90
+
+2) ETI ÜBERNIMMT (Mouse & Keys)
+   Date:        09.12.2026
+   Vendor:      Notion Team Plan Dezember
+   Category:    Software
+   Amount (EUR): 48,00
+
+3) ETI ÜBERNIMMT (Mouse & Keys)
+   Date:        10.12.2026
+   Vendor:      Schreibwaren Schmid - Papier und Toner
+   Category:    Office Supplies
+   Amount (EUR): 86,35
+
+4) ETI ÜBERNIMMT (Mouse & Keys)
+   Date:        11.12.2026
+   Vendor:      Mittagessen mit Kunde Isar Coffee Roasters
+   Category:    Client Meals
+   Amount (EUR): 74,20
+
+Erwartete Endsumme nach allen 4 Einträgen (inkl. der 2 vorhandenen Zeilen): 378,94 EUR, 6 Zeilen.

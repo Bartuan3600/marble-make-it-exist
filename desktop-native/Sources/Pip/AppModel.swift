@@ -116,6 +116,11 @@ final class AppModel {
     let routineDemo: RoutineDemo?
     let paths = AppPaths()
     let today: String?   // PIP_TODAY passed through to the server, if set
+    /// The table review or the routine demo is on screen and may use the microphone.
+    var teachMicBusy: Bool { tableRoutine.isOnScreen || routineOnScreen != nil }
+
+    /// Teach Eti: record a routine once, then confidence offers, review and self-heal (TeachEtiState.swift).
+    let teach = TeachEtiModel()
 
     @ObservationIgnored private var supervisor: BackendSupervisor!
     @ObservationIgnored private var driver: PillDriver!
@@ -209,6 +214,7 @@ final class AppModel {
         // While the routine demo or a table routine is on screen, the pill's buttons and keys belong to it.
         pill.scene.onAccept = { [weak self] in
             guard let self else { return }
+            if self.teach.ownsPill { self.teach.accept(); return }
             switch self.owner {
             case .demo(let demo): demo.accept()
             case .table: self.tableRoutine.accept()
@@ -217,6 +223,7 @@ final class AppModel {
         }
         pill.scene.onWaveOff = { [weak self] in
             guard let self else { return }
+            if self.teach.ownsPill { self.teach.cancelVoice(); self.teach.waveOff(); return }
             switch self.owner {
             case .demo(let demo): demo.waveOff()
             case .table: self.tableRoutine.waveOff()
@@ -225,6 +232,7 @@ final class AppModel {
         }
         pill.scene.onUndo = { [weak self] in
             guard let self else { return }
+            if self.teach.ownsPill { self.teach.undo(); return }
             switch self.owner {
             case .demo(let demo): demo.undo()
             case .table: self.tableRoutine.undo()
@@ -233,6 +241,7 @@ final class AppModel {
         }
         pill.onHover = { [weak self] inside in
             guard let self else { return }
+            if self.teach.ownsPill { self.teach.hover(inside); return }
             switch self.owner {
             case .demo(let demo): demo.hover(inside)
             case .table: self.tableRoutine.hover(inside)
@@ -249,6 +258,10 @@ final class AppModel {
         }
         hotKeys.onKey = { [weak self] key, pressed in
             guard let self else { return }
+            if self.teach.ownsPill {
+                if pressed { self.teach.handle(key) }
+                return
+            }
             if key == .speak {
                 // The one key that is held: down starts listening, up ends it.
                 Log.write("key speak \(pressed ? "down" : "up")")
@@ -290,9 +303,34 @@ final class AppModel {
             }
         }
         routineDemo?.onChange = { [weak self] look, nod in self?.routineChanged(look, nod: nod) }
+        // Teach Eti draws on the same pill; its Done chip ends the recording.
+        if !demoMode && !tableDemo && !setupDemo {
+            teach.bridge = TeachBridge(teach, root: paths.root, repo: { [weak self] in self?.repoRoot }) { [weak self] in
+                guard let self, self.watching else { return [] }
+                return self.watchedApps.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            }
+        }
+        teach.mayStart = { [weak self] in
+            guard let self else { return false }
+            return self.routineOnScreen == nil && !self.tableRoutine.isOnScreen && !self.driver.machine.isVisible
+        }
+        teach.onPill = { [weak self] look, nod in
+            guard let self else { return }
+            if let look {
+                self.pill.show(look, nod: nod)
+                self.setKeys(self.teach.keys, plainEscape: true)
+            } else {
+                self.setKeys([])
+                self.pillChanged(from: self.driver.machine.phase)
+            }
+        }
+        pill.scene.onTeachDone = { [weak self] in self?.teach.finishRecording() }
+        // Click-to-talk improvements on the Teach Eti pill. Never while another routine holds the mic.
+        pill.scene.onTeachMic = { [weak self] in self?.teach.toggleVoice() }
+        teach.micBusy = { [weak self] in self?.teachMicBusy ?? false }
         routineDemo?.listensAfterOffers = { [weak self] in self?.listenAfterOffers ?? true }
         tableRoutine.onChange = { [weak self] look, nod in self?.tableChanged(look, nod: nod) }
-        tableRoutine.mayShow = { [weak self] in self?.routineOnScreen == nil }
+        tableRoutine.mayShow = { [weak self] in self?.routineOnScreen == nil && self?.teach.ownsPill == false }
         // PipCore's voice input. The first offer with "Listen after offers" on lets macOS ask for the
         // microphone and speech recognition; without them there is no mic chip, keys only.
         mailVoice.input.listenAfterOffers = listenAfterOffers
@@ -337,6 +375,7 @@ final class AppModel {
     /// Quit: hide the pill, drop the keys, end both children.
     func shutdown() {
         guard started else { return }
+        teach.bridge?.cancel()
         Log.write("quit")
         hotKeys.deactivate()
         tables?.stop()
@@ -365,12 +404,15 @@ final class AppModel {
     }
 
     private func pauseBackend() {
+        if teach.live { teach.waveOff(); teach.bridge?.cancel() }
         supervisor.pause()
     }
 
     func setWatchedApps(_ text: String) {
         let clean = BackendPlan.cleanApps(text)
         guard !clean.isEmpty, clean != watchedApps else { return }
+        if teach.live && teach.session.isRecording { teach.cancelRecording() }
+        if teach.bridge?.matching == true { teach.bridge?.cancel() }
         watchedApps = clean
         UserDefaults.standard.set(clean, forKey: "watchedApps")
         if watching { startBackend() }   // changing the list restarts the watcher
@@ -450,6 +492,7 @@ final class AppModel {
     }
 
     private func pillChanged(from before: PillMachine.Phase) {
+        guard !teach.ownsPill else { return }
         let machine = driver.machine
         mailVoice.show(routineOnScreen == nil && !tableRoutine.isOnScreen ? Self.voiceTarget(machine) : nil)
         var look = machine.face.map(PillLook.init)
@@ -481,15 +524,16 @@ final class AppModel {
 
     /// Keys exist only while the pill needs them: an offer is on screen, or rows can be stopped.
     /// The talk key comes on top only while the pill shows the mic chip.
-    private func setKeys(_ wanted: [PillKey]) {
+    private func setKeys(_ wanted: [PillKey], plainEscape: Bool = false) {
         if wanted.isEmpty {
             guard hotKeys.isActive else { return }
             hotKeys.deactivate()
             keysHeld = []
             Log.write("keys off")
-        } else if wanted != keysHeld {
+        } else if wanted != keysHeld || plainEscape != usesPlainEscape {
             keysHeld = wanted
-            let failed = hotKeys.activate(wanted)
+            usesPlainEscape = plainEscape
+            let failed = hotKeys.activate(wanted, plainEscape: plainEscape)
             keyFailures = failed.map { "\($0.key.label) (\($0.key.meaning.lowercased())) could not be registered: error \($0.value)" }.sorted()
             Log.write(failed.isEmpty ? "keys on: \(wanted.map(\.label).joined(separator: " "))"
                                      : "keys FAILED: \(keyFailures.joined(separator: "; "))")
@@ -497,6 +541,7 @@ final class AppModel {
     }
 
     @ObservationIgnored private var keysHeld: [PillKey] = []
+    @ObservationIgnored private var usesPlainEscape = false
 
     private func announceOffer(_ look: PillLook) {
         var words = (look.demo ? "Eti, demo offer: " : "Eti: ") + look.text
@@ -519,7 +564,7 @@ final class AppModel {
     /// The demo flags: plays one routine with made-up items. Nothing is written anywhere.
     /// `outcome` nil: the one from the launch flag.
     func playRoutineDemo(_ outcome: RoutineDemo.Outcome? = nil) {
-        guard let routineDemo, !routineDemo.isOnScreen, !driver.machine.isVisible, !tableRoutine.isOnScreen else { return }
+        guard let routineDemo, !teach.ownsPill, !routineDemo.isOnScreen, !driver.machine.isVisible, !tableRoutine.isOnScreen else { return }
         routineDemo.play(outcome)
     }
 
