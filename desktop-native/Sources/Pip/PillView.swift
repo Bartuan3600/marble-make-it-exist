@@ -218,7 +218,7 @@ struct PillSurface<S: Shape>: ViewModifier {
                         .shadow(color: Theme.paperShadow, radius: 2, y: 1)
                         .shadow(color: Theme.paperShadow, radius: 14, y: 6)
                 }
-                .glassEffect(Theme.glass, in: shape)
+                .etiGlass(in: shape)
         }
     }
 }
