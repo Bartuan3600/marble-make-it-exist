@@ -108,6 +108,8 @@ flowchart LR
     C -- "Save as routine" --> D["Offers by itself<br/>next time"]
     D -- "3 clean runs" --> E["Runs by itself<br/>while you watch"]
     E -- "Undo, an error<br/>or a change" --> D
+    classDef box fill:#FBEFC9,stroke:#B88A1E,color:#3A2B08
+    class A,B,C,D,E box
 ```
 
 Automatic runs exist only for Numbers routines you saved yourself, only in the original workbook and only while Numbers is in
@@ -133,46 +135,41 @@ You can also record a routine across apps and replay it with new values, with a 
 flowchart TB
     subgraph see["1 · See"]
         direction LR
-        N["Numbers<br/>Apple Events"]
-        P["Preview<br/>PDF text"]
-        M["Mail<br/>Accessibility"]
-        F["Saved files<br/>xlsx · docx · csv · …"]
+        N["Numbers<br/>Apple Events"] ~~~ P["Preview<br/>PDF text"] ~~~ M["Mail<br/>Accessibility"] ~~~ F["Saved files<br/>xlsx, docx, csv"]
     end
-    subgraph decide["2 · Decide, on your Mac"]
+    subgraph decide["2 · Decide by rules"]
         direction LR
-        K["Known work<br/>10 processes, plain rules"]
-        H["Learned work<br/>labels and columns, no values"]
-        R["Mail promises<br/>routine cards"]
+        K["Known work<br/>10 kinds"] ~~~ H["Learned work<br/>labels, no values"] ~~~ R["Mail promises<br/>routine cards"]
     end
     subgraph ask["3 · Ask"]
-        C["Plan card, voice, keys<br/>native SwiftUI"]
+        direction LR
+        C["Plan card<br/>name, reasons, rows"] ~~~ Y["Key, click or voice"]
     end
     subgraph act["4 · Act and prove"]
         direction LR
-        W["Write<br/>one row"] --> V["Read<br/>it back"] --> U["Receipt<br/>and Undo"]
+        W["Write one row"] --> V["Read it back"] --> U["Receipt and Undo"]
     end
-    L["Optional model gateway<br/>masks, limits, checks the answer"]
-    O["OpenAI<br/>your key, off by default"]
-
-    N --> K
-    P --> K
-    P --> H
-    N --> H
-    F --> H
-    M --> R
-    K --> C
-    H --> C
-    R --> C
-    R -. "unclear wording" .-> L
-    C -. "unclear spoken change" .-> L
+    L["Model gateway, optional<br/>masks, limits, checks"]
+    O["OpenAI, your key<br/>off by default"]
+    see --> decide
+    decide --> ask
+    ask -- "your yes" --> act
+    decide <-. "unclear wording" .-> L
     L <-.-> O
-    L -. "one of the listed options" .-> C
-    C -- "your yes" --> W
+    classDef box fill:#FFFCF3,stroke:#B88A1E,color:#3A2B08
+    classDef opt fill:#F4F1E8,stroke:#9A8F74,color:#3A2B08,stroke-dasharray:4 3
+    class N,P,M,F,K,H,R,C,Y,W,V,U box
+    class L,O opt
+    style see fill:#FBEFC9,stroke:#E3C565,color:#3A2B08
+    style decide fill:#FBEFC9,stroke:#E3C565,color:#3A2B08
+    style ask fill:#F4D06A,stroke:#B88A1E,color:#3A2B08
+    style act fill:#FBEFC9,stroke:#E3C565,color:#3A2B08
 ```
 
 Two parts run on the Mac. **The app** (Swift 6, SwiftUI, AppKit) sees documents and tables, shows the pill, writes and
 undoes. **The engine** (Python, bundled in the app) reads mails, replays recorded routines and holds the only connection to a
 model. They talk over 127.0.0.1 with a new token at every launch.
+The gateway also helps with spoken changes and renamed buttons, always after you asked.
 
 ### Three speeds
 
@@ -205,14 +202,14 @@ More detail: [How Eti decides](docs/architecture.md) · [The Mac app](desktop-na
 
 ## Does it work?
 
-An assistant that speaks first can fail in two ways: it nags, or it stays silent when it should help. Most tests look at one.
-We count both.
+An assistant that speaks first can fail in two ways: it nags, or it stays silent when it should help. Our own tests
+only looked at the first. Now we count both.
 
 <p align="center"><img src="docs/readme/when-to-speak.svg" alt="Promises caught and false nudges for five versions, values in the table below" width="100%"></p>
 
 This paid off. Our first fix for nagging brought false nudges from 13 to 0, and every test was green. Comparing both
-mistakes showed that the same fix had also cut the promises Eti catches from 33 to 14. We repaired it and published the
-comparison as [Langfuse experiments](docs/langfuse-reference/when-to-speak.md).
+mistakes showed that the same fix had also cut the promises Eti catches from 33 to 14. We repaired it and turned the
+comparison into [Langfuse experiments](docs/langfuse-reference/when-to-speak.md).
 
 | Version | Promises caught | False nudges | Only the 40 blind replies |
 |---|---:|---:|---|
