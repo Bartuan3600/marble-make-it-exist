@@ -23,12 +23,13 @@ struct StoryView: View {
                     VStack(alignment: .leading, spacing: 22) {
                         TodayCard(model: model)
                         VStack(alignment: .leading, spacing: 8) {
-                            PanelTitle("When Eti may help")
+                            PanelTitle("What Eti can do")
                             RoutineSwitches(model: model)
                         }
                     }
                     .frame(width: Self.narrow)
                 }
+                AppStrip(tour: model.apps, more: { model.tab = .connectors })
                 VStack(alignment: .leading, spacing: 8) {
                     PanelTitle("What Eti knows")
                     HStack(alignment: .top, spacing: 20) {
@@ -86,13 +87,21 @@ struct RoutinesView: View {
 
     var body: some View {
         Page(title: "Routines") {
-            VStack(alignment: .leading, spacing: 12) {
-                RoutineSwitches(model: model, detailed: true)
-                Quiet("A routine that is off makes no offers. Eti never acts without your yes.")
-                PanelTitle("Learned from you").padding(.top, 14)
-                LearnedRoutines(model: model)
+            HStack(alignment: .top, spacing: 20) {
+                VStack(alignment: .leading, spacing: 8) {
+                    PanelTitle("Eti can do now")
+                    RoutineSwitches(model: model, detailed: true)
+                    Quiet("What is off makes no offers. Eti never acts without your yes.")
+                    PanelTitle("Learned from you").padding(.top, 14)
+                    LearnedRoutines(model: model)
+                }
+                .frame(maxWidth: 560, alignment: .leading)
+                VStack(alignment: .leading, spacing: 8) {
+                    PanelTitle("Eti learns next")
+                    NextSkills()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: 560, alignment: .leading)
         } trailing: {
             PauseButton(model: model)
         }
@@ -162,7 +171,7 @@ private struct Card<Content: View>: View {
     }
 }
 
-private struct Quiet: View {
+struct Quiet: View {
     var text: String
     init(_ text: String) { self.text = text }
 
@@ -180,7 +189,7 @@ private struct Banner: View {
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Fill in one row.\nEti offers to do the rest.")
+                Text("Do it once.\nEti offers to do the rest.")
                     .font(Theme.title)
                     .lineSpacing(1)
                 Text("Press \(PillKey.yes.label)\(voice ? " or say yes" : " for yes"). Until then, nothing changes.")
@@ -203,7 +212,7 @@ private struct Banner: View {
                 .offset(x: 26, y: 18)
         }
         .overlay(alignment: .topTrailing) {
-            Text(asks ?? "Same for the other 3?")
+            Text(asks ?? "Shall I do the rest?")
                 .font(Theme.body(.semibold))
                 .foregroundStyle(Theme.ink)
                 .lineLimit(1)
@@ -231,7 +240,7 @@ private struct TodayCard: View {
         let back = runs.filter { $0.outcome == .undone }.reduce(0) { $0 + $1.verifiedCount }
             + reminders.filter { $0.status == .undone }.count
         VStack(alignment: .leading, spacing: 4) {
-            line(added, added == 1 ? "row added today" : "rows added today")
+            line(added, added == 1 ? "step done today" : "steps done today")
             line(saved, saved == 1 ? "reminder saved" : "reminders saved")
             line(back, "taken back")
         }
@@ -282,6 +291,93 @@ private struct RoutineSwitches: View {
     }
 }
 
+/// Where this goes. Nothing here works yet, so nothing here has a switch, and each one says "Next".
+private struct NextSkills: View {
+    private static let skills = [
+        ("text.cursor", "Write text", "Drafts a reply or a note from what you are working on."),
+        ("cursorarrow.click.2", "Click and move the mouse", "For apps that have no other way in."),
+        ("square.grid.2x2", "Any app", "The same idea everywhere: you do it once, Eti offers the rest."),
+    ]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(Self.skills, id: \.1) { symbol, title, detail in
+                if title != Self.skills[0].1 { Rectangle().fill(Theme.line).frame(height: 1) }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Image(systemName: symbol).font(.system(size: 13, weight: .medium)).frame(width: 18)
+                        Text(title).font(Theme.body(.semibold)).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Tag("Next")
+                    }
+                    Quiet(detail)
+                }
+                .padding(16)
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .background(Theme.wash, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line))
+    }
+}
+
+struct Tag: View {
+    var text: String
+    var on = false
+    init(_ text: String, on: Bool = false) { self.text = text; self.on = on }
+
+    var body: some View {
+        Text(text)
+            .font(Theme.small(.semibold))
+            .padding(.horizontal, 8)
+            .frame(height: 20)
+            .background(on ? Theme.honey : Theme.ink.opacity(0.08), in: Capsule())
+            .fixedSize()
+    }
+}
+
+/// The work apps on this Mac: where Eti works now, then where it goes next. Only their names are looked up.
+private struct AppStrip: View {
+    let tour: SetupTour
+    var more: () -> Void
+
+    var body: some View {
+        if !tour.stops.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                PanelTitle("Your apps")
+                HStack(spacing: 14) {
+                    group("Works now", tour.working, on: true)
+                    if !tour.working.isEmpty, !tour.later.isEmpty { Rectangle().fill(Theme.line).frame(width: 1, height: 28) }
+                    group("Next", tour.later, on: false)
+                    Spacer(minLength: 0)
+                    Button("All ›", action: more).buttonStyle(.plain).font(Theme.small(.semibold)).fixedSize()
+                        .accessibilityLabel("All connectors")
+                }
+                .padding(.horizontal, 16)
+                .frame(height: 60)
+                .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line))
+            }
+        }
+    }
+
+    @ViewBuilder private func group(_ title: String, _ stops: [SetupTour.Stop], on: Bool) -> some View {
+        if !stops.isEmpty {
+            HStack(spacing: 12) {
+                Tag(title, on: on)
+                ForEach(stops) { stop in
+                    HStack(spacing: 6) {
+                        AppLogo(stop: stop, size: 26)
+                        Text(stop.name).font(Theme.body(.medium)).fixedSize()
+                    }
+                    .opacity(on ? 1 : 0.6)
+                }
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
 /// The table pairs the person taught by filling in one row and saying yes. There is no form to add
 /// one: the next example does it.
 private struct LearnedRoutines: View {
@@ -312,7 +408,7 @@ private struct LearnedRoutines: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(model.learnedRoutines.isEmpty ? "Teach Eti your first one" : "Teach Eti another one").font(Theme.body(.semibold))
-                Quiet("Fill in one row in a Numbers table. Eti sees where the values came from and offers the rest. Say yes, and it’s listed here.")
+                Quiet("Do the first one yourself, for example one row in Numbers. Eti sees how and offers the rest. Say yes, and it’s listed here.")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
@@ -330,7 +426,7 @@ private struct LearnedRoutines: View {
 
     private func state(_ routine: LearnedRoutine) -> String {
         if !routine.isOn { return "Off" }
-        return model.isPaused(.tableFill) ? "Waits: Fill table rows is off" : "Always asks first"
+        return model.isPaused(.tableFill) ? "Waits: Finish the rest is off" : "Always asks first"
     }
 }
 
@@ -343,11 +439,11 @@ private struct ExampleCard: View {
             VStack(alignment: .leading, spacing: 4) {
                 if let run = model.tableRuns.first, !run.columns.isEmpty {
                     let copied = run.columns.filter { $0.source != run.key }.map(\.destination)
-                    Text("From \(run.example), the row you typed").font(Theme.body(.semibold))
+                    Text("From \(run.example), which you did yourself").font(Theme.body(.semibold))
                     Quiet("Looks up \(run.key) in \(run.sourceTable), then copies \(copied.formatted(.list(type: .and))) to \(run.table).")
                 } else {
-                    Text("No example yet").font(Theme.body(.semibold))
-                    Quiet("Fill in one row in Numbers. Eti sees where each value came from, and shows it here.")
+                    Text("Nothing learned yet").font(Theme.body(.semibold))
+                    Quiet("Do something once, for example one row in Numbers. Eti sees how you did it and shows it here.")
                 }
             }
         }
@@ -377,7 +473,7 @@ private struct RuleCard: View {
                     }
                 } else {
                     HStack(spacing: 8) {
-                        Text("Leave rows over").font(Theme.body(.semibold)).fixedSize()
+                        Text("Leave amounts over").font(Theme.body(.semibold)).fixedSize()
                         TextField("Amount", text: $draft, prompt: Text("€1,000"))
                             .textFieldStyle(.plain)
                             .font(Theme.body())
@@ -388,13 +484,13 @@ private struct RuleCard: View {
                             .background(Theme.cream, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(typing ? Theme.bronze : Theme.line))
                             .onSubmit(save)
-                            .accessibilityLabel("Leave rows over this amount to me")
+                            .accessibilityLabel("Leave amounts over this to me")
                         Text("to me").font(Theme.body(.semibold)).fixedSize()
                         Spacer(minLength: 4)
                         Button("Save", action: save).buttonStyle(EtiButtonStyle(kind: .honey)).disabled(empty)
                     }
                 }
-                Quiet(problem ?? "Eti skips those rows and names them. You can also say this when Eti asks.")
+                Quiet(problem ?? "Eti skips them and tells you which. You can also say this when Eti asks.")
             }
         }
         .task {
@@ -681,7 +777,7 @@ private struct ReminderEntry: View {
     }
 }
 
-private struct PanelTitle: View {
+struct PanelTitle: View {
     var text: String
     init(_ text: String) { self.text = text }
 

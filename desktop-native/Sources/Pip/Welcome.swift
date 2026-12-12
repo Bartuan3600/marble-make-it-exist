@@ -230,15 +230,22 @@ enum PermissionKind: CaseIterable, Identifiable {
 struct PermissionControl: View {
     let model: AppModel
     var kind: PermissionKind
+    /// On the Connectors page the same states read as a connection.
+    var connects = false
 
     var body: some View {
         switch kind.grant(model.access) {
         case .allowed:
-            state("On")
+            if connects { Tag("Connected", on: true) } else { state("On") }
         case .later:
-            state("Later").help(kind.laterNote)
+            if connects, kind == .numbers {
+                // macOS answers for Numbers only while it runs. Coming back to Etc. reads the state again.
+                Button("Open Numbers") { Task { await TableRoutine.bringNumbersFront() } }.buttonStyle(EtiButtonStyle(kind: .honey))
+            } else {
+                state("Later").help(kind.laterNote)
+            }
         case .notAsked:
-            Button("Allow…") { ask() }
+            Button(connects ? "Connect" : "Allow…") { ask() }
                 .buttonStyle(EtiButtonStyle(kind: .honey))
                 .accessibilityLabel("Allow \(kind.name)")
         case .denied:

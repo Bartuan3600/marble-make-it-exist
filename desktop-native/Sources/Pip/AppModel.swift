@@ -24,7 +24,7 @@ enum Log {
 
 /// What the window shows: the run's story, Settings, or the first-start screen.
 enum Tab: Equatable {
-    case story, knows, activity, routines, settings, welcome
+    case story, knows, activity, routines, connectors, settings, welcome
 }
 
 /// Everything the window, the menu-bar item and the pill share. Lives on the main actor.
@@ -160,6 +160,7 @@ final class AppModel {
         case "knows": tab = .knows
         case "activity": tab = .activity
         case "routines": tab = .routines
+        case "connectors": tab = .connectors
         case "welcome": tab = .welcome
         default: tab = welcomed && !setupDemo ? .story : .welcome
         }
@@ -694,13 +695,15 @@ final class AppModel {
         }
     }
 
-    /// What Eti looks at right now, from the real state: the table routine and the mail watcher.
+    /// Home's title. Which apps Eti really looks at is in the strip below it (`apps`) and in Settings.
     var watchingTitle: String {
         guard watching else { return "Eti is paused" }
-        var apps: [String] = []
-        if !tableFillPaused { apps.append("Numbers") }
-        if case .watching(let watched) = backend, !remindersPaused { apps.append(watched) }
-        return apps.isEmpty ? "Eti is watching nothing" : "Eti is watching \(apps.formatted(.list(type: .and)))"
+        return tableFillPaused && remindersPaused ? "Eti is resting" : "Eti is ready to help"
+    }
+
+    /// The work apps on this Mac: where Eti works today comes first, the rest is marked as next.
+    var apps: SetupTour {
+        .thisMac(watched: watchedApps, limit: 7) { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
     }
 
     /// The mail watcher needs the person. The details and the button are in Settings.

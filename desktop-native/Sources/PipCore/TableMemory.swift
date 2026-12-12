@@ -54,7 +54,7 @@ public extension AmountLimit {
     }
 
     /// The rule as Eti says it back.
-    var sentence: String { "Leave rows over \(label) to me" }
+    var sentence: String { "Leave amounts over \(label) to me" }
 }
 
 public extension TablePreview {

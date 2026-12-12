@@ -45,7 +45,7 @@ struct NumbersCheck {
         guard let input = readLine() else { return nil }
         let activate = Process()
         activate.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        activate.arguments = ["-e", "tell application id \"com.apple.Numbers\" to activate"]
+        activate.arguments = ["-e", "tell application id \"\(NumbersApp.id)\" to activate"]
         do { try activate.run() } catch { return nil }
         activate.waitUntilExit()
         return activate.terminationStatus == 0 ? input : nil

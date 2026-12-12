@@ -45,7 +45,8 @@ final class TableMemoryTests: XCTestCase {
             XCTAssertEqual(AmountLimit(phrase: "Leave rows over \(text) to me"), AmountLimit(unit: unit, value: 1000), text)
         }
         for text in ["eee", "0", "-5", "10 or 20"] { XCTAssertNil(AmountLimit(phrase: "Leave rows over \(text) to me"), text) }
-        XCTAssertEqual(AmountLimit(unit: "€", value: 1000).sentence, "Leave rows over €1,000 to me")
+        XCTAssertEqual(AmountLimit(unit: "€", value: 1000).sentence, "Leave amounts over €1,000 to me")
+        XCTAssertEqual(AmountLimit(phrase: AmountLimit(unit: "€", value: 1000).sentence), AmountLimit(unit: "€", value: 1000))
         XCTAssertEqual(AmountLimit(unit: "€", value: 1250.5).label, "€1,250.50")
     }
 

@@ -1,7 +1,8 @@
-# App logos for the setup preview
+# App logos
 
-Only `--demo-setup` uses these, to name the apps in a made-up scene. They don't imply a partnership
-or an integration. A normal first start shows the icons of apps installed on the Mac instead.
+`--demo-setup` uses these to name the apps in a made-up scene, and Connectors uses them under
+"Coming next" when the app isn't installed. They don't imply a partnership or an integration.
+Installed apps show their own icon instead.
 
 The names and logos are trademarks of Microsoft, SAP and Salesforce. Rendered at 192 px from Wikimedia Commons:
 

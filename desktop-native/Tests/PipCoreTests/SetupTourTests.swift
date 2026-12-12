@@ -11,6 +11,19 @@ final class SetupTourTests: XCTestCase {
         XCTAssertEqual(tour.summary, "Eti can start in Numbers and Mail")
     }
 
+    func testNumbersIsFoundUnderItsOlderAndItsNewerID() {
+        for id in NumbersApp.ids {
+            let tour = SetupTour.thisMac(watched: "Mail") { $0 == id }
+            XCTAssertEqual(tour.working.map(\.bundleID), [id])
+            XCTAssertEqual(NumbersApp.pick(front: nil, isRunning: { _ in false }, isInstalled: { $0 == id }), id)
+            XCTAssertEqual(NumbersApp.pick(front: id, isRunning: { _ in true }, isInstalled: { _ in true }), id)
+        }
+        XCTAssertEqual(SetupTour.thisMac(watched: "") { NumbersApp.ids.contains($0) }.stops.count, 1)
+        XCTAssertEqual(NumbersApp.pick(front: "com.apple.mail", isRunning: { $0 == NumbersApp.ids[1] }, isInstalled: { _ in true }),
+                       NumbersApp.ids[1])
+        XCTAssertTrue(NumbersDocument.script.contains("Application('\(NumbersApp.ids[0])')"), "script(_:) replaces this text")
+    }
+
     func testARealWalkNeverReportsFindings() {
         let tour = SetupTour.thisMac(watched: "Mail") { _ in true }
         XCTAssertFalse(tour.isPreview)

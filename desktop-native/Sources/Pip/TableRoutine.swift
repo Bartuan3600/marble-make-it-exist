@@ -140,7 +140,7 @@ final class TableRoutine {
     /// goes through Launch Services, which brings an app forward for anyone. True when Numbers is front.
     @discardableResult
     static func bringNumbersFront() async -> Bool {
-        let id = "com.apple.Numbers"
+        let id = NumbersApp.id
         func isFront() -> Bool { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == id }
         if isFront() { return true }
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return false }
