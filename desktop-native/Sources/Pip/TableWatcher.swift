@@ -95,9 +95,9 @@ final class TableWatcher {
     private func tick() async {
         guard !routine.isBusy else { return }
         guard source.isActive() else {
-            // The person left the tables: a pending offer goes, because the engine writes only
-            // into the front document.
-            if !lostFront { routine.withdraw() }
+            // The person looked away (to read the pill, a message, Terminal). The offer stays:
+            // a yes brings Numbers back to the front first, and the engine checks the exact
+            // document, sheet, table and cells again before it writes anything.
             lostFront = true
             return
         }

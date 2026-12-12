@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import PipCore
 
 /// The real table routine on the pill: one review from PipCore's `TableBatch`, its run, Stop and Undo.
@@ -100,6 +100,19 @@ final class TableRoutine {
         leave(finished: false)
     }
 
+    /// The engine reads and writes only while Numbers is the front app. A yes or Undo may come from
+    /// anywhere (global keys, voice, a click on the pill), so bring Numbers forward first.
+    static func bringNumbersFront() async {
+        guard let numbers = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Numbers").first
+        else { return }
+        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Numbers" { return }
+        numbers.activate()
+        for _ in 0..<20 {   // up to 1 s
+            if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Numbers" { return }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+
     // MARK: What the person does
 
     /// ⌃⏎ or a click. Only the review the person sees is approved, by its own id.
@@ -113,6 +126,7 @@ final class TableRoutine {
         voice = nil
         let id = review.id
         Task {
+            await Self.bringNumbersFront()
             let result = await batch.approve(id) { [weak self] progress in
                 await self?.progressed(progress)
             }
@@ -171,6 +185,7 @@ final class TableRoutine {
         step()
         publish()
         Task {
+            await Self.bringNumbersFront()
             let outcome = await batch.undo(done.id)
             guard self.stage == .undoing else { return }
             switch outcome {
