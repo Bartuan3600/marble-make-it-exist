@@ -209,13 +209,16 @@ the reason on a US keyboard.
 
 ## The window
 
-The left side lists what Etc. did. Table runs are kept in `table-runs.json` and
+The sidebar has Home, What Eti knows, Activity, Routines and Settings. Home sums up
+today; its counts come from the list below them.
+
+Activity lists what Etc. did. Table runs are kept in `table-runs.json` and
 reminders in `receipts.json`, both private files in `~/Library/Application Support/Pip`.
 `table-runs.json` contains the proposed cell values. Undo for a table run needs the
 engine that wrote it, so only the last run since Etc. started has the button.
 Reminders can be undone after a restart.
 
-The right side shows how the last example row was read, one rule, and any lesson
+What Eti knows shows how the last example row was read, one rule, and any lesson
 the local API noticed in mail. A pending lesson does nothing until you press
 **Keep this**. The rule is one sentence, “Leave rows over €1,000 to me”, saved in
 `rules.json`. Plain code compares the amount in the source table. A row without a

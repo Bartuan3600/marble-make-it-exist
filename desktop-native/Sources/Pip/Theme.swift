@@ -38,6 +38,10 @@ enum Theme {
     static let line = rgb(0xE9E3D2)
     /// Quiet buttons, key chips, cards, the row under the pointer. No outline anywhere.
     static let tint = ink.opacity(0.06)
+    /// Behind the sheet, under the sidebar.
+    static let sidebar = rgb(0xF6F1E3)
+    /// The card with today's numbers.
+    static let wash = rgb(0xFDF5DA)
 
     /// The window's only three text sizes: 22, 13.5 and 11.5.
     static let title = Font.system(size: 22, weight: .bold)
