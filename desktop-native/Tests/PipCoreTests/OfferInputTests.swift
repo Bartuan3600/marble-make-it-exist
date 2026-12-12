@@ -76,6 +76,7 @@ final class OfferInputTests: XCTestCase {
                                key: "Invoice")
         let run = await batch.prepare()
         let target = ReviewTarget.table(try XCTUnwrap(run?.id))
+        try await checkVisiblePromptRecovery(target)
         let mic = FakeVoice()
         let input = OfferInput(voice: mic)
         var notes: [Instruction] = []
@@ -137,6 +138,41 @@ final class OfferInputTests: XCTestCase {
         XCTAssertEqual(Instruction("Save?", for: target)?.intent, .edit("Save?"))
         XCTAssertEqual(Instruction("Save", for: .open(UUID()))?.intent, .approve)
         XCTAssertNil(Instruction("Always skip\nAcme", for: target))
+    }
+
+    @MainActor private func checkVisiblePromptRecovery(_ target: ReviewTarget) async throws {
+        for scenario in ["grant", "declined", "dismissed", "inactive", "busy", "unavailable", "startFailure"] {
+            let mic = FakeVoice()
+            mic.allowed = scenario == "startFailure"
+            mic.askable = !["busy", "unavailable", "startFailure"].contains(scenario)
+            mic.failStarts = scenario == "startFailure" ? 1 : 0
+            let input = OfferInput(voice: mic)
+            input.listenAfterOffers = true
+            input.listenWhileVisible = true
+            input.sleep = { _ in await Task.yield() }
+            input.onStatus = { _ in }
+            input.canResumeListening = { scenario != "inactive" }
+            var events: [OfferInput.Diagnostic] = []
+            input.onDiagnostic = { events.append($0) }
+            input.show(target, cue: .rows(2))
+            if scenario == "dismissed" { input.show(nil) }
+            mic.allowed = !["declined", "unavailable"].contains(scenario)
+            mic.answer?()
+            XCTAssertFalse(mic.active, "Permission callback alone is never sufficient")
+            for _ in 0..<100 where !mic.active { await Task.yield() }
+            if ["grant", "busy", "startFailure"].contains(scenario) {
+                XCTAssertTrue(mic.active, scenario)
+                XCTAssertEqual(events.last, .automaticStarted)
+                XCTAssertTrue(events.contains(.retrying))
+                if scenario == "grant" { XCTAssertTrue(events.contains(.accessGranted)) }
+                if scenario == "startFailure" { XCTAssertTrue(events.contains(.captureFailed)) }
+            } else {
+                XCTAssertFalse(mic.active, scenario)
+                if scenario == "inactive" { XCTAssertEqual(events.last, .inactiveWindow) }
+                if scenario == "unavailable" { XCTAssertEqual(events.filter { $0 == .retrying }.count, 2) }
+            }
+            input.show(nil)
+        }
     }
 
     @MainActor func testSilenceDetachesCaptureBeforeHidingIndicatorAndIgnoresLateSpeech() async throws {
@@ -867,6 +903,7 @@ final class OfferInputTests: XCTestCase {
 @MainActor private final class FakeVoice: LocalVoice {
     var utterances = [String]()
     var starts = 0
+    var failStarts = 0
     var active = false
     var ends = 0
     var spoken: (@MainActor @Sendable () -> Void)?
@@ -891,6 +928,7 @@ final class OfferInputTests: XCTestCase {
     }
     func begin(_ result: @escaping @MainActor @Sendable (String?) -> Void) -> Bool {
         guard allowed else { return false }
+        if failStarts > 0 { failStarts -= 1; return false }
         active = true
         starts += 1
         completion = result
