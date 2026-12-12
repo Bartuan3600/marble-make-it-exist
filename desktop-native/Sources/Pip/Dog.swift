@@ -52,6 +52,7 @@ struct DogPose: Equatable {
     var y: CGFloat = 0
     var faceX: CGFloat = 0    // eyes and nose slide with a head turn
     var lids: CGFloat = 0     // 0 open ... 1 shut
+    var mouth: CGFloat = 0    // 0 shut ... 1 open (only for a treat)
 
     /// Sparsh's keyframes are for a livelier web mascot; over someone's work Eti moves half as far.
     private static let calm: CGFloat = 0.5
@@ -139,7 +140,34 @@ struct DogPose: Equatable {
         func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * k }
         return DogPose(earL: mix(earL, other.earL), earR: mix(earR, other.earR), droop: mix(droop, other.droop),
                        tilt: mix(tilt, other.tilt), x: mix(x, other.x), y: mix(y, other.y),
-                       faceX: mix(faceX, other.faceX), lids: mix(lids, other.lids))
+                       faceX: mix(faceX, other.faceX), lids: mix(lids, other.lids), mouth: mix(mouth, other.mouth))
+    }
+
+    // MARK: Treat
+
+    /// The person throws Eti a treat (Treat.swift). `t` seconds after the throw, on top of whatever
+    /// the head is doing: the ears go up, Eti hops to snap the bone, chews with a wag, and comes down.
+    func treated(_ t: CGFloat) -> DogPose {
+        guard t >= 0, t < Treat.seconds else { return self }
+        var pose = self
+        pose.y += Self.key(t, [(0, 0), (0.16, 2), (0.42, -15), (0.56, -9), (0.68, -12), (0.8, -9), (0.98, -10), (1.25, 0)])
+        pose.tilt += Self.key(t, [(0, 0), (0.2, 5), (0.42, -3), (0.56, 6), (0.7, -6), (0.84, 5), (0.98, -3), (1.12, 0)])
+        let ears = Self.key(t, [(0, 0), (0.18, 9), (0.42, 4), (0.56, -6), (0.7, 7), (0.84, -5), (0.98, 4), (1.25, 0)])
+        pose.earL += ears
+        pose.earR += ears
+        pose.faceX += Self.key(t, [(0, 0), (0.2, 1.6), (0.42, 0)])
+        pose.lids = 0
+        pose.mouth = Self.key(t, [(0, 0), (0.24, 0), (0.38, 1), (0.46, 0.3), (0.6, 0.45), (0.72, 0.3), (0.84, 0.45),
+                                  (0.96, 0.25), (1.1, 0)])
+        return pose
+    }
+
+    /// Where a point of the drawing box is once the head has tilted and moved.
+    func placed(_ point: CGPoint) -> CGPoint {
+        let angle = tilt * .pi / 180
+        let dx = point.x - DogPart.neck.x, dy = point.y - DogPart.neck.y
+        return CGPoint(x: DogPart.neck.x + dx * cos(angle) - dy * sin(angle) + x,
+                       y: DogPart.neck.y + dx * sin(angle) + dy * cos(angle) + y)
     }
 
     private static func cycle(_ t: CGFloat, _ seconds: CGFloat) -> CGFloat {
@@ -147,7 +175,7 @@ struct DogPose: Equatable {
     }
 
     /// CSS-style keyframes: (part of the cycle, value) stops, eased in and out between them.
-    private static func key(_ phase: CGFloat, _ stops: [(CGFloat, CGFloat)]) -> CGFloat {
+    static func key(_ phase: CGFloat, _ stops: [(CGFloat, CGFloat)]) -> CGFloat {
         guard let first = stops.first, let last = stops.last else { return 0 }
         if phase <= first.0 { return first.1 }
         for (a, b) in zip(stops, stops.dropFirst()) where phase <= b.0 {
@@ -280,9 +308,15 @@ struct DogHead: View {
     var level: CGFloat = 0
     /// Drawn on a plain surface (the window): no glass and no outline, only the figure and its shadow.
     var plain = false
+    /// Counts up for every treat the person throws (Treat.swift).
+    var treats = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var since = Date()
     @State private var from = DogPose()
+    /// When the last treat was thrown. Its motion runs for `Treat.seconds` from then.
+    @State private var treatAt: Date?
+    /// Reduce Motion: the treat is on screen (it only fades in and out).
+    @State private var stillTreat = false
 
     /// What decides the motion: the state, and whether the dog listens.
     private struct Mode: Equatable {
@@ -293,13 +327,34 @@ struct DogHead: View {
     var body: some View {
         let mode = Mode(state: state, listening: listening)
         return TimelineView(.animation(paused: !awake || reduceMotion)) { timeline in
-            DogFigure(state: state, pose: pose(for: mode, at: timeline.date), solid: solid, contrast: contrast,
-                      still: reduceMotion, plain: plain)
+            let treat = treatTime(at: timeline.date)
+            let pose = pose(for: mode, at: timeline.date)
+            DogFigure(state: state, pose: pose, solid: solid, contrast: contrast,
+                      still: reduceMotion, plain: plain, eyes: treat.map(Treat.eyes))
+                .overlay { if let treat { TreatInFlight(t: treat, pose: pose) } }
+        }
+        .overlay {
+            if stillTreat { TreatStill().transition(.opacity) }
         }
         .onChange(of: mode) { old, _ in
             let now = Date()
             from = pose(for: old, at: now)   // start the new motion from where the head is
             since = now
+        }
+        .onChange(of: treats) { _, _ in
+            guard awake else { return }
+            if reduceMotion {
+                // Reduce Motion: the bone and the heart fade in over the happy face, and out again.
+                withAnimation(Theme.fade) { stillTreat = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + Treat.seconds) {
+                    withAnimation(Theme.fade) { stillTreat = false }
+                }
+            } else {
+                treatAt = Date()
+            }
+        }
+        .onChange(of: awake) { _, up in
+            if !up { treatAt = nil; stillTreat = false }
         }
         .frame(width: DogPart.box, height: DogPart.box)
         .accessibilityHidden(true)           // decoration: VoiceOver reads the pill, not the dog
@@ -312,7 +367,15 @@ struct DogHead: View {
         let to = mode.listening ? DogPose.listening(t, level: level) : DogPose.live(mode.state, t)
         var pose = from.mixed(with: to, k * k * (3 - 2 * k))
         pose.tilt += spin
+        if let treat = treatTime(at: date) { pose = pose.treated(treat) }
         return pose
+    }
+
+    /// Seconds since the treat was thrown, while its motion runs.
+    private func treatTime(at date: Date) -> CGFloat? {
+        guard awake, !reduceMotion, let treatAt else { return nil }
+        let t = CGFloat(date.timeIntervalSince(treatAt))
+        return t >= 0 && t < Treat.seconds ? t : nil
     }
 }
 
@@ -344,6 +407,8 @@ struct DogFigure: View {
     var contrast: Bool
     var still: Bool
     var plain = false
+    /// The eyes for a moment, whatever the state says (a treat: wide open, then happy).
+    var eyes: DogEyes? = nil
     /// The treat (TreatReward.swift): open mouth, happy eyes, blush and sparkles. At rest everywhere but the pill.
     @Environment(\.treatBeat) private var treat
 
@@ -409,11 +474,17 @@ struct DogFigure: View {
             DogPart(kind: .nose).fill(Theme.ink).offset(x: pose.faceX * 0.6)
             Ellipse().fill(Theme.cream.opacity(0.75)).frame(width: 3.4, height: 1.4)
                 .position(x: 40.6 + pose.faceX * 0.6, y: 49.7)
+            if pose.mouth > 0.02 {
+                // Open only to snap a treat. It sits below the edge the dog peeks over, so it shows when Eti hops.
+                Ellipse().fill(Theme.ink)
+                    .frame(width: 7 + 4 * pose.mouth, height: 8 * pose.mouth)
+                    .position(x: Treat.mouth.x + pose.faceX * 0.6, y: Treat.mouth.y - 1 + 1.5 * pose.mouth)
+            }
         }
     }
 
     @ViewBuilder private var eye: some View {
-        switch treat.munch > 0.5 ? DogEyes.smile : state.eyes {
+        switch eyes ?? (treat.munch > 0.5 ? DogEyes.smile : state.eyes) {
         case .smile:
             Path { path in
                 path.move(to: CGPoint(x: 0, y: 4.4))

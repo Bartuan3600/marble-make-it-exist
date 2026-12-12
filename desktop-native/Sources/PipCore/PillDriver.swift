@@ -88,6 +88,7 @@ public final class PillDriver {
             else { return .unavailable }
             send(.accept)
             return .approve
+        case .rule, .save, .name: return .unavailable
         case .stop: text = nil
         case .edit(let line):
             guard !line.contains("?") else { return .unavailable }

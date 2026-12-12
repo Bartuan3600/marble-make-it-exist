@@ -65,6 +65,12 @@ public struct NumbersDocument: TableWriter {
 
     private func checked(_ request: Request) throws -> TableState {
         let response = try call(JSONEncoder().encode(request))
+        // Script-owned status, never inferred from an arbitrary osascript failure.
+        if let status = try? JSONDecoder().decode(String.self, from: response) {
+            if status == "notFront" { throw TableFocusLoss.beforeWrite }
+            if status == "awaitReadback", request.expected != nil { throw TableFocusLoss.afterWrite }
+            throw Failure.invalid
+        }
         let verified = try JSONDecoder().decode(TableState.self, from: response)
         guard verified.documentID == location.path, verified.sheet == location.sheet, verified.table == location.table,
               (2...26).contains(verified.headers.count), verified.rows.allSatisfy({ $0.count == verified.headers.count })
@@ -155,10 +161,17 @@ public struct NumbersDocument: TableWriter {
         const request = JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(input, $.NSUTF8StringEncoding)))
         const app = Application('com.apple.Numbers')
         function check(ok) { if (!ok) throw Error('Cannot verify the selected table') }
+        function focused() {
+            check(app.running())
+            if (!app.frontmost() || !app.documents.length) return false
+            const doc = app.documents[0]
+            const file = doc.file()
+            return file && file.toString() === request.path && doc.activeSheet().name() === request.sheet
+        }
+        if (!focused()) return JSON.stringify('notFront')
         function locate(name = request.table) {
-            // Reading to find work needs Numbers in front. A run the person approved may finish in the
-            // background: every row still checks this exact file, sheet, table and all its cells.
-            check(app.running() && (request.expected || app.frontmost()))
+            // Never redirect an in-flight row if the selected document or sheet changes.
+            check(app.running())
             const doc = app.documents[0]
             check(doc.file().toString() === request.path)
             const sheet = doc.activeSheet()
@@ -223,7 +236,10 @@ public struct NumbersDocument: TableWriter {
             check(JSON.stringify(snapshot.rows) === JSON.stringify(old.rows))
             check(JSON.stringify(snapshot.numbers) === JSON.stringify(old.numbers))
         }
-        if (!request.expected) return JSON.stringify(read())
+        if (!request.expected) {
+            const state = read()
+            return JSON.stringify(focused() ? state : 'notFront')
+        }
         if (request.source) {
             check(request.source.table !== request.table)
             unchanged(request.source)
@@ -255,11 +271,17 @@ public struct NumbersDocument: TableWriter {
         } catch (_) {}
         // Check all destination formats before changing the first cell.
         request.values.forEach((_, j) => replacement(j, value(target.cells[j], false)))
+        // A row is the smallest approved operation. A loss before the first assignment is
+        // retryable. Once started, finish this row on the exact document or fail closed.
         for (let j = 0; j < request.values.length; ++j) {
             const cell = locate().rows[i + 1].cells[j]
-            cell.value = replacement(j, value(cell, false))
+            const next = replacement(j, value(cell, false))
+            if (j === 0 && !focused()) return JSON.stringify('notFront')
+            cell.value = next
         }
-        return JSON.stringify(read())
+        if (!focused()) return JSON.stringify('awaitReadback')
+        const state = read()
+        return JSON.stringify(focused() ? state : 'awaitReadback')
     }
     """#
 }

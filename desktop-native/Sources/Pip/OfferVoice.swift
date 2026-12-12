@@ -9,6 +9,9 @@ enum Understood {
         case .approve: return (.approve, "Yes")
         case .stop: return (.decline, "Not now")
         case .why: return nil
+        case .rule(let text, let scope): return (.narrow, "New rule: " + text + (scope == .everywhere ? " everywhere" : ""))
+        case .save: return (.addInfo, "Save")
+        case .name(let name): return (.addInfo, "Save as " + name)
         case .edit(let text):
             let line = text.trimmingCharacters(in: CharacterSet(charactersIn: ".!, "))
             let lower = line.lowercased()
@@ -61,7 +64,7 @@ final class MailVoice {
 
     var micAvailable: Bool { face?.micAvailable == true }
     /// The talk key is held: the wave-off key then forgets the words instead.
-    var isTalking: Bool { face?.listening == true && face?.listenEndsAt == nil }
+    var isTalking: Bool { input.holdingTalkKey }
 
     /// After every machine change: the offer on the pill that voice may answer, or nil.
     func show(_ shown: ReviewTarget?) {
