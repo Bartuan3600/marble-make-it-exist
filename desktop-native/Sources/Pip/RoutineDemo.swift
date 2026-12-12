@@ -707,7 +707,8 @@ final class RoutineDemo {
         case .finder: place = ("Invoices", folder)
         }
         return RoutineFace(destination: "\(kind.app) · \(place.name)", destinationDetail: place.detail, items: items,
-                           remainingCount: items.count, learnedFrom: ["INV-198", "INV-199", "INV-201", "INV-204"],
-                           verifiedRunCount: 4, verifiedCount: 0, elapsedMS: nil)
+                           remainingCount: items.count, learnedFrom: ["INV-204"],
+                           // nil: the backend keeps no run history yet (Maxi, 12 Dec), so the demo claims none either.
+                           verifiedRunCount: nil, verifiedCount: 0, elapsedMS: nil)
     }
 }
