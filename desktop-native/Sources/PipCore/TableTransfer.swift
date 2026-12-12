@@ -214,6 +214,19 @@ private struct CopyPattern {
         let anchors = last.indices.filter { byKey[last[$0]] != nil }
         guard anchors.count == 1, let anchor = anchors.first else { return nil }
 
+        // A person may type 1840 for €1,840.00 in a Total cell. This concession is
+        // only for learning a demonstrated money column, never IDs or read-back.
+        // Require the same explicit monetary heading and one unambiguous source unit.
+        let money = ["total", "amount", "price", "cost", "sum", "betrag"]
+        var currencies: [Int: String] = [:]
+        for c in source.headers.indices where c != keyIndex && money.contains(source.headers[c].lowercased()) {
+            guard let firstValue = source.rows.first?[c],
+                  let unit = CellAmount(firstValue, raw: source.numbers?[0]?[c])?.unit,
+                  source.rows.indices.allSatisfy({ i in
+                      CellAmount(source.rows[i][c], raw: source.numbers?[i]?[c])?.unit == unit
+                  }) else { continue }
+            currencies[c] = unit
+        }
         var used = Set<String>()
         var candidates = Array(repeating: Set(source.headers.indices), count: width)
         for (row, example) in target.rows.prefix(first).enumerated() {
@@ -228,8 +241,14 @@ private struct CopyPattern {
                 candidates[column] = candidates[column].filter { c in
                     let value = source.rows[input][c]
                     if c == keyIndex || column == anchor { return value == example[column] }
-                    return CellAmount.matchesExample(value, source.numbers?[input]?[c],
-                                                     example[column], target.numbers?[row]?[column])
+                    let typed = example[column], raw = target.numbers?[row]?[column]
+                    if CellAmount.matchesExample(value, source.numbers?[input]?[c], typed, raw) { return true }
+                    guard currencies[c] != nil,
+                          source.headers[c].lowercased() == target.headers[column].lowercased(),
+                          raw != nil || typed.allSatisfy({ $0.isASCII && $0.isNumber }),
+                          let entered = CellAmount(typed, raw: raw), entered.unit == nil,
+                          let amount = CellAmount(value, raw: source.numbers?[input]?[c]) else { return false }
+                    return entered.value == amount.value
                 }
             }
         }

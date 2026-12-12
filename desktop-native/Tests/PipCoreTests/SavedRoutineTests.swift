@@ -300,4 +300,36 @@ final class SavedRoutineTests: XCTestCase {
         XCTAssertEqual(newOffer?.fromRoutine, "Weekly invoices")
         XCTAssertEqual(newOffer?.preview.rows.last?.caseID, "INV-005")
     }
+
+    func testBareTotalOnlyTeachesAnExactSingleCurrencyMoneyColumn() async throws {
+        for (header, typed, raw, other, expected) in [
+            ("Total", "1840", nil, "€620.00", true),
+            ("Total", "1840", 1840.0, "€620.00", true),
+            ("Total", "1840", 1840.001, "€620.00", false),
+            ("Total", "1840", nil, "$620.00", false),
+            ("Total", "$1840", nil, "€620.00", false),
+            ("Total", "01840", nil, "€620.00", false),
+            ("Account ID", "1840", nil, "€620.00", false),
+        ] as [(String, String, Double?, String, Bool)] {
+            let headings = ["Invoice ID", "Vendor", header]
+            let rows = [["INV-204", "Alder Studio", "€1,840.00"], ["INV-205", "Fern Press", other]]
+            let source = Memory(TableState(documentID: "Payables", sheet: "P", table: "Invoices", headers: headings, rows: rows))
+            let log = Memory(TableState(documentID: "Payables", sheet: "P", table: "Log", headers: headings, rows: [blank, blank]))
+            let engine = TableBatch(table: log, source: source, key: "Invoice ID", today: { "today" })
+            _ = await engine.observe()
+            log.state.rows[0] = ["INV-204", "Alder Studio", typed]
+            if let raw { log.state.numbers = [0: [nil, nil, raw]] }
+            let offer = await engine.observe()
+            XCTAssertEqual(offer != nil, expected, "\(header) \(typed) \(other)")
+            if let offer {
+                XCTAssertEqual(offer.preview.rows.first?.values, rows[1])
+                let done = await engine.approve(offer.id)
+                XCTAssertEqual(done?.phase, .done)
+                XCTAssertEqual(log.state.rows[0][2], typed)
+                XCTAssertEqual(log.state.rows[1][2], other)
+            }
+        }
+        XCTAssertFalse(CellAmount.matches("€1,840.00", nil, "1840", 1840))
+        XCTAssertFalse(CellAmount.matchesExample("€1,840.00", nil, "1840", 1840))
+    }
 }

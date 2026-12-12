@@ -128,7 +128,9 @@ final class NumbersTests: XCTestCase {
         for (display, raw, expected) in [
             ("€1,840.00", nil, true), ("1.840,00\u{a0}€", 1840.0, true), ("1.840,00 €", nil, true),
             ("1.840,00 €", 1840.001, false), ("1.840,01 €", nil, false), ("1.840,00 $", nil, false),
-            ("1.840,00", nil, false), ("€1,840", nil, false)
+            ("1.840,00", nil, false), ("€1,840", nil, false),
+            ("1840", nil, true), ("1840", 1840.0, true), ("1.840,00", 1840.0, true),
+            ("1840", 1840.001, false), ("01840", nil, false), ("1841", 1841.0, false)
         ] {
             let empty = Array(repeating: ["", "", ""], count: 4)
             let log = TestTable(TableState(documentID: "Payables", sheet: "Payables", table: "Invoice Log",
