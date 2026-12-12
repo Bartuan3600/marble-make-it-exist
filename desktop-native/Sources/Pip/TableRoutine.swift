@@ -181,6 +181,9 @@ final class TableRoutine {
     /// The watcher owns foreground checks. Losing the document cancels the capture,
     /// including any in-flight recognition callback, without losing the run's Undo.
     var canListen: () -> Bool = { true }
+    var numbersInFront: () -> Bool = {
+        NumbersApp.ids.contains(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "")
+    }
     private var windowLeft = false
     private var dismissing = false
     var watchingVoiceWindow: Bool {
@@ -253,6 +256,10 @@ final class TableRoutine {
     func offer(_ review: TableRun, from batch: TableBatch, as work: KnownWork.Current? = nil) {
         guard review.phase == .review, stage == .off || stage == .review || stage == .nudge, mayShow() else { return }
         if stage == .review, self.batch === batch, run?.id == review.id { return }
+        let automatic = stage != .review && work == nil && review.automaticEligible &&
+            review.fromRoutine != nil && !review.isRoutineCopy && !review.needsClarification &&
+            review.preview.destination.lowercased().contains(".numbers › ") &&
+            review.face.clickAccepts && canListen() && numbersInFront()
         if stage == .review { Log.write("voice table replacedReview") }
         candidate = nil
         suggestedName = nil
@@ -270,9 +277,13 @@ final class TableRoutine {
         step()
         understood = nil
         voice = nil
-        publish()
         windowLeft = false
         dismissing = false
+        if automatic {
+            startRun(review, batch: batch, automatic: true)
+            return
+        }
+        publish()
         input?.listenWhileVisible = review.preview.destination.lowercased().contains(".numbers › ")
         listen(for: review, cue: .rows(review.preview.rows.count))
     }
@@ -331,7 +342,11 @@ final class TableRoutine {
         if stage == .result { return saveRoutine() }
         if proposed != nil { return confirmRule(approval: nil) }
         guard stage == .review, !changing, let batch, let review = run, review.face.clickAccepts else { return }
-        Log.write("voice table approved")
+        startRun(review, batch: batch, automatic: false)
+    }
+
+    private func startRun(_ review: TableRun, batch: TableBatch, automatic: Bool) {
+        Log.write(automatic ? "table automatic authorized" : "voice table approved")
         stage = .working
         routineNotice = nil
         whyPinned = false
@@ -344,18 +359,34 @@ final class TableRoutine {
         // not steal focus back. Numbers checks the exact file and sheet on each row.
         let alreadyInNumbers = review.preview.destination.lowercased().contains(".numbers › ") && canListen()
         Task {
-            if !alreadyInNumbers, await self.bringFront() == false {
+            if automatic {
+                // A background handoff never activates Numbers. Recheck after the main-actor hop.
+                guard alreadyInNumbers, !self.windowLeft, self.canListen(), self.numbersInFront() else {
+                    self.stage = .review
+                    self.leftVoiceWindow(reason: "automaticFocusLost")
+                    self.publish()
+                    return
+                }
+            } else if !alreadyInNumbers, await self.bringFront() == false {
                 // Nothing written: keep the same offer up, so a second ⌃⏎ (from Numbers) still works.
                 self.stage = .review
                 self.publish()
                 return
             }
-            let result = await batch.approve(id) { [weak self] progress in
+            let update: @Sendable (TableRun) async -> Void = { [weak self] progress in
                 await self?.progressed(progress)
                 await self?.letThemFollow(progress)
             }
-            await self.openMail(after: result)
+            let result: TableRun?
+            if automatic {
+                result = await batch.approveAutomatically(id, progress: update)
+                self.frame.hide()
+            } else {
+                result = await batch.approve(id, progress: update)
+                await self.openMail(after: result)
+            }
             self.finished(result)
+            self.onRoutinesChanged()
         }
     }
 
@@ -455,6 +486,7 @@ final class TableRoutine {
             self.frame.hide()
             guard self.stage == .undoing else { return }
             self.tell(outcome, about: done)
+            self.onRoutinesChanged()
             switch outcome {
             case .removed:
                 // The engine removes verified rows only. A row that failed its check may still be in
