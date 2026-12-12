@@ -69,7 +69,17 @@ snapshot has no elements and only in-bounds coordinates work. Elevated (admin) w
   `LocalOmniParserDetector` accepts loopback URLs only; `StaticDetector` replays fixtures for tests and mock mode.
   A missing or crashing parser degrades to the plain snapshot.
 
-Tests: `python -m pytest -q backend/tests/test_vision_grounding.py`.
+### On a Mac: no model download
+
+`mac_ui.py` is the macOS alternative. It uses a small Swift helper (`mac_ui_helper.swift`), which `xcrun swiftc` compiles once into `~/Library/Caches/etc-executor`.
+- `MacUIDriver` reads the frontmost window through Accessibility. AX roles are mapped to the same names as on Windows (Button, Edit, Text…). It clicks, types, presses hotkeys and scrolls with CGEvent.
+- `AppleVisionDetector` does on-device OCR with Apple Vision inside the helper. Only boxes and text come back to Python, never pixels. It finds text only, so icons without a label are missed.
+- `mac_vision_driver()` = `VisionFallbackDriver(MacUIDriver, window capture, AppleVisionDetector)`. It is still opt-in.
+- `MacSafetyGate` adds Cmd+W, Cmd+Q, Cmd+Delete, Cmd+Enter and similar shortcuts to the review list.
+- Permissions belong to the host app (Terminal, T3 Code, Etc.). Accessibility is needed to read elements and to act. Screen Recording is needed for screen OCR. If one is missing, the helper fails with a code and vision falls back to the plain snapshot.
+- Try it: `python3 -m backend.executor.mac_ui observe --vision`, or `python3 -m backend.executor.mac_ui ocr scan.pdf`.
+
+Tests: `python -m pytest -q backend/tests/test_vision_grounding.py backend/tests/test_mac_ui.py` (the live OCR test runs only on macOS).
 
 ## Tests
 
