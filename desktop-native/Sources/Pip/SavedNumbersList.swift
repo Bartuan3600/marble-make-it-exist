@@ -1,48 +1,77 @@
 import PipCore
 import SwiftUI
 
+/// Saved Numbers routines and their rules, drawn like "Learned from you" below them: a white
+/// card with a hairline edge, one block per routine, quiet words for what can be taken away.
 struct SavedNumbersList: View {
     let model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             if !model.globalRules.isEmpty {
-                Text("All Numbers routines").font(Theme.body()).fontWeight(.semibold)
-                rules(model.globalRules, id: nil)
+                card {
+                    Text("All Numbers routines").font(Theme.body(.semibold))
+                    rules(model.globalRules, id: nil)
+                }
             }
             ForEach(model.savedNumbers) { item in
-                VStack(alignment: .leading, spacing: 6) {
+                card {
                     HStack {
-                        Text(item.name).font(Theme.body()).fontWeight(.semibold)
-                        Spacer()
-                        Button("Remove") { model.removeSavedNumbers(item.id) }
-                            .accessibilityLabel("Remove \(item.name)")
+                        Text(item.name).font(Theme.body(.semibold)).lineLimit(1)
+                        Spacer(minLength: 8)
+                        Button("Forget") { model.removeSavedNumbers(item.id) }
+                            .buttonStyle(.plain)
+                            .font(Theme.small(.semibold))
+                            .accessibilityLabel("Forget \(item.name)")
                     }
                     Quiet("\(item.sourceTable) to \(item.table), matched by \(item.key)")
                     rules(item.rules, id: item.id)
                 }
-                .padding(12)
-                .background(Theme.tint, in: RoundedRectangle(cornerRadius: 14))
             }
             ForEach(model.localRuleSets) { item in
-                Text("Rules for \(item.sourceTable) to \(item.table)").font(Theme.small(.semibold))
-                rules(item.rules, id: item.id)
+                card {
+                    Text("\(item.sourceTable) to \(item.table)").font(Theme.body(.semibold)).lineLimit(1)
+                    rules(item.rules, id: item.id)
+                }
             }
-            if let error = model.routineError { Text(error).font(Theme.small()) }
+            if let error = model.routineError { Quiet(error) }
         }
     }
 
+    private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 4, content: content)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line))
+    }
+
+    /// A small "Rules" label, then one row per rule under a hairline, each with its own "Remove".
+    @ViewBuilder
     private func rules(_ lines: [String], id: String?) -> some View {
-        ForEach(lines, id: \.self) { line in
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(line).font(Theme.small())
-                    if !SavedRoutineBook.isActionable(line) { Quiet("Note only. Eti cannot apply this yet.") }
+        if !lines.isEmpty {
+            Text("Rules")
+                .font(Theme.small(.semibold))
+                .foregroundStyle(Theme.quietInk)
+                .padding(.top, 8)
+                .padding(.bottom, 2)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(lines, id: \.self) { line in
+                VStack(spacing: 0) {
+                    Rectangle().fill(Theme.line).frame(height: 1)
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(line).font(Theme.small()).lineLimit(1)
+                            if !SavedRoutineBook.isActionable(line) { Quiet("Note only. Eti cannot apply this yet.") }
+                        }
+                        Spacer(minLength: 8)
+                        Button("Remove") { model.removeSavedRule(line, id: id) }
+                            .buttonStyle(.plain)
+                            .font(Theme.small(.semibold))
+                            .accessibilityLabel("Remove rule \(line)")
+                    }
+                    .frame(minHeight: 30)
                 }
-                Spacer()
-                Button { model.removeSavedRule(line, id: id) } label: { Image(systemName: "xmark.circle") }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Remove rule \(line)")
             }
         }
     }

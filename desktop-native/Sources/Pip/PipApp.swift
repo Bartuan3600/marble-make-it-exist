@@ -49,6 +49,10 @@ struct PipApp: App {
         if let flag = arguments.firstIndex(of: "--write-treat"), arguments.indices.contains(flag + 1) {
             exit(Treat.writeFrames(to: URL(fileURLWithPath: arguments[flag + 1])) ? 0 : 1)
         }
+        // `Pip --write-voice-ui <folder>` draws the pill's voice and routine states, to check them.
+        if let flag = arguments.firstIndex(of: "--write-voice-ui"), arguments.indices.contains(flag + 1) {
+            exit(FrameCheck.writeVoiceUI(to: URL(fileURLWithPath: arguments[flag + 1])) ? 0 : 1)
+        }
     }
 
     var body: some Scene {

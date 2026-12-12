@@ -209,7 +209,10 @@ final class PillController {
                                   width: frame.width, height: frame.height)
             return onScreen.insetBy(dx: -3, dy: -3).contains(mouse)
         }
-        if scene.face?.why == nil, scene.face?.card == nil, scene.face?.plan == nil { scene.cardFrame = .zero }
+        // No item card on screen (none at all, or the small prompt card stands in its place).
+        if scene.face?.prompt != nil || (scene.face?.why == nil && scene.face?.card == nil && scene.face?.plan == nil) {
+            scene.cardFrame = .zero
+        }
         panel.ignoresMouseEvents = !(inside || scene.pressing)   // a held talk chip keeps the mouse until it lets go
         if inside != lastHover {
             lastHover = inside

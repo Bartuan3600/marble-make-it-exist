@@ -102,7 +102,7 @@ final class AppModel {
         }
     }
     var watchedApps: String
-    /// "Listen after offers": Eti listens by itself for a few seconds when an offer appears
+    /// "Listen after offers": Eti listens by itself while an offer is on screen
     /// (table reviews and reminder offers; the voice demo reads it too).
     var listenAfterOffers: Bool {
         didSet {

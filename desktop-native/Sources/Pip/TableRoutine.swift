@@ -478,6 +478,7 @@ final class TableRoutine {
     private func instructed(_ note: Instruction, spoken: Bool = true) {
         guard let batch, let shown = run, note.target == .table(shown.id), !spoken || (!windowLeft && canListen()) else { return }
         if stage == .result, candidate != nil {
+            leaveLater(Self.resultSeconds)                // the person answers the save question: start the wait again
             switch note.intent {
             case .approve, .save: saveRoutine()
             case .name(let name): saveRoutine(named: name)
@@ -666,10 +667,18 @@ final class TableRoutine {
         self.candidate = nil
         input?.show(nil)
         voice = nil
-        routineNotice = "Saved “\(chosen)”"
+        let saved = PillLook.savedPrefix + chosen + "”"
+        routineNotice = saved
         onRoutinesChanged()
         publish(nod: true)
         leaveLater(Self.resultSeconds)
+        // One line on the small card, then the card leaves. The result and Undo stay on the pill.
+        Task {
+            try? await Task.sleep(for: .seconds(Self.noteSeconds))
+            guard self.stage == .result, self.routineNotice == saved else { return }
+            self.routineNotice = nil
+            self.publish()
+        }
     }
 
     func savedRulesChanged() {
@@ -794,8 +803,16 @@ final class TableRoutine {
         Task {
             try? await Task.sleep(for: .seconds(seconds))
             guard me == self.token, !self.hovering else { return }
+            // Never take "Save as a routine?" away in the middle of a spoken name.
+            if self.namingRoutine { return self.leaveLater(Self.noteSeconds) }
             self.leave(finished: true)
         }
+    }
+
+    /// The save question is up and the person is saying something to it right now.
+    private var namingRoutine: Bool {
+        stage == .result && candidate != nil && input?.status.listening == true
+            && !(input?.status.heard ?? "").isEmpty
     }
 
     private func leave(finished: Bool) {

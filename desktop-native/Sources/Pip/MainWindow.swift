@@ -355,8 +355,8 @@ struct SettingsView: View {
 
     /// What the switch does. While `VoiceSetting.previewOnly` is set, also that nothing listens yet.
     private var listenDetail: String {
-        let does = "When an offer appears, Eti listens for a few seconds so you can answer by voice. "
-            + "The pill shows a wave for as long as the microphone is on. Off: only the talk key turns the microphone on."
+        let does = "While an offer is on screen, Eti listens so you can answer by voice. "
+            + "A honey mic dot on the pill shows that the microphone is on. Off: only the talk key turns the microphone on."
         return VoiceSetting.previewOnly ? does + " Not connected yet: only the voice demo uses it." : does
     }
 }
