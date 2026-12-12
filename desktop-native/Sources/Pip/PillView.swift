@@ -23,6 +23,8 @@ final class PillScene {
     var onAccept: () -> Void = {}
     var onWaveOff: () -> Void = {}
     var onUndo: () -> Void = {}
+    /// A click on a row of the review card: leave this one out (the item's id).
+    var onDropRow: (String) -> Void = { _ in }
     /// The talk chip: held down, let go, or let go beside it.
     var onTalk: (TalkEvent) -> Void = { _ in }
     /// The Done chip on the recording pill (Teach Eti).
@@ -82,7 +84,8 @@ struct PillRootView: View {
                     if let face = scene.face, scene.pillOpen {
                         if let plan = face.plan {
                             PlanCardView(plan: plan, routine: face.routine, proposes: face.proposes, runs: face.runs,
-                                         open: face.why != nil, solid: solid, strong: contrast == .increased)
+                                         open: face.why != nil, solid: solid, strong: contrast == .increased,
+                                         onDrop: face.canDropRows ? scene.onDropRow : nil)
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scene.cardFrame = $0 }
                                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
                         } else if let routine = face.card {
@@ -92,7 +95,8 @@ struct PillRootView: View {
                                             changed: face.valuesChanged, answered: face.answered,
                                             solid: solid, strong: contrast == .increased,
                                             confidence: face.confidence, review: face.review,
-                                            refinements: face.refinements)
+                                            refinements: face.refinements,
+                                            onDrop: face.canDropRows ? scene.onDropRow : nil)
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scene.cardFrame = $0 }
                                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
                         } else if let why = face.why {
@@ -265,17 +269,11 @@ struct PillLabel: View {
                         .modifier(Chip(strong: strong))
                         .accessibilityHidden(true)
                 }
-                Button(action: scene.onWaveOff) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(ink.opacity(0.75))
-                        .frame(width: 24, height: 24)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Send Eti away")
-                .accessibilityHint(face.confidence == nil ? PillKey.waveOff.spoken : "Escape")
-                .padding(.leading, -6)
+                closeButton
+                    .padding(.leading, -6)
+            case .dismiss:
+                closeButton
+                    .padding(.leading, -6)
             case .progress(let step, let of, let stop):
                 // A routine says how far it is in words, and its card ticks the items off: no bar on top of that.
                 if face.routine == nil {
@@ -322,6 +320,19 @@ struct PillLabel: View {
         .padding(.trailing, 8)
         .frame(height: PillMetrics.pillHeight)
         .animation(Theme.fade, value: face.mic == .none)
+    }
+
+    private var closeButton: some View {
+        Button(action: scene.onWaveOff) {
+            Image(systemName: "xmark")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(ink.opacity(0.75))
+                .frame(width: 24, height: 24)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Send Eti away")
+        .accessibilityHint(face.confidence == nil ? PillKey.waveOff.spoken : "Escape")
     }
 
     /// The pill's one line. Eti's words are bold ink. While the person speaks, their words stand

@@ -26,6 +26,8 @@ struct RoutineCardView: View {
     var review: CompletionReviewState? = nil
     /// Teach Eti: spoken improvements ("skip rows under €100"), as warm note chips at the bottom.
     var refinements: [String] = []
+    /// A click on an item takes it out of the offer. nil: not now.
+    var onDrop: ((String) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -45,6 +47,7 @@ struct RoutineCardView: View {
             }
             ForEach(Array(zip(shown.indices, shown)), id: \.1.id) { index, item in
                 line(item, waits: !proposes && item.state == .pending && index != active)
+                    .modifier(DropRow(drop: onDrop.map { drop in { drop(item.id) } }))
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 14)))
             }
             if hidden > 0 {
@@ -188,6 +191,30 @@ struct RoutineCardView: View {
         }
         .font(.system(size: 12))
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// A row of an offer that a click takes out. Under the pointer it is struck through: that is what a click does.
+struct DropRow: ViewModifier {
+    /// nil: a plain row.
+    let drop: (() -> Void)?
+    @State private var over = false
+
+    func body(content: Content) -> some View {
+        if let drop {
+            content
+                .strikethrough(over)
+                .opacity(over ? 0.6 : 1)
+                .contentShape(Rectangle())
+                .onHover { over = $0 }
+                .onTapGesture(perform: drop)
+                .help("Click to leave this row out")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("Leaves this row out")
+                .accessibilityAction(.default, drop)
+        } else {
+            content
+        }
     }
 }
 

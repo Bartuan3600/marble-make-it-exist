@@ -24,6 +24,8 @@ struct PlanLook: Equatable {
     /// In words the person can check. At most three are drawn.
     var reasons: [String]
     var steps: [Step]
+    /// Rows left to the person, and why: "COM-1102 differs in the log, left for you."
+    var leftOut: String?
 
     init(title: String, reasons: [String], steps: [Step]) {
         self.title = title
@@ -61,9 +63,11 @@ struct PlanCardView: View {
     var open = false
     var solid: Bool
     var strong: Bool
+    /// A click on a row takes it out of the offer. nil: not now.
+    var onDrop: ((String) -> Void)? = nil
 
     var body: some View {
-        PlanList(plan: plan, routine: routine, proposes: proposes, runs: runs, open: open, strong: strong)
+        PlanList(plan: plan, routine: routine, proposes: proposes, runs: runs, open: open, strong: strong, onDrop: onDrop)
             .modifier(PillSurface(solid: solid, strong: strong, shape: RoundedRectangle(cornerRadius: 20, style: .continuous)))
     }
 }
@@ -76,6 +80,7 @@ struct PlanList: View {
     var runs: Bool
     var open = false
     var strong: Bool
+    var onDrop: ((String) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -113,9 +118,9 @@ struct PlanList: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(plan.steps.enumerated()), id: \.offset) { index, step in
                     line(step, fills: index == fillIndex)
-                    if index == fillIndex { rows }
+                    if index == fillIndex { rows; leftOut }
                 }
-                if fillIndex == nil { rows }
+                if fillIndex == nil { rows; leftOut }
             }
             .padding(.top, Self.stepGap)
         }
@@ -211,6 +216,7 @@ struct PlanList: View {
             let list = VStack(alignment: .leading, spacing: 0) {
                 ForEach(routine.items) { item in
                     row(item, height: height)
+                        .modifier(DropRow(drop: onDrop.map { drop in { drop(item.id) } }))
                         .id(item.id)
                         .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 14)))
                 }
@@ -234,6 +240,20 @@ struct PlanList: View {
             .font(.system(size: 12))
             .padding(.leading, Self.ownerWidth + Self.ownerGap)
             .padding(.bottom, Self.rowGap)
+        }
+    }
+
+    /// What Eti does not touch, below the rows it does. It stays after the run: it is still the person's.
+    /// At most two lines, on top of `maxHeight`: the panel has room for them.
+    @ViewBuilder private var leftOut: some View {
+        if let text = plan.leftOut {
+            Text(text)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.quietInk)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, Self.ownerWidth + Self.ownerGap)
+                .padding(.bottom, Self.rowGap)
         }
     }
 
