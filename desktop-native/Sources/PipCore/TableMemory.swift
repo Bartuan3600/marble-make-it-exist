@@ -171,6 +171,7 @@ public struct TableRecord: Codable, Equatable, Identifiable, Sendable {
     public let key: String
     public let columns: [TablePreview.Column]
     public let leftOutLine: String?
+    public let skippedSummary: String?
 
     public var verifiedCount: Int { rows.filter { $0.state == .verified }.count }
 
@@ -204,6 +205,7 @@ public struct TableRecord: Codable, Equatable, Identifiable, Sendable {
         key = preview.key
         columns = preview.columns
         leftOutLine = preview.leftOutLine
+        skippedSummary = run.skippedSummary
     }
 }
 
@@ -458,13 +460,17 @@ public struct SavedRoutine: Codable, Equatable, Identifiable, Sendable {
     public var table: String { tables.table }
     public var key: String { tables.key }
     public var document: String { tables.document }
+    public var sheet: String { tables.sheet }
+    public var sourceDocument: String { tables.sourceDocument }
+    public var sourceSheet: String { tables.sourceSheet }
+    public var learnedID: String { [document, sheet, table].joined(separator: " › ") + " ‹ " + sourceTable }
 }
 
-public extension TableRun {
+extension TablePreview {
     /// Short enough for the pill. Counts and reasons come from the engine's exclusions.
     var skippedSummary: String? {
-        let skipped = preview.leftOut
-        let total = skipped.count + preview.manuallySkipped
+        let skipped = leftOut
+        let total = skipped.count + manuallySkipped
         guard total > 0 else { return nil }
         var reasons: [String] = []
         for row in skipped {
@@ -472,13 +478,18 @@ public extension TableRun {
             if let name = row.name { reason = name }
             else if row.differs { reason = "already in the log with changes" }
             else if row.unclear { reason = "unclear amount" }
-            else if let limit = preview.limit { reason = "over \(limit.label)" }
+            else if let limit { reason = "over \(limit.label)" }
             else { reason = "left for you" }
             if !reasons.contains(reason) { reasons.append(reason) }
         }
-        if preview.manuallySkipped > 0 { reasons.append("your choice") }
+        if manuallySkipped > 0 { reasons.append("your choice") }
         return "\(total) skipped · " + reasons.joined(separator: ", ")
     }
+
+}
+
+public extension TableRun {
+    var skippedSummary: String? { preview.skippedSummary }
 
     /// Only a completed, fully read-back copy can teach Eti. A partial form is not a copy.
     var candidate: RoutineCandidate? {
@@ -621,5 +632,20 @@ public final class SavedRoutineBook: @unchecked Sendable {
             }
             return true
         }
+    }
+}
+
+/// Shared only across successive batches of the same watch. A later Undo in the history
+/// window must silence the restored snapshot even if a fresh batch already took over.
+final class TableQuietSnapshot: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pair: (TableState, TableState)?
+
+    func remember(_ table: TableState, _ source: TableState) {
+        lock.withLock { pair = (table, source) }
+    }
+
+    func matches(_ table: TableState, _ source: TableState) -> Bool {
+        lock.withLock { pair.map { $0 == (table, source) } ?? false }
     }
 }

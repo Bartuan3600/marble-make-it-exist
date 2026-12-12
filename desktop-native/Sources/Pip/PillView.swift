@@ -313,7 +313,11 @@ struct PillLabel: View {
             } else {
             switch face.accessory {
             case .none:
-                Color.clear.frame(width: 2, height: 1)
+                if face.canDismiss {
+                    closeButton.padding(.leading, -6)
+                } else {
+                    Color.clear.frame(width: 2, height: 1)
+                }
             case .key(let yes):
                 if !face.answered {
                     // Once Eti understood a spoken answer, yes is no longer a question. The × stays.
@@ -369,6 +373,9 @@ struct PillLabel: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Undo")
+                if face.canDismiss {
+                    closeButton.padding(.leading, -6)
+                }
             }
             }   // if let teach
         }

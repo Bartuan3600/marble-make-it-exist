@@ -51,6 +51,10 @@ struct PillLook: Equatable {
     var confirmRuleAndRun = false
     var routineNotice: String?
     var skippedSummary: String?
+    /// A result is on the pill (done, stopped, failed): it shows a quiet × that sends it away.
+    /// Undo stays in the window. Not while "Save as a routine?" is up: its card has its own no.
+    var dismissable = false
+    var canDismiss: Bool { dismissable && saveRoutineName == nil }
 
     init(text: String, accessory: Accessory, dog: DogState, demo: Bool, why: WhyLook? = nil,
          clickAccepts: Bool = false, routine: RoutineLook? = nil, voice: VoiceFace? = nil, plan: PlanLook? = nil) {

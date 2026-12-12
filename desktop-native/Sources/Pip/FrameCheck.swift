@@ -52,6 +52,18 @@ enum FrameCheck {
         talk.voice = VoiceFace(listening: false)
         talk.routineNotice = "Rule saved. Review the rows."
         looks.append(talk)
+        // 8 · A result that could not be checked: nothing to undo, a quiet × to close it.
+        var failedRows = routine(3)
+        failedRows.items[0].state = .failed
+        var failed = PillLook(text: "Stopped at row 1. Couldn’t verify.", accessory: .none, dog: .leaving, demo: false,
+                              routine: failedRows)
+        failed.dismissable = true
+        looks.append(failed)
+        // 9 · A good result once the save question is answered: Undo and the ×.
+        var done = saved
+        done.routineNotice = nil
+        done.dismissable = true
+        looks.append(done)
 
         let scene = PillScene()
         let strip = HStack(alignment: .bottom, spacing: 16) {

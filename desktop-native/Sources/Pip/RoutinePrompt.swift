@@ -81,7 +81,7 @@ struct RoutinePrompt: View {
                 HStack(alignment: .top, spacing: 8) {
                     big(rule, lines: 2)
                     Spacer(minLength: 0)
-                    // The same quiet × as on the pill, and the same no: the rule is not kept.
+                    // The same quiet × as on the pill, and the same wave-off: Eti leaves, the rule is not kept.
                     Button(action: scene.onWaveOff) {
                         Image(systemName: "xmark")
                             .font(.system(size: 9, weight: .bold))
@@ -91,7 +91,8 @@ struct RoutinePrompt: View {
                     }
                     .buttonStyle(.plain)
                     .padding(.trailing, -4)
-                    .accessibilityLabel("Don’t keep this rule")
+                    .accessibilityLabel("Send Eti away")
+                    .accessibilityHint("The rule is not kept.")
                 }
                 small("New rule · \(scope)")
             case .save(let name, let canSay):
@@ -112,7 +113,7 @@ struct RoutinePrompt: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Theme.quietInk)
                         .contentShape(Rectangle())
-                        .accessibilityLabel("Don’t save as a routine")
+                        .accessibilityHint("Keep the completed rows without saving a routine.")
                 }
             case .saved(let line):
                 HStack(spacing: 8) {

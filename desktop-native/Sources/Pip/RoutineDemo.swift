@@ -253,7 +253,11 @@ final class RoutineDemo {
 
     /// The keys to hold right now. The talk key only while the pill shows the mic chip.
     var keys: [PillKey] {
-        if stage == .done { return [.yes] }    // a treat for Eti (Treat.swift)
+        switch stage {
+        case .done: return [.yes, .waveOff]    // a treat for Eti (Treat.swift); the wave-off key closes the result
+        case .failed, .unverified, .stopped: return [.waveOff]
+        default: break
+        }
         guard wantsKeys else { return [] }
         return voice?.micAvailable == true ? PillKey.basic + [.speak] : PillKey.basic
     }
@@ -601,6 +605,11 @@ final class RoutineDemo {
     }
 
     private func publish(nod: Bool = false) {
+        var look = look
+        switch stage {
+        case .done, .failed, .unverified, .stopped: look?.dismissable = true   // a result: the quiet × closes it
+        default: break
+        }
         onChange(look, nod)
     }
 

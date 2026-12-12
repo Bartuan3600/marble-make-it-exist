@@ -492,8 +492,8 @@ private struct LearnedRoutines: View {
                 Rectangle().fill(Theme.line).frame(height: 1)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(model.learnedRoutines.isEmpty ? "Teach Eti your first one" : "Teach Eti another one").font(Theme.body(.semibold))
-                Quiet("Do the first one yourself, for example one row in Numbers. Eti sees how and offers the rest. Say yes, and it’s listed here.")
+                Text(model.learnedRoutines.isEmpty && model.savedNumbers.isEmpty ? "Teach Eti your first one" : "Teach Eti another one").font(Theme.body(.semibold))
+                Quiet("Fill one row in Numbers. After Eti finishes the rest, choose Save to list the routine here.")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)

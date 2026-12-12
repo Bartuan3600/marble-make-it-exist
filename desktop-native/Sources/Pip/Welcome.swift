@@ -18,11 +18,12 @@ struct WelcomeView: View {
             switch step {
             case .access: WelcomeAccess(model: model) { step = .voice }.frame(maxWidth: 460)
             case .voice:
-                // Voice is on from the start. This screen only says what it does; nothing is asked here.
-                // macOS asks for the microphone itself, the first time Eti listens.
+                // A build with voice on from the start only says what it does. Any other build asks
+                // here, and macOS asks for the microphone itself. The words are the same in both.
+                let on = model.listenAfterOffers
                 VStack(spacing: 16) {
                     WindowDog(state: .hello, size: 72)
-                    Text("You can talk to Eti").font(Theme.title)
+                    Text(on ? "You can talk to Eti" : "Talk to Eti?").font(Theme.title)
                     Text("While an offer is on screen, I listen. Say yes, no, a change or a rule. The keys always work.")
                         .font(Theme.body()).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
@@ -34,13 +35,23 @@ struct WelcomeView: View {
                     }
                     .font(Theme.small())
                     .foregroundStyle(Theme.quietInk)
-                    Button("Continue") { walk() }
+                    if on {
+                        Button("Continue") { walk() }
+                            .buttonStyle(EtiButtonStyle(kind: .honey, wide: true))
+                            .keyboardShortcut(.defaultAction)
+                    } else {
+                        Button("Yes, use my microphone") {
+                            model.setAnswersByVoice(true)
+                            walk()
+                        }
                         .buttonStyle(EtiButtonStyle(kind: .honey, wide: true))
                         .keyboardShortcut(.defaultAction)
+                        .disabled(model.access.microphone == .later || model.askingForVoice)
+                    }
                     Button("Use keys only") { model.setAnswersByVoice(false); walk() }
                         .buttonStyle(.plain)
                         .font(Theme.small(.semibold))
-                        .accessibilityHint("Turns the microphone off. Settings turns it on again.")
+                        .accessibilityHint("The microphone stays off. Settings turns it on.")
                 }.frame(maxWidth: 360)
             case .walk: SetupWalkView(tour: tour) { step = tour.isPreview ? .review : .ready }
             case .review: SetupReviewView(tour: tour) { approved = $0; step = .ready }

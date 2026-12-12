@@ -73,6 +73,10 @@ final class SavedRoutineTests: XCTestCase {
         let restarted = SavedRoutineBook(url: file)
         let saved = try XCTUnwrap(restarted.all.first)
         XCTAssertEqual(saved.name, "Weekly invoices")
+        XCTAssertEqual(saved.learnedID, LearnedRoutine.id(of: run))
+        XCTAssertEqual(saved.sourceDocument, "/tmp/example.numbers")
+        XCTAssertEqual(saved.sheet, "Work")
+        XCTAssertEqual(saved.sourceSheet, "Work")
         XCTAssertEqual(saved.rules, [sentence])
         let next = table("Log", Array(repeating: blank, count: 4))
         let other = batch(restarted, table("Log", next.state.rows, sheet: "Other"))
@@ -178,6 +182,9 @@ final class SavedRoutineTests: XCTestCase {
         let changed = await engine.applyLimit(draft.id)
         let done = await engine.approve(try XCTUnwrap(changed).id)
         XCTAssertEqual(done?.skippedSummary, draft.skippedSummary)
+        let record = TableRecord(startedAt: Date(), run: try XCTUnwrap(done))
+        let encoded = try JSONEncoder().encode(record)
+        XCTAssertEqual(try JSONDecoder().decode(TableRecord.self, from: encoded).skippedSummary, draft.skippedSummary)
         XCTAssertEqual(log.state.rows, [invoices[0], invoices[2], blank, blank])
     }
 
@@ -214,5 +221,115 @@ final class SavedRoutineTests: XCTestCase {
         let stale = await auto.approve(try XCTUnwrap(narrowed).id)
         XCTAssertEqual(stale?.preview.verifiedCount, 0)
         XCTAssertEqual(log.state.rows[4], blank)
+    }
+
+    func testOneOffLimitNeverPersistsOrWidensOnRuleChanges() async throws {
+        let book = SavedRoutineBook(url: nil)
+        let log = table("Log", [invoices[0], blank, blank, blank])
+        let first = batch(book, log)
+        let prepared = await first.prepare()
+        let run = try XCTUnwrap(prepared)
+        let oneOff = await first.applyOnce(AmountLimit(unit: "€", value: 100), for: run.id)
+        let changed = try XCTUnwrap(oneOff)
+        XCTAssertEqual(changed.skippedSummary, "1 skipped · over €100")
+        XCTAssertTrue(book.everywhere.isEmpty)
+        XCTAssertTrue(book.unsaved.isEmpty)
+        XCTAssertTrue(book.confirm("Always skip Acme", scope: .routine, for: changed))
+        let refresh = await first.applyLimit(changed.id)
+        XCTAssertEqual(refresh?.preview.rows.map(\.caseID), ["INV-004"])
+        let newSession = await batch(book, log).prepare()
+        XCTAssertEqual(newSession?.preview.rows.map(\.caseID), ["INV-003", "INV-004"])
+        let allSkipped = await first.applyOnce(AmountLimit(unit: "€", value: 5), for: try XCTUnwrap(refresh).id)
+        XCTAssertNil(allSkipped)
+        let summary = await first.nothingLeftSummary
+        XCTAssertEqual(summary, "3 skipped · Acme, over €5")
+        let pending = await first.pendingReviewID
+        XCTAssertNil(pending)
+        XCTAssertEqual(log.state.rows[1], blank)
+    }
+
+    func testAllExcludedIsAReceiptOnceAndNeverAnOffer() async throws {
+        let book = SavedRoutineBook(url: nil)
+        let log = table("Log", [invoices[0], blank, blank, blank])
+        let first = batch(book, log)
+        let prepared = await first.prepare()
+        let done = await first.approve(try XCTUnwrap(prepared).id)
+        XCTAssertTrue(book.save(try XCTUnwrap(done?.candidate), name: "Weekly invoices"))
+        let empty = table("Log", [blank, blank, blank, blank])
+        let later = batch(book, empty)
+        let seen = await later.observe()
+        let offer = try XCTUnwrap(seen)
+        XCTAssertTrue(book.confirm("Always skip invoices over €1", scope: .routine, for: offer))
+        let revised = await later.applyLimit(offer.id)
+        XCTAssertNil(revised)
+        let summary = await later.nothingLeftSummary
+        XCTAssertEqual(summary, "4 skipped · over €1")
+        let next = batch(book, empty)
+        let allSkipped = await next.observe()
+        let receipt = await next.nothingLeftSummary
+        XCTAssertNil(allSkipped)
+        XCTAssertEqual(receipt, summary)
+        let again = await next.observe()
+        let quiet = await next.nothingLeftSummary
+        XCTAssertNil(again)
+        XCTAssertNil(quiet)
+        XCTAssertEqual(empty.state.rows, [blank, blank, blank, blank])
+    }
+
+    func testLateUndoAfterWatchRenewalStaysQuietUntilNewInput() async throws {
+        let book = SavedRoutineBook(url: nil)
+        let log = table("Log", [invoices[0], blank, blank, blank, blank])
+        let source = table("Invoices", invoices)
+        let first = batch(book, log, source: source)
+        let prepared = await first.prepare()
+        let run = try XCTUnwrap(prepared)
+        let done = await first.approve(run.id)
+        XCTAssertTrue(book.save(try XCTUnwrap(done?.candidate), name: "Weekly invoices"))
+        let renewed = batch(book, log, source: source)
+        await renewed.inheritQuiet(from: first)
+        let afterRun = await renewed.observe()
+        XCTAssertNil(afterRun)
+        let undo = await first.undo(run.id)
+        XCTAssertEqual(undo, .removed)
+        let afterUndo = await renewed.observe()
+        XCTAssertNil(afterUndo)
+        let summary = await renewed.nothingLeftSummary
+        XCTAssertNil(summary)
+        source.state.rows.append(["INV-005", "Fictional Blue", "€85"])
+        let newOffer = await renewed.observe()
+        XCTAssertEqual(newOffer?.fromRoutine, "Weekly invoices")
+        XCTAssertEqual(newOffer?.preview.rows.last?.caseID, "INV-005")
+    }
+
+    func testBareTotalOnlyTeachesAnExactSingleCurrencyMoneyColumn() async throws {
+        for (header, typed, raw, other, expected) in [
+            ("Total", "1840", nil, "€620.00", true),
+            ("Total", "1840", 1840.0, "€620.00", true),
+            ("Total", "1840", 1840.001, "€620.00", false),
+            ("Total", "1840", nil, "$620.00", false),
+            ("Total", "$1840", nil, "€620.00", false),
+            ("Total", "01840", nil, "€620.00", false),
+            ("Account ID", "1840", nil, "€620.00", false),
+        ] as [(String, String, Double?, String, Bool)] {
+            let headings = ["Invoice ID", "Vendor", header]
+            let rows = [["INV-204", "Alder Studio", "€1,840.00"], ["INV-205", "Fern Press", other]]
+            let source = Memory(TableState(documentID: "Payables", sheet: "P", table: "Invoices", headers: headings, rows: rows))
+            let log = Memory(TableState(documentID: "Payables", sheet: "P", table: "Log", headers: headings, rows: [blank, blank]))
+            let engine = TableBatch(table: log, source: source, key: "Invoice ID", today: { "today" })
+            _ = await engine.observe()
+            log.state.rows[0] = ["INV-204", "Alder Studio", typed]
+            if let raw { log.state.numbers = [0: [nil, nil, raw]] }
+            let offer = await engine.observe()
+            XCTAssertEqual(offer != nil, expected, "\(header) \(typed) \(other)")
+            if let offer {
+                XCTAssertEqual(offer.preview.rows.first?.values, rows[1])
+                let done = await engine.approve(offer.id)
+                XCTAssertEqual(done?.phase, .done)
+                XCTAssertEqual(log.state.rows[0][2], typed)
+                XCTAssertEqual(log.state.rows[1][2], other)
+            }
+        }
+        XCTAssertFalse(CellAmount.matches("€1,840.00", nil, "1840", 1840))
+        XCTAssertFalse(CellAmount.matchesExample("€1,840.00", nil, "1840", 1840))
     }
 }
