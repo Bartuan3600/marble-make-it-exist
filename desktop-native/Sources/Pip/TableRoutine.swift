@@ -718,7 +718,10 @@ final class TableRoutine {
             case .pending, .stale, .unavailable:
                 self.understood = (.unclear, nil)
             }
-            if let status = self.input?.status { self.heard(status) } else { self.publish() }
+            // `heard` draws only when the microphone has something to say. A typed change has to reach
+            // the card too: the yes is for the rows the person sees.
+            if let status = self.input?.status { self.heard(status) }
+            self.publish()
             self.listenAgain()
         }
     }

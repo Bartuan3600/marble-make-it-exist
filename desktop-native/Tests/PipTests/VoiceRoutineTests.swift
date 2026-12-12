@@ -7,7 +7,7 @@ import PipCore
 @MainActor
 final class VoiceRoutineTests: XCTestCase {
     final class Speech: LocalVoice {
-        var isAvailable: Bool { true }
+        var isAvailable = true
         private(set) var sessions = 0
         private(set) var reply: (@MainActor @Sendable (String?) -> Void)?
         func speak(_ cue: OfferCue) {}
@@ -60,6 +60,31 @@ final class VoiceRoutineTests: XCTestCase {
         XCTAssertEqual(log.snapshot.rows, [typed, empty, empty, empty])
         await controller.refreshReview(isOff: { _ in false })
         XCTAssertEqual(controller.reviewID, three.id)
+        controller.withdraw()
+    }
+
+    /// "Log these, but leave out Meridian": the card must show the rows the yes is for, also when
+    /// Eti has no microphone access and only the window's text field was used.
+    func testTypedChangeReachesTheCardBeforeTheYes() async throws {
+        let source = table("Inbox", [["COM-1101", "Nordlicht", "€1,240.00"], ["COM-1102", "Alpenrose", "€860.50"],
+                                     ["COM-1103", "Hafenblick", "€2,315.00"], ["COM-1104", "Meridian", "€640.00"]])
+        let log = table("Log", Array(repeating: ["", "", ""], count: 5))
+        let columns = source.snapshot.headers.map { TablePreview.Column(source: $0, destination: $0) }
+        let batch = TableBatch(table: log, source: source, key: "Invoice", mapping: columns)
+        let controller = TableRoutine()
+        let voice = Speech()
+        voice.isAvailable = false
+        controller.input = OfferInput(voice: voice)
+        var look: PillLook?
+        controller.onChange = { next, _ in look = next }
+        let review = await batch.observe()
+        controller.offer(try XCTUnwrap(review), from: batch)
+        XCTAssertEqual(look?.routine?.items.count, 4)
+        controller.change("leave out Meridian")
+        try await waitFor { controller.latest?.run.preview.rows.count == 3 }
+        try await waitFor { look?.routine?.items.count == 3 }
+        XCTAssertEqual(look?.routine?.items.contains { $0.id.contains("COM-1104") }, false)
+        XCTAssertTrue(log.snapshot.rows.allSatisfy { $0 == ["", "", ""] })
         controller.withdraw()
     }
 

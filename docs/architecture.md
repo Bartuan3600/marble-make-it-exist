@@ -1,6 +1,10 @@
 # How Eti decides · architecture
 
-**Rules first, a model only for what the rules cannot read, code before every write, and a person before every write.**
+**Rules first, a model only for what the rules cannot read, code before every write, and a person in charge.**
+
+Nothing is written without your yes, with one exception: a Numbers routine you saved yourself may run on its own after three
+clean, checked runs. It runs only in the original workbook and while Numbers is in front. An Undo, an error or a change puts it back to asking,
+and each routine has a switch that keeps it asking.
 
 ```mermaid
 flowchart LR
