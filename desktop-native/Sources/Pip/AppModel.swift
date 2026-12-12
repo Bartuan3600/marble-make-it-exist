@@ -401,6 +401,8 @@ final class AppModel {
             return await self.driver.respond(to: note, via: client)
         }
         let input = OfferInput(voice: MacVoice())
+        input.onDiagnostic = { reason in Log.write("voice table \(reason.rawValue)") }
+        mailVoice.input.onDiagnostic = { reason in Log.write("voice mail \(reason.rawValue)") }
         input.listenAfterOffers = listenAfterOffers
         tableRoutine.input = input
         let rules = ruleBook, routines = routineBook, own = ownRuleBook
