@@ -35,7 +35,10 @@ struct SavedNumbersList: View {
     private func rules(_ lines: [String], id: String?) -> some View {
         ForEach(lines, id: \.self) { line in
             HStack {
-                Text(line).font(Theme.small())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(line).font(Theme.small())
+                    if !SavedRoutineBook.isActionable(line) { Quiet("Note only. Eti cannot apply this yet.") }
+                }
                 Spacer()
                 Button { model.removeSavedRule(line, id: id) } label: { Image(systemName: "xmark.circle") }
                     .buttonStyle(.plain)

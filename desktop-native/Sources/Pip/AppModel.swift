@@ -661,7 +661,7 @@ final class AppModel {
         if let routine = look.routine {
             words += " \(routine.remainingCount == 1 ? "1 item" : "\(routine.remainingCount) items"), into \(routine.destination)."
         }
-        if look.voice?.listening == true { words += " The microphone is on for a few seconds: say yes or no." }
+        if look.voice?.listening == true { words += " The microphone is on. Say yes or no, or click the mic to stop." }
         announce(words + " \(PillKey.yes.spoken) for yes, \(PillKey.waveOff.spoken) to send Eti away.")
     }
 

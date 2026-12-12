@@ -440,14 +440,10 @@ struct MicChip: View {
                 .font(.system(size: 11, weight: .semibold))
                 .frame(width: 18, height: 18)
                 .overlay {
-                    if case .live(_, let end?) = mic {
-                        TimelineView(.periodic(from: started, by: 0.1)) { tick in
-                            let span = max(0.1, end.timeIntervalSince(started))
-                            let left = max(0, min(1, end.timeIntervalSince(tick.date) / span))
-                            Circle().trim(from: 0, to: CGFloat(left))
-                                .stroke(Theme.ink.opacity(0.65), lineWidth: 1.4)
-                                .rotationEffect(.degrees(-90))
-                        }
+                    if isLive {
+                        Circle().fill(Theme.ink).frame(width: 5, height: 5)
+                            .offset(x: 8, y: -7)
+                            .accessibilityHidden(true)
                     }
                 }
             ZStack {
@@ -521,7 +517,7 @@ struct MicChip: View {
     private var spoken: (label: String, hint: String) {
         switch mic {
         case .live(_, let endsAt):
-            return ("Microphone is on", endsAt == nil ? "Eti listens until you let go." : "Eti listens for a few seconds. Click to stop listening.")
+            return ("Microphone is on", endsAt == nil ? "Speak to answer. Click to stop listening." : "Eti listens for a few seconds. Click to stop listening.")
         case .settling:
             return ("Microphone is off", "")
         case .talk, .none:
