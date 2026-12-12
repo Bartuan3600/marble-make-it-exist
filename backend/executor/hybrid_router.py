@@ -105,6 +105,7 @@ class HybridRunTrace:
     timeline: List[TimelineEntry] = field(default_factory=list)
     corrections: int = 0
     final_frame_hash: str = ""
+    review_events: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -124,12 +125,14 @@ class HybridActionRouter:
         model_fn: Optional[ModelFn] = None,
         gate: Optional[SafetyGate] = None,
         telemetry: Optional[TelemetryClient] = None,
+        on_review: Optional[Callable[[dict], None]] = None,
     ) -> None:
         self.documents = documents or DocumentAdapterRegistry()
         self.driver = driver
         self.model_fn = model_fn
         self.gate = gate or SafetyGate()
         self.telemetry = telemetry or TelemetryClient()
+        self.on_review = on_review
         self._traces_by_undo: Dict[str, HybridRunTrace] = {}
 
     # ------------------------------------------------------------------ routing policy

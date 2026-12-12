@@ -109,7 +109,15 @@ class ReviewTest(unittest.TestCase):
         for ignored, attempts, success in [(0, 1, True), (1, 2, True), (3, 2, False)]:
             driver = Desktop(ignored)
             router = setup(driver)
+            events = []
+            router.on_review = events.append
             trace = router.run(ActionRequest("Fill amount", expected=expected(driver)), approve_fn=yes)
+            self.assertEqual(events, trace.review_events)
+            self.assertEqual(events[0]["phase"], "checking")
+            self.assertEqual(events[1]["max_attempts"], 2)
+            self.assertEqual(events[-1]["phase"], "verified" if success else "needs_undo")
+            if success:
+                self.assertEqual(events[-1]["healed_count"], 1)
             self.assertEqual(trace.verified, success)
             self.assertEqual(trace.corrections, attempts)
             self.assertEqual(driver.values["e3"], "125.00" if success else "")

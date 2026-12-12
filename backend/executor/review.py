@@ -84,7 +84,18 @@ def review_result(router, request, trace, approve):
     def phase(status, detail):
         router._record_phase(trace, "review", status, detail, request)
 
+    def emit(phase_name, **fields):
+        # Flat CompletionReviewState JSON consumed by the SwiftUI host.
+        event = {"phase": phase_name, **fields}
+        trace.review_events.append(event)
+        if router.on_review:
+            try:
+                router.on_review(dict(event))
+            except Exception:
+                phase("failed", "Review display unavailable")
+
     phase("pending", "Checking result")
+    emit("checking", summary="Checking result")
     try:
         for attempt in range(3):
             needs_ui = not document or (expected and (expected.value is not None or expected.frame_hash))
@@ -104,6 +115,7 @@ def review_result(router, request, trace, approve):
                     break
                 if trace.verified:
                     phase("ok", "Document or UI change verified")
+                    emit("verified", summary="Result checked", healed_count=0)
                     return
                 break
             if expected.document_hash and not document:
@@ -123,6 +135,7 @@ def review_result(router, request, trace, approve):
                     if attempt == 2 or not request.allow_ui_fallback:
                         break
                     phase("pending", "Correcting with mouse and keys")
+                    emit("self_healing", issue="1 field", attempt=attempt + 1, max_attempts=2)
                     if not _correct(router, trace, snap, target, expected, approve):
                         break
                     trace.corrections += 1
@@ -134,6 +147,7 @@ def review_result(router, request, trace, approve):
             if snap and not document:
                 trace.after_hash = snap.state_hash()
             phase("ok", trace.final_message)
+            emit("verified", summary=trace.final_message, healed_count=int(trace.corrections > 0))
             return
     except Exception as exc:
         phase("failed", f"Review unavailable ({type(exc).__name__})")
@@ -141,3 +155,4 @@ def review_result(router, request, trace, approve):
     trace.final_message = ("Result not verified. Undo is available." if trace.undo_token else
                            "Result not verified. Review the app and use its Undo if appropriate.")
     phase("failed", trace.final_message)
+    emit("needs_undo", reason=trace.final_message)
