@@ -141,7 +141,8 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
   const panel = el(doc, "div", "pip-panel");
   tools.setAttribute("data-pip-ui", "1");
   panel.setAttribute("data-pip-ui", "1");
-  root.append(watch, tools, panel, dock);
+  const hasPanels = typeof controller.togglePanel === "function";
+  root.append(watch, ...(hasPanels ? [tools, panel] : []), dock);
 
   let hoverTimer = null;
   const startHover = () => { clearTimeout(hoverTimer); hoverTimer = setTimeout(() => controller.openDetails(), HOVER_OPEN_MS); };
@@ -251,7 +252,7 @@ export function mountPip(controller, { doc = document, win = window, root = doc.
     }
     notes.hidden = !notesView(s).length;
 
-    renderPanel(s);
+    if (hasPanels) renderPanel(s);
 
     card.hidden = !c.open;
     card.replaceChildren();

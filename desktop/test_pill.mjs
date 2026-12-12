@@ -7,6 +7,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
+import { mountPip } from "./pip-ui.mjs";
+import { createFakeDocument } from "../browser/testing/fake-dom.mjs";
 import { createApiClient } from "./api-client.mjs";
 import { createMockBackend } from "./mock-backend.mjs";
 import { validateDef, ENDPOINT_DEFS } from "./contract-validate.mjs";
@@ -63,6 +65,25 @@ function harness(extra = {}) {
     key: (key, mods = {}) => pip.handleKey({ key, altKey: false, ctrlKey: false, metaKey: false, ...mods }),
   };
 }
+
+test("only hosts with a panel controller mount History and Routines", () => {
+  for (const supported of [false, true]) {
+    const { pip } = harness();
+    const doc = createFakeDocument();
+    const controller = supported ? pip : { ...pip, togglePanel: undefined };
+    const ui = mountPip(controller, { doc, win: {}, listenKeys: false });
+    assert.equal(doc.querySelectorAll(".pip-tools").length, Number(supported));
+    assert.equal(doc.querySelectorAll(".pip-panel").length, Number(supported));
+    if (supported) {
+      pip.togglePanel("history");
+      assert.equal(ui.panel.hidden, false);
+      pip.closePanel();
+      assert.equal(ui.panel.hidden, true);
+    }
+    ui.destroy();
+    assert.equal(doc.querySelectorAll(".pip-tools").length, 0);
+  }
+});
 
 test("watch switch starts OFF: nothing visible and no API call", async () => {
   const h = harness();
