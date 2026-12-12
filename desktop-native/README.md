@@ -385,6 +385,9 @@ Eti also learns kinds of documents that are not in its library, or that it only 
 3. Later it offers as soon as such a PDF and a table with the same columns are open: after one yes, or after
    three PDFs typed by hand on two days. The file may be next month's copy.
 
+To try it, use the made-up PDFs in `fixtures/delivery-notes` and a Numbers table with empty rows below the headers
+Note, From, Delivered and Order, all formatted as Text. Copy the dates as they are written.
+
 The rules (`Habits.swift`, no model):
 
 - **Every cell must stand in the PDF behind a label**, and exactly one open PDF must explain the row. A column

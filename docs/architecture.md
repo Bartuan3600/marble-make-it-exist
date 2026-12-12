@@ -40,8 +40,6 @@ A suggestion that arrives late is an interruption. So each job gets the fastest 
 | **3 · Thinking** | "Leave out the expensive one and make it the 20th"; a replay whose button was renamed | `gpt-6.1-terra` | 1.5–1.8 s, after you asked |
 | | "Push it a fortnight" on a mail offer | `gpt-6-luna`, Responses API | 0.6–0.9 s |
 
-**Learning a task.** After two rows typed from two PDFs, Eti knows which label fills which column and offers the rest of the folder. It is plain code and no model: each cell must stand in the PDF behind a label, only what both rows share counts, and the code that fills the table must first give back exactly the typed row. Labels and columns are kept, values and keystrokes are not. [Details](../desktop-native/README.md#work-it-learns-from-you)
-
 **Reading ahead.** Eti offers something only after a two-second pause. The model is asked 0.6 s after your hands come to rest, while you are still reading. When the pause ends the answer is already there: 5 ms instead of half a second. One text is asked once, also when both requests overlap. Reading ahead can never show anything.
 
 Measured on one M4 Mac and one network on 12 December 2026, a handful of calls each. A first call after a break took up to 2.5 s; the local API makes one warm-up call when it starts.

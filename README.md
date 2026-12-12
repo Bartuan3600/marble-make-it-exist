@@ -99,7 +99,7 @@ anything. [Who may do what, and what happens when they disagree](docs/architectu
   want changed, or the button names of a replay. Card-like numbers, IBANs and common key formats are masked. Names, mail addresses and
   short account numbers are not. [Details](docs/architecture.md#what-leaves-the-mac)
 - **Voice** is off until you allow it. Speech is recognised on the Mac where macOS supports that. Otherwise Apple's speech service gets the audio.
-- **Kept on this Mac:** receipts, table runs with their values, rules, recorded routines with window images, the labels and columns of work you do often (no values), and logs, in `~/Library/Application Support/Pip`.
+- **Kept on this Mac:** receipts, table runs with their values, rules, recorded routines with window images, and logs, in `~/Library/Application Support/Pip`.
 
 ## Real, practice or earlier experiment
 
