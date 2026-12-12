@@ -305,6 +305,22 @@ final class HabitTests: XCTestCase {
         XCTAssertEqual(try goods.read(), sheet)
     }
 
+    /// The PDFs the README tells people to try, typed exactly as they are written.
+    func testTheSampleNotesTeachAndGiveTheOtherThree() throws {
+        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("fixtures/delivery-notes")
+        let files = ActivityLog.siblings(of: folder.appendingPathComponent("DN-201 Birch Logistics.pdf"))
+        XCTAssertEqual(files.count, 5)
+        let columns = ["Note", "From", "Delivered", "Order"], book = HabitBook(url: nil)
+        let typed = [["DN-201", "Birch Logistics", "3 November 2026", "PO-881"], ["DN-202", "Elm Freight", "4 November 2026", "PO-884"]]
+        XCTAssertEqual(teach(book, try PDFFields.text(of: files[0]), typed[0], columns), .first)
+        guard case .ready(let habit) = teach(book, try PDFFields.text(of: files[1]), typed[1], columns) else { return XCTFail() }
+        let reading = try ProcessDocuments(process: XCTUnwrap(habit.process), files: files).reading()
+        XCTAssertEqual(reading.skipped, [])
+        XCTAssertEqual(reading.rows.map(\.values).last, ["DN-205", "Birch Logistics", "10 November 2026", "PO-897"])
+        XCTAssertEqual(reading.rows.count, 5)
+    }
+
     @discardableResult
     private func pdf(_ dir: URL, _ name: String, _ text: String) throws -> URL {
         let url = dir.appendingPathComponent(name + ".pdf")
