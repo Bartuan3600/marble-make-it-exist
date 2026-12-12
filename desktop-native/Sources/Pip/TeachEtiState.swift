@@ -16,10 +16,12 @@ enum ExecutionPath: String, Codable, Sendable, CaseIterable {
     case mouseAndKeys = "mouse_and_keys"
     /// Some steps through the document, the rest with mouse and keys.
     case hybrid
+    case localForm = "local_form"
 
     /// The long name, for the window.
     var label: String {
         switch self {
+        case .localForm: return "Local web form"
         case .instantAPI: return "Instant · Document API"
         case .mouseAndKeys: return "Mouse & keys"
         case .hybrid: return "Hybrid · API + UI"
@@ -29,6 +31,7 @@ enum ExecutionPath: String, Codable, Sendable, CaseIterable {
     /// The short name, for the badge on the card.
     var short: String {
         switch self {
+        case .localForm: return "Local form"
         case .instantAPI: return "Instant"
         case .mouseAndKeys: return "Mouse & keys"
         case .hybrid: return "Hybrid"
@@ -37,6 +40,7 @@ enum ExecutionPath: String, Codable, Sendable, CaseIterable {
 
     var symbol: String {
         switch self {
+        case .localForm: return "rectangle.and.pencil.and.ellipsis"
         case .instantAPI: return "bolt.fill"
         case .mouseAndKeys: return "cursorarrow.click.2"
         case .hybrid: return "square.split.2x1"
@@ -341,11 +345,11 @@ enum TeachEtiDemoFixtures {
         typealias Item = RoutineLook.Item
         switch scenario {
         case .pdfToTable:
-            return RoutineLook(destination: "Excel file · Invoice log", destinationDetail: "Invoices · A6:D9",
-                               items: [Item(id: "INV-901", label: "INV-901 Larkspur Tea", detail: "€1,240.00 · 14 Dec · A6:D6"),
-                                       Item(id: "INV-902", label: "INV-902 Fernhill Print", detail: "€318.50 · 16 Dec · A7:D7"),
-                                       Item(id: "INV-903", label: "INV-903 Okapi Studio", detail: "€2,075.00 · 18 Dec · A8:D8"),
-                                       Item(id: "INV-904", label: "INV-904 Moor & Co", detail: "€96.40 · 19 Dec · A9:D9")],
+            return RoutineLook(destination: "Excel file · Invoice log", destinationDetail: "Invoices · A8:E11",
+                               items: [Item(id: "INV-901", label: "INV-901 Fernhill Print", detail: "€318.50 · 16 Dec · A8:E8"),
+                                       Item(id: "INV-902", label: "INV-902 Okapi Studio", detail: "€2,075.00 · 18 Dec · A9:E9"),
+                                       Item(id: "INV-903", label: "INV-903 Moor & Co.", detail: "€640.00 · 19 Dec · A10:E10"),
+                                       Item(id: "INV-904", label: "INV-904 Pine Labs", detail: "€1,490.00 · 21 Dec · A11:E11")],
                                remainingCount: 0, learnedFrom: ["Your recording"], verifiedRunCount: nil,
                                verifiedCount: 0, elapsedMS: nil)
         case .notesToWord:
@@ -428,6 +432,7 @@ final class TeachEtiModel {
     enum Command { case record, save(String), cancel, accept, dismiss, undo }
     @ObservationIgnored var onCommand: ((Command) -> Void)?
     /// The backend is connected: no made-up steps are added while recording.
+    var bridge: TeachBridge?
     var live = false
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var script: Task<Void, Never>?
@@ -443,7 +448,7 @@ final class TeachEtiModel {
         !session.blueprintName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    var canStart: Bool { !session.isRecording && !waitingForRun && !review.isBusy && mayStart() }
+    var canStart: Bool { (!live || (bridge?.busy == false && !ownsPill)) && !session.isRecording && !waitingForRun && !review.isBusy && mayStart() }
     var isPreview: Bool { ownsPill ? preview : !live }
 
     var keys: [PillKey] {
@@ -598,6 +603,7 @@ final class TeachEtiModel {
         routine = nil
         preview = !live
         if live {
+            guard bridge != nil else { return }
             onCommand?(.record)
             return
         }

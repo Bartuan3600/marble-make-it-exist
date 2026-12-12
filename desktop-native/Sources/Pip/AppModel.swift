@@ -304,6 +304,12 @@ final class AppModel {
         }
         routineDemo?.onChange = { [weak self] look, nod in self?.routineChanged(look, nod: nod) }
         // Teach Eti draws on the same pill; its Done chip ends the recording.
+        if !demoMode && !tableDemo && !setupDemo {
+            teach.bridge = TeachBridge(teach, root: paths.root, repo: { [weak self] in self?.repoRoot }) { [weak self] in
+                guard let self, self.watching else { return [] }
+                return self.watchedApps.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            }
+        }
         teach.mayStart = { [weak self] in
             guard let self else { return false }
             return self.routineOnScreen == nil && !self.tableRoutine.isOnScreen && !self.driver.machine.isVisible
@@ -369,6 +375,7 @@ final class AppModel {
     /// Quit: hide the pill, drop the keys, end both children.
     func shutdown() {
         guard started else { return }
+        teach.bridge?.cancel()
         Log.write("quit")
         hotKeys.deactivate()
         tables?.stop()
@@ -397,12 +404,14 @@ final class AppModel {
     }
 
     private func pauseBackend() {
+        if teach.live { teach.waveOff(); teach.bridge?.cancel() }
         supervisor.pause()
     }
 
     func setWatchedApps(_ text: String) {
         let clean = BackendPlan.cleanApps(text)
         guard !clean.isEmpty, clean != watchedApps else { return }
+        if teach.live && teach.session.isRecording { teach.cancelRecording() }
         watchedApps = clean
         UserDefaults.standard.set(clean, forKey: "watchedApps")
         if watching { startBackend() }   // changing the list restarts the watcher

@@ -22,9 +22,20 @@ struct TeachEtiCard: View {
                 apps
                 steps
                 footer
+                if teach.live { Quiet("Window images stay on this Mac. Save before two minutes or cancel to discard.") }
             } else {
+                if let bridge = teach.bridge {
+                    Picker("Mode", selection: $teach.live) {
+                        Text("Preview").tag(false)
+                        Text("On this Mac").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .disabled(teach.ownsPill || bridge.busy)
+                    if teach.live { liveControls(bridge) }
+                }
                 if demo && !teach.live { previews }
-                if !teach.saved.isEmpty { saved }
+                if !teach.live && !teach.saved.isEmpty { saved }
             }
             if !recording, !teach.refinements.isEmpty {
                 ChipFlow(spacing: 5) {
@@ -42,6 +53,35 @@ struct TeachEtiCard: View {
                           lineWidth: strong ? 2 : (recording ? 1.5 : 1)))
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: recording)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: teach.session.capturedSteps.count)
+    }
+
+    private func liveControls(_ bridge: TeachBridge) -> some View {
+        @Bindable var bridge = bridge
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Picker("Example", selection: $bridge.example) {
+                    Text("PDF invoices → Excel").tag(1)
+                    Text("Notes → Word").tag(2)
+                    Text("Expense form").tag(3)
+                    Text("Mail → Reminders").tag(4)
+                }
+                .labelsHidden()
+                Button("Review files") { bridge.choose() }
+                    .buttonStyle(EtiButtonStyle(kind: .quiet))
+            }
+            .disabled(!teach.canStart)
+            Quiet(bridge.message.isEmpty ? "Use the bundled examples or drop demo-kit files here. Review before running." : bridge.message)
+            if !bridge.names.isEmpty {
+                Quiet("Recorded here · \(bridge.names.prefix(2).joined(separator: ", "))")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .dropDestination(for: URL.self) { files, _ in
+            guard teach.canStart, !files.isEmpty, files.allSatisfy(\.isFileURL) else { return false }
+            bridge.choose(files)
+            return true
+        }
     }
 
     // MARK: Parts
@@ -62,7 +102,7 @@ struct TeachEtiCard: View {
                     .font(Theme.small(.medium))
                     .foregroundStyle(Theme.quietInk)
                 } else {
-                    Quiet(teach.live ? "Show a task in the apps you chose. Images stay on this Mac."
+                    Quiet(teach.live ? "Records selected apps for up to 2 min · " + (teach.bridge?.apps.isEmpty == false ? teach.bridge!.apps.joined(separator: ", ") : "select apps in Settings")
                                      : "Try an example. No apps are recorded or changed.")
                 }
             }
@@ -80,7 +120,7 @@ struct TeachEtiCard: View {
                     Label(teach.live ? "Record a routine" : "Preview recording", systemImage: "record.circle")
                 }
                 .buttonStyle(EtiButtonStyle(kind: .honey))
-                .disabled(!teach.canStart)
+                .disabled(!teach.canStart || (teach.live && teach.bridge?.apps.isEmpty != false))
                 .accessibilityHint(teach.live ? "Record until you save or cancel" : "Show simulated steps for this example")
             }
         }
