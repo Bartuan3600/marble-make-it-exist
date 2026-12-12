@@ -68,10 +68,28 @@ struct DogPose: Equatable {
         }
     }
 
+    /// Listening, without motion: the ear on the pill's side is turned to the voice, the other one
+    /// stands straight up, and the head leans toward the pill.
+    static let listeningStill = DogPose(earL: -4, earR: 9, tilt: 6, faceX: 1.8)
+
+    /// Listening, `t` seconds in. The head holds still (a dog that listens does not fidget); only
+    /// the turned ear lifts a little with the voice. `level`: 0 quiet ... 1 loud.
+    static func listening(_ t: CGFloat, level: CGFloat) -> DogPose {
+        var pose = listeningStill
+        pose.earR += 3 * min(1, max(0, level))
+        pose.tilt += calm * key(cycle(t, 4.4), [(0, 0), (0.5, 1.6), (1, 0)])
+        pose.lids = blink(t)
+        return pose
+    }
+
+    private static func blink(_ t: CGFloat) -> CGFloat {
+        key(cycle(t, 5.2), [(0, 0), (0.93, 0), (0.96, 1), (1, 0)])                          // pip-blink
+    }
+
     /// The pose `t` seconds after the state began. Durations and curves are pip.css's.
     static func live(_ state: DogState, _ t: CGFloat) -> DogPose {
         var pose = still(state)
-        let blink = key(cycle(t, 5.2), [(0, 0), (0.93, 0), (0.96, 1), (1, 0)])              // pip-blink
+        let blink = Self.blink(t)
         switch state {
         case .hello:
             pose.lids = blink
@@ -256,29 +274,41 @@ struct DogHead: View {
     var contrast: Bool
     /// Extra turn of the head in degrees (the flip when Watching turns on).
     var spin: CGFloat = 0
+    /// The microphone is on: the dog listens, in whatever state it is.
+    var listening = false
+    /// How loud the voice is, 0 to 1. Only read while listening.
+    var level: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var since = Date()
     @State private var from = DogPose()
 
+    /// What decides the motion: the state, and whether the dog listens.
+    private struct Mode: Equatable {
+        var state: DogState
+        var listening: Bool
+    }
+
     var body: some View {
-        TimelineView(.animation(paused: !awake || reduceMotion)) { timeline in
-            DogFigure(state: state, pose: pose(for: state, at: timeline.date), solid: solid, contrast: contrast,
+        let mode = Mode(state: state, listening: listening)
+        return TimelineView(.animation(paused: !awake || reduceMotion)) { timeline in
+            DogFigure(state: state, pose: pose(for: mode, at: timeline.date), solid: solid, contrast: contrast,
                       still: reduceMotion)
         }
-        .onChange(of: state) { old, _ in
+        .onChange(of: mode) { old, _ in
             let now = Date()
-            from = pose(for: old, at: now)   // start the new state's motion from where the head is
+            from = pose(for: old, at: now)   // start the new motion from where the head is
             since = now
         }
         .frame(width: DogPart.box, height: DogPart.box)
         .accessibilityHidden(true)           // decoration: VoiceOver reads the pill, not the dog
     }
 
-    private func pose(for state: DogState, at date: Date) -> DogPose {
-        guard awake, !reduceMotion else { return DogPose.still(state) }
+    private func pose(for mode: Mode, at date: Date) -> DogPose {
+        guard awake, !reduceMotion else { return mode.listening ? DogPose.listeningStill : DogPose.still(mode.state) }
         let t = CGFloat(max(0, date.timeIntervalSince(since)))
         let k = min(1, t / 0.3)
-        var pose = from.mixed(with: DogPose.live(state, t), k * k * (3 - 2 * k))
+        let to = mode.listening ? DogPose.listening(t, level: level) : DogPose.live(mode.state, t)
+        var pose = from.mixed(with: to, k * k * (3 - 2 * k))
         pose.tilt += spin
         return pose
     }

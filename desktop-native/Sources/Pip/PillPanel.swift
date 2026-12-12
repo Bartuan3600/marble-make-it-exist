@@ -176,7 +176,7 @@ final class PillController {
             return onScreen.insetBy(dx: -3, dy: -3).contains(mouse)
         }
         if scene.face?.why == nil, scene.face?.card == nil { scene.cardFrame = .zero }
-        panel.ignoresMouseEvents = !inside
+        panel.ignoresMouseEvents = !(inside || scene.pressing)   // a held talk chip keeps the mouse until it lets go
         if inside != lastHover {
             lastHover = inside
             onHover(inside)

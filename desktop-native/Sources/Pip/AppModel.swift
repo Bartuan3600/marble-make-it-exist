@@ -54,6 +54,14 @@ final class AppModel {
         }
     }
     var watchedApps: String
+    /// "Listen after offers": Eti listens by itself for a few seconds when an offer appears.
+    /// UI only for now (VoiceSetting.previewOnly): the voice demo reads it, no microphone is opened.
+    var listenAfterOffers: Bool {
+        didSet {
+            guard listenAfterOffers != oldValue else { return }
+            UserDefaults.standard.set(listenAfterOffers, forKey: VoiceSetting.listenAfterOffersKey)
+        }
+    }
 
     let demoMode: Bool
     /// `--demo-numbers` / `--demo-routine=…`: one routine with made-up items (RoutineDemo.swift). nil without a flag.
@@ -76,8 +84,10 @@ final class AppModel {
 
     private init() {
         let defaults = UserDefaults.standard
-        defaults.register(defaults: ["watching": true, "watchedApps": BackendPlan.defaultApps])
+        defaults.register(defaults: ["watching": true, "watchedApps": BackendPlan.defaultApps,
+                                     VoiceSetting.listenAfterOffersKey: true])
         watching = defaults.bool(forKey: "watching")
+        listenAfterOffers = defaults.bool(forKey: VoiceSetting.listenAfterOffersKey)
         watchedApps = defaults.string(forKey: "watchedApps") ?? BackendPlan.defaultApps
         demoMode = CommandLine.arguments.contains("--demo-offer")
         routineDemo = RoutineDemo.Script(arguments: CommandLine.arguments).map(RoutineDemo.init)
@@ -120,14 +130,25 @@ final class AppModel {
             guard let self else { return }
             if let demo = self.routineOnScreen { demo.hover(inside) } else { self.driver.send(.hover(inside)) }
         }
+        // PREVIEW: only the voice demo answers the talk chip and the talk key. The real pill has
+        // no mic chip until PipCore carries the voice fields; then this goes to the driver.
+        pill.scene.onTalk = { [weak self] event in self?.routineOnScreen?.talk(event) }
         hotKeys.onKey = { [weak self] key, pressed in
-            guard pressed, let self else { return }
+            guard let self else { return }
+            if key == .speak {
+                // The one key that is held: down starts listening, up ends it.
+                Log.write("key speak \(pressed ? "down" : "up")")
+                self.routineOnScreen?.talk(pressed ? .press : .release)
+                return
+            }
+            guard pressed else { return }
             Log.write("key \(key)")
             if let demo = self.routineOnScreen {
                 switch key {
                 case .yes: demo.accept()
-                case .waveOff: demo.waveOff()
+                case .waveOff: if demo.isTalking { demo.talk(.cancel) } else { demo.waveOff() }   // while holding: forget the words
                 case .why: demo.toggleWhy()
+                case .speak: break
                 }
                 return
             }
@@ -135,9 +156,11 @@ final class AppModel {
             case .yes: self.driver.send(.accept)
             case .waveOff: self.driver.send(.waveOff)
             case .why: self.driver.send(.toggleWhy)
+            case .speak: break
             }
         }
         routineDemo?.onChange = { [weak self] look, nod in self?.routineChanged(look, nod: nod) }
+        routineDemo?.listensAfterOffers = { [weak self] in self?.listenAfterOffers ?? true }
 
         supervisor = BackendSupervisor(paths: paths)
         supervisor.onChange = { [weak self] in self?.backendChanged() }
@@ -260,7 +283,7 @@ final class AppModel {
         var nod = false
         if case .offer = before, case .working = machine.phase { nod = true }
         pill.show(look, nod: nod)
-        setKeys(machine.keysActive)
+        setKeys(machine.keysActive ? PillKey.basic : [])
 
         // VoiceOver hears a new offer and every result once.
         if machine.phase != before, let look {
@@ -270,23 +293,30 @@ final class AppModel {
     }
 
     /// Keys exist only while the pill needs them: an offer is on screen, or rows can be stopped.
-    private func setKeys(_ wanted: Bool) {
-        if wanted, !hotKeys.isActive {
-            let failed = hotKeys.activate()
-            keyFailures = failed.map { "\($0.key.label) (\($0.key.meaning.lowercased())) could not be registered: error \($0.value)" }.sorted()
-            Log.write(failed.isEmpty ? "keys on: \(PillKey.allCases.map(\.label).joined(separator: " "))"
-                                     : "keys FAILED: \(keyFailures.joined(separator: "; "))")
-        } else if !wanted, hotKeys.isActive {
+    /// The talk key comes on top only while the pill shows the mic chip.
+    private func setKeys(_ wanted: [PillKey]) {
+        if wanted.isEmpty {
+            guard hotKeys.isActive else { return }
             hotKeys.deactivate()
+            keysHeld = []
             Log.write("keys off")
+        } else if wanted != keysHeld {
+            keysHeld = wanted
+            let failed = hotKeys.activate(wanted)
+            keyFailures = failed.map { "\($0.key.label) (\($0.key.meaning.lowercased())) could not be registered: error \($0.value)" }.sorted()
+            Log.write(failed.isEmpty ? "keys on: \(wanted.map(\.label).joined(separator: " "))"
+                                     : "keys FAILED: \(keyFailures.joined(separator: "; "))")
         }
     }
+
+    @ObservationIgnored private var keysHeld: [PillKey] = []
 
     private func announceOffer(_ look: PillLook) {
         var words = (look.demo ? "Eti, demo offer: " : "Eti: ") + look.text
         if let routine = look.routine {
             words += " \(routine.remainingCount == 1 ? "1 item" : "\(routine.remainingCount) items"), into \(routine.destination)."
         }
+        if look.voice?.listening == true { words += " The microphone is on for a few seconds: say yes or no." }
         announce(words + " \(PillKey.yes.spoken) for yes, \(PillKey.waveOff.spoken) to send Eti away.")
     }
 
@@ -307,6 +337,7 @@ final class AppModel {
     }
 
     @ObservationIgnored private var routineStage = RoutineDemo.Stage.off
+    @ObservationIgnored private var voiceSaid: String?
 
     private func routineChanged(_ look: PillLook?, nod: Bool) {
         guard let routineDemo else { return }
@@ -315,18 +346,44 @@ final class AppModel {
         if routineStage != before { Log.write("routine demo \(routineStage)") }
         guard let look else {
             // Over: back to whatever the real machine shows (usually nothing).
+            voiceSaid = nil
             pill.show(driver.machine.face.map(PillLook.init), nod: false)
-            setKeys(driver.machine.keysActive)
+            setKeys(driver.machine.keysActive ? PillKey.basic : [])
             return
         }
         pill.show(look, nod: nod)
-        setKeys(routineDemo.wantsKeys)
+        setKeys(routineDemo.keys)
+        // VoiceOver hears once what Eti understood, and once when the mic goes on or off.
+        let said = Self.voiceWords(look)
+        if said != voiceSaid {
+            voiceSaid = said
+            if let said {
+                Log.write("voice \(Self.voiceState(look))")   // the state only, never the words
+                if routineStage == before { announce(said) }
+            }
+        }
         guard routineStage != before else { return }
         switch routineStage {
         case .offer: announceOffer(look)
         case .working(let item): if item == 1 { announce("\(look.text). \(PillKey.waveOff.spoken) stops.") }
         default: announce(look.text)
         }
+    }
+
+    /// What VoiceOver says about the mic for this look. nil: nothing new to say.
+    private static func voiceWords(_ look: PillLook) -> String? {
+        guard let voice = look.voice, voice.micAvailable else { return nil }
+        if voice.intent != nil, case .eti(let line) = look.line {
+            return voice.intent == .unclear ? "\(line). The keys still work." : "Understood: \(line)"
+        }
+        return voice.listening ? "Microphone on" : "Microphone off"
+    }
+
+    private static func voiceState(_ look: PillLook) -> String {
+        guard let voice = look.voice else { return "-" }
+        if let intent = voice.intent { return "understood \(intent)" }
+        if voice.listening { return voice.listenEndsAt == nil ? "mic on (held)" : "mic on" }
+        return "mic off"
     }
 
     private static func name(_ phase: PillMachine.Phase) -> String {

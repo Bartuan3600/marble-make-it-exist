@@ -334,7 +334,7 @@ struct HistoryRow: View {
 // MARK: Settings
 
 struct SettingsView: View {
-    let model: AppModel
+    @Bindable var model: AppModel
     @State private var apps = ""
 
     var body: some View {
@@ -351,6 +351,16 @@ struct SettingsView: View {
                 Line(PillKey.yes.meaning, value: "\(PillKey.yes.label) or click")
                 Line(PillKey.why.meaning, value: "\(PillKey.why.label) or hover")
                 Line(PillKey.waveOff.meaning, value: "\(PillKey.waveOff.label) or ×")
+                Line(label: "Listen after offers", detail: listenDetail) {
+                    Toggle("Listen after offers", isOn: $model.listenAfterOffers)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(Theme.honey)
+                }
+                if model.routineDemo?.script.voice?.micAvailable == true {
+                    Line(PillKey.speak.meaning, value: "\(PillKey.speak.label) or the mic chip · Demo",
+                         detail: "Hold, speak, let go. \(PillKey.waveOff.label) while holding forgets the words.")
+                }
                 ForEach(model.keyFailures, id: \.self) { failure in
                     Line(failure, value: "Not working", detail: "Another app may hold this key. Click the pill instead.")
                 }
@@ -366,5 +376,12 @@ struct SettingsView: View {
             }
         }
         .onAppear { apps = model.watchedApps }
+    }
+
+    /// What the switch does, and that nothing listens yet (VoiceSetting.previewOnly).
+    private var listenDetail: String {
+        let does = "When an offer appears, Eti listens for a few seconds so you can answer by voice. "
+            + "The pill shows a wave for as long as the microphone is on. Off: the microphone is never used."
+        return VoiceSetting.previewOnly ? does + " Not connected yet: only the voice demo uses it." : does
     }
 }

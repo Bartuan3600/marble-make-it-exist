@@ -62,6 +62,7 @@ struct MenuBarMenu: View {
 
     var body: some View {
         Toggle("Watching", isOn: $model.watching)
+        Toggle("Listen after offers", isOn: $model.listenAfterOffers)
         if let last = model.lastUndoable {
             Button("Undo: \(last.summary)") { model.undo(last) }
         }

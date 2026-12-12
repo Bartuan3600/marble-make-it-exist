@@ -9,8 +9,10 @@ enum PillKey: UInt32, CaseIterable {
     case yes = 1        // do it
     case waveOff = 2    // send Eti away (the pill's × does the same); Stop while rows are being written
     case why = 3        // show or hide the short why card
-    // Seam: `case speak = 4` (hold ⌥Space to talk to Eti) is not built. HotKeys already tells
-    // pressed from released, which hold-to-speak needs.
+    case speak = 4      // hold to talk to Eti, let go when done. Registered only while the pill offers the talk chip.
+
+    /// The keys every pill with an offer or a run needs. `speak` comes on top when the mic can be used.
+    static let basic: [PillKey] = [.yes, .waveOff, .why]
 
     /// Carbon virtual key code (a key position, not a character).
     var keyCode: UInt32 {
@@ -18,6 +20,8 @@ enum PillKey: UInt32, CaseIterable {
         case .yes: return UInt32(kVK_Return)
         case .waveOff: return UInt32(kVK_Escape)
         case .why: return KeyboardLayout.keyCode(producing: "/") ?? UInt32(kVK_ANSI_Slash)
+        // Not Space: Control-Space switches the input source on Macs with two keyboard languages.
+        case .speak: return KeyboardLayout.keyCode(producing: "T") ?? UInt32(kVK_ANSI_T)
         }
     }
 
@@ -31,6 +35,7 @@ enum PillKey: UInt32, CaseIterable {
         case .yes: return "⌃⏎"
         case .waveOff: return "⌃⎋"
         case .why: return "⌃" + (KeyboardLayout.character(for: keyCode) ?? "/")
+        case .speak: return "⌃T"
         }
     }
 
@@ -40,6 +45,7 @@ enum PillKey: UInt32, CaseIterable {
         case .yes: return "Control Return"
         case .waveOff: return "Control Escape"
         case .why: return "Control " + (KeyboardLayout.character(for: keyCode) == "/" ? "slash" : (KeyboardLayout.character(for: keyCode) ?? "slash"))
+        case .speak: return "Control T"
         }
     }
 
@@ -48,6 +54,7 @@ enum PillKey: UInt32, CaseIterable {
         case .yes: return "Say yes"
         case .waveOff: return "Send Eti away"
         case .why: return "Ask why"
+        case .speak: return "Hold to talk"
         }
     }
 }

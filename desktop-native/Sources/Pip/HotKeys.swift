@@ -3,14 +3,16 @@ import Carbon.HIToolbox
 
 /// Global hotkeys through Carbon's RegisterEventHotKey. This needs no permission
 /// (no event tap, no Input Monitoring). Keys are held only between `activate` and `deactivate`.
+/// Carbon sends "pressed" once per press (no key repeat) and "released" when the key goes up.
 final class HotKeys {
-    /// Called on the main thread. `pressed == false` is the key going up (for hold-to-speak later).
+    /// Called on the main thread. `pressed == false` is the key going up (the talk key is held).
     var onKey: ((PillKey, _ pressed: Bool) -> Void)?
     /// Keys macOS refused the last time they were registered, with the OSStatus. Shown in Settings.
     private(set) var failures: [PillKey: OSStatus] = [:]
     private(set) var isActive = false
 
     private var refs: [PillKey: EventHotKeyRef] = [:]
+    private var wanted: [PillKey] = []
     private var handler: EventHandlerRef?
     private static let signature: OSType = 0x50495021   // "PIP!"
 
@@ -35,13 +37,18 @@ final class HotKeys {
         }, types.count, &types, me, &handler)
     }
 
-    /// Registers every pill key. Returns the ones that failed (also kept in `failures`).
+    /// Registers these pill keys. Returns the ones that failed (also kept in `failures`).
+    /// Asking again for the same keys does nothing; a different set replaces the old one.
     @discardableResult
-    func activate() -> [PillKey: OSStatus] {
-        guard !isActive else { return failures }
+    func activate(_ keys: [PillKey] = PillKey.basic) -> [PillKey: OSStatus] {
+        if isActive {
+            guard keys != wanted else { return failures }
+            deactivate()
+        }
         isActive = true
+        wanted = keys
         failures = [:]
-        for key in PillKey.allCases {
+        for key in keys {
             var ref: EventHotKeyRef?
             let id = EventHotKeyID(signature: Self.signature, id: key.rawValue)
             let status = RegisterEventHotKey(key.keyCode, key.modifiers, id, GetApplicationEventTarget(), 0, &ref)
@@ -57,6 +64,7 @@ final class HotKeys {
     func deactivate() {
         guard isActive else { return }
         isActive = false
+        wanted = []
         for ref in refs.values { UnregisterEventHotKey(ref) }
         refs = [:]
     }

@@ -4,6 +4,8 @@ import SwiftUI
 /// it goes as one small line, then one short line per item (its name only), at most three.
 /// An item gets a tick only when it was read back and is right.
 /// The exact values are not on the card until the why key opens them, inside this same card.
+/// Voice: an item the person dropped ("only the first two") leaves the card; after "make it
+/// Tuesday" the values show by themselves, so what changed can be read.
 struct RoutineCardView: View {
     let routine: RoutineFace
     /// The why lines are open: every item shows its exact values, the reason stands below.
@@ -12,6 +14,10 @@ struct RoutineCardView: View {
     var proposes: Bool
     /// Items are being written right now.
     var runs: Bool
+    /// The person just changed the values by voice: they show, although the why lines are closed.
+    var changed = false
+    /// Eti understood a spoken answer and goes on by itself: no more hint to a key.
+    var answered = false
     var solid: Bool
     var strong: Bool
 
@@ -22,12 +28,14 @@ struct RoutineCardView: View {
     static let maxItems = 3
 
     private var open: Bool { why != nil }
+    private var showsValues: Bool { open || changed }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             ForEach(Array(zip(shown.indices, shown)), id: \.1.id) { index, item in
                 line(item, waits: !proposes && item.state == .pending && index != active)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 14)))
             }
             if hidden > 0 {
                 Text("+\(hidden) more")
@@ -83,7 +91,7 @@ struct RoutineCardView: View {
                 .truncationMode(.middle)
                 .accessibilityLabel("Goes into \(routine.destination) \(routine.destinationDetail)")
             Spacer(minLength: 0)
-            if proposes, !open {
+            if proposes, !open, !answered {
                 Text("\(PillKey.why.label) details")
                     .accessibilityLabel("\(PillKey.why.spoken) shows the exact values")
             }
@@ -120,13 +128,15 @@ struct RoutineCardView: View {
                 .frame(width: 12)
             }
             .frame(height: 22)
-            if open, !item.detail.isEmpty {
+            if showsValues, !item.detail.isEmpty {
                 Text(item.detail)
                     .font(.system(size: 12))
                     .monospacedDigit()
                     .foregroundStyle(Theme.quietInk)
                     .lineLimit(1)
                     .padding(.bottom, 5)
+                    .contentTransition(.opacity)
+                    .animation(Theme.fade, value: item.detail)
             }
         }
         .accessibilityElement(children: .ignore)

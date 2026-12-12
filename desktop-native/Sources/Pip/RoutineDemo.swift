@@ -18,10 +18,11 @@ import Foundation
 ///     why             the offer starts with the why lines open, and waits
 ///     hold-offer      stays on the offer   (also hold-working, hold-end)
 /// For example: --demo-routine=reminders,two,fail,hold-end
+/// Voice (made up too, no microphone): --demo-voice=approve|decline|narrow|info|unclear|nomic, see VoiceDemo.swift.
 @MainActor
 final class RoutineDemo {
     enum Outcome: Equatable { case filled, fail, unverified }
-    enum Hold: Equatable { case offer, working, end }
+    enum Hold: Equatable { case offer, listen, heard, working, end }
 
     /// What kind of thing the routine makes. Only the words and the sample items differ.
     enum Kind: String, Equatable, CaseIterable {
@@ -110,19 +111,29 @@ final class RoutineDemo {
         /// The offer starts with the why lines open.
         var whyOpen = false
         var hold: Hold?
+        /// `--demo-voice`: the mic part of the scene. nil: a scene without voice.
+        var voice: VoiceScene?
 
-        /// nil when neither flag is there.
+        /// nil when none of the flags is there. The words of all of them count together.
         init?(arguments: [String]) {
-            guard let flag = arguments.first(where: { argument in
+            let given = arguments.filter { argument in
                 Self.flags.contains { argument == $0 || argument.hasPrefix($0 + "=") }
-            }) else { return nil }
-            let words = flag.drop(while: { $0 != "=" }).dropFirst().split(separator: ",")
+            }
+            guard !given.isEmpty else { return nil }
+            let words = given.flatMap { $0.drop(while: { $0 != "=" }).dropFirst().split(separator: ",") }
             if let kind = words.lazy.compactMap({ Kind(rawValue: String($0)) }).first {
                 self.kind = kind
                 itemCount = kind.usualCount
             }
+            if given.contains(where: { $0.hasPrefix(Self.voiceFlag) }) { voice = VoiceScene() }
             for word in words {
+                if let answer = VoiceScene.Answer(rawValue: String(word)) { voice?.answer = answer }
                 switch word {
+                case "nomic": voice?.micAvailable = false
+                case "talk": voice?.talk = true
+                case "stop": voice?.stop = true
+                case "hold-listen": hold = .listen
+                case "hold-heard": hold = .heard
                 case "wait": yesByItself = false
                 case "why": whyOpen = true
                 case "fail": outcome = .fail
@@ -138,7 +149,8 @@ final class RoutineDemo {
             }
         }
 
-        private static let flags = ["--demo-numbers", "--demo-routine"]
+        private static let voiceFlag = "--demo-voice"
+        private static let flags = ["--demo-numbers", "--demo-routine", voiceFlag]
     }
 
     enum Stage: Equatable {
@@ -211,6 +223,16 @@ final class RoutineDemo {
     private var startedAt = Date()
     /// Counts up whenever a new step begins; a sleeping older step then does nothing.
     private var run = 0
+    /// The mic and what was heard, as the pill shows it. nil: this scene has no voice, or it is over.
+    private var voice: VoiceFace?
+    /// Like `run`, for the mic part only: a spoken "stop" must not end the writing loop it interrupts.
+    private var ear = 0
+    /// The talk key or the talk chip is held down.
+    private(set) var isTalking = false
+    /// Everything the made-up person wanted to say in this turn was heard.
+    private var heardAll = false
+    /// "Listen after offers" in Settings. Asked each time an offer appears. Off: the mic is never used.
+    var listensAfterOffers: () -> Bool = { true }
 
     init(script: Script) {
         self.script = script
@@ -229,6 +251,12 @@ final class RoutineDemo {
         }
     }
 
+    /// The keys to hold right now. The talk key only while the pill shows the mic chip.
+    var keys: [PillKey] {
+        guard wantsKeys else { return [] }
+        return voice?.micAvailable == true ? PillKey.basic + [.speak] : PillKey.basic
+    }
+
     // MARK: What the person does
 
     /// Shows the offer. `outcome` nil: the one from the launch flag.
@@ -238,6 +266,18 @@ final class RoutineDemo {
         routine = Self.sample(kind, items: script.itemCount)
         whyPinned = script.whyOpen
         stage = .offer
+        // "Listen after offers" off is the same as no microphone: no mic chip, the offer as it was before voice.
+        voice = script.voice.map { VoiceFace(micAvailable: $0.micAvailable && listensAfterOffers()) }
+        if let scene = script.voice, voice?.micAvailable == true {
+            // The spoken answer decides (or a key does): no yes by itself.
+            if scene.talk {
+                publish()
+                talkByItself()
+            } else {
+                listen()              // the offer comes up with the mic already on
+            }
+            return
+        }
         publish()
         guard script.yesByItself, script.hold != .offer else { return }
         let me = step()
@@ -248,14 +288,17 @@ final class RoutineDemo {
         }
     }
 
-    func accept() {
+    /// `nod` false: the dog already nodded when it understood the spoken yes.
+    func accept(nod: Bool = true) {
         guard stage == .offer else { return }
         whyPinned = false
+        micOff()
         startedAt = Date()
         stage = .working(item: 1)
-        publish(nod: true)
+        publish(nod: nod)
         let me = step()
         Task { await work(me) }
+        if script.voice?.stop == true { stopByItself() }
     }
 
     /// The wave-off key and the ×: away with the offer, Stop while working, away with a result.
@@ -337,6 +380,8 @@ final class RoutineDemo {
 
     private func end(_ result: Stage) {
         stage = result
+        micOff()
+        voice = nil
         publish()
         if script.hold == .end { step() } else { leaveLater(Self.endSeconds) }
     }
@@ -355,7 +400,193 @@ final class RoutineDemo {
         stage = .off
         hovering = false
         whyPinned = false
+        micOff()
+        voice = nil
         publish()
+    }
+
+    // MARK: Voice (made up: no microphone, see VoiceDemo.swift)
+
+    /// The talk chip or the talk key: held down, let go, or let go beside the chip.
+    /// A click on the live wave arrives as `.cancel` too: stop listening now.
+    func talk(_ event: TalkEvent) {
+        switch event {
+        case .press:
+            guard !isTalking, let face = voice, face.micAvailable, !face.listening,
+                  face.intent == nil || face.intent == .unclear, (face.heard ?? "").isEmpty else { return }
+            let words: [String]
+            switch stage {
+            case .offer: words = VoiceScene.words(answer, kind, items: routine.items.count)
+            case .working: words = VoiceScene.stopWords
+            default: return
+            }
+            isTalking = true
+            voice = VoiceFace(listening: true)   // no end: on while held
+            publish()
+            let me = stepEar()
+            Task { await hear(me, words: words, firstWordAfter: VoiceScene.firstWord.afterPress) }
+        case .release:
+            guard isTalking else { return }
+            isTalking = false
+            if heardAll {
+                settle(answer)
+            } else if voice?.heard != nil {
+                settle(.unclear)      // half a sentence
+            } else {
+                micOff()              // nothing was said
+                publish()
+            }
+        case .cancel:
+            guard voice?.listening == true else { return }
+            micOff()
+            publish()
+        }
+    }
+
+    /// The answer this scene's made-up person gives. "Only the first two" needs two items to choose from.
+    private var answer: VoiceScene.Answer {
+        guard let scene = script.voice else { return .quiet }
+        if script.hold == .offer { return .quiet }
+        return scene.answer == .narrow && routine.items.count < 2 ? .approve : scene.answer
+    }
+
+    /// The mic goes off and the mic chip is back to "hold to talk". Ends every waiting voice step.
+    private func micOff() {
+        ear += 1
+        isTalking = false
+        heardAll = false
+        voice = voice.map { VoiceFace(micAvailable: $0.micAvailable) }
+    }
+
+    @discardableResult
+    private func stepEar() -> Int {
+        ear += 1
+        return ear
+    }
+
+    /// The offer just appeared: Eti listens by itself for a few seconds.
+    private func listen() {
+        voice = VoiceFace(listening: true, listenEndsAt: Date().addingTimeInterval(VoiceScene.listenSeconds))
+        publish()
+        let me = stepEar()
+        let words = VoiceScene.words(answer, kind, items: routine.items.count)
+        Task { await hear(me, words: words, firstWordAfter: VoiceScene.firstWord.afterOffer) }
+    }
+
+    /// `talk` in the flag: the scene holds the talk key itself, speaks, and lets go.
+    private func talkByItself() {
+        let me = stepEar()
+        Task {
+            await pause(1.4)
+            guard me == ear, stage == .offer else { return }
+            talk(.press)
+            guard isTalking, script.hold != .listen else { return }
+            let mine = ear
+            let count = VoiceScene.words(answer, kind, items: routine.items.count).count
+            await pause(VoiceScene.firstWord.afterPress + VoiceScene.secondsPerWord * Double(count) + VoiceScene.endOfSpeech)
+            guard mine == ear, isTalking else { return }
+            talk(.release)
+        }
+    }
+
+    /// `stop` in the flag: while the first item is written, the scene holds the talk key and says "stop".
+    private func stopByItself() {
+        let me = stepEar()
+        Task {
+            await pause(0.6)
+            guard me == ear, case .working = stage else { return }
+            talk(.press)
+            guard isTalking else { return }
+            let mine = ear
+            await pause(VoiceScene.firstWord.afterPress + VoiceScene.secondsPerWord + VoiceScene.endOfSpeech)
+            guard mine == ear, isTalking else { return }
+            talk(.release)
+        }
+    }
+
+    /// The mic is on: the level moves and the words arrive one by one. It ends when the sentence
+    /// is over, when the listening time is up, or from outside when the talk key lets go.
+    private func hear(_ me: Int, words: [String], firstWordAfter: Double) async {
+        let start = Date()
+        let limit = script.hold == .listen ? (words.count + 1) / 2 : words.count
+        let lastWordEnds = firstWordAfter + VoiceScene.secondsPerWord * Double(words.count)
+        while true {
+            await pause(VoiceScene.tick)
+            guard me == ear, voice?.listening == true else { return }
+            let t = Date().timeIntervalSince(start)
+            let count = t < firstWordAfter ? 0 : min(limit, Int((t - firstWordAfter) / VoiceScene.secondsPerWord) + 1)
+            let speaking = count > 0 && (t < lastWordEnds || limit < words.count)
+            voice?.level = VoiceScene.level(at: t, speaking: speaking)
+            voice?.heard = count > 0 ? words.prefix(count).joined(separator: " ") : nil
+            heardAll = !words.isEmpty && count == words.count
+            if let end = voice?.listenEndsAt {
+                // Listening by itself: the end of the sentence closes it, or the clock does.
+                if heardAll, t >= lastWordEnds + VoiceScene.endOfSpeech { return settle(answer) }
+                if Date() >= end {
+                    micOff()          // time is up and nothing was understood: the keys still work
+                    return publish()
+                }
+            }
+            publish()
+        }
+    }
+
+    /// The words are complete and the mic is off. A moment later Eti says what it understood.
+    private func settle(_ answer: VoiceScene.Answer) {
+        let me = stepEar()
+        isTalking = false
+        voice?.listening = false
+        voice?.level = 0
+        voice?.listenEndsAt = nil
+        voice?.heardFinal = true
+        publish()
+        Task {
+            await pause(VoiceScene.thinkSeconds)
+            guard me == ear else { return }
+            await understand(answer, me)
+        }
+    }
+
+    private func understand(_ answer: VoiceScene.Answer, _ me: Int) async {
+        if case .working = stage {
+            // The only thing to say while items are written: stop.
+            voice?.intent = .decline
+            voice?.intentSummary = VoiceScene.stopSummary
+            publish()
+            await pause(0.7)
+            guard me == ear, case .working = stage else { return }
+            return waveOff()
+        }
+        guard stage == .offer else { return }
+        voice?.intentSummary = VoiceScene.summary(answer, kind, routine)
+        switch answer {
+        case .approve:
+            voice?.intent = .approve
+        case .decline:
+            voice?.intent = .decline
+        case .narrow:
+            voice?.intent = .narrow
+            let keep = VoiceScene.kept(of: routine.items.count)
+            routine.items = Array(routine.items.prefix(keep))        // the others leave the card
+            routine.remainingCount = keep
+        case .info:
+            voice?.intent = .addInfo
+            routine = Self.sample(kind, items: routine.items.count, changed: true)   // same items, new values
+        case .unclear, .quiet:
+            voice?.intent = .unclear
+        }
+        let goesOn = voice?.intent != .unclear && voice?.intent != .decline
+        publish(nod: goesOn)
+        guard script.hold != .heard else { return }
+        await pause(voice?.intent == .unclear ? VoiceScene.unclearSeconds : VoiceScene.heardSeconds)
+        guard me == ear, stage == .offer else { return }
+        switch voice?.intent {
+        case .approve, .narrow, .addInfo: accept(nod: false)
+        case .decline: leave()
+        case .unclear, nil:
+            micOff()                  // back to the offer: the keys, and the talk chip for one more try
+            publish()
+        }
     }
 
     @discardableResult
@@ -396,11 +627,11 @@ final class RoutineDemo {
                 reason: Wording.reason(kind, learnedFrom: routine.learnedFrom, items: total),
                 source: Wording.source(verifiedRuns: routine.verifiedRunCount)) : nil
             return PillLook(text: Wording.offer(kind, routine), accessory: .key(yes: true), dog: .question,
-                            demo: true, why: why, clickAccepts: true, routine: routine)
+                            demo: true, why: why, clickAccepts: voice?.intent != .decline, routine: routine, voice: voice)
         case .working(let item):
             return PillLook(text: Wording.working(kind, item: item, of: total),
                             accessory: .progress(step: routine.verifiedCount, of: total, stop: true), dog: .working,
-                            demo: true, routine: routine)
+                            demo: true, routine: routine, voice: voice)
         case .done:
             return PillLook(text: Wording.done(kind, items: routine.verifiedCount, elapsedMS: routine.elapsedMS),
                             accessory: undo, dog: .done, demo: true, routine: routine)
@@ -438,9 +669,13 @@ final class RoutineDemo {
     ]
 
     /// The same seven made-up invoices for every kind; only what is made from them differs.
-    static func sample(_ kind: Kind, items count: Int) -> RoutineFace {
+    /// `changed`: after "make it Tuesday" (for files: "put them in January").
+    static func sample(_ kind: Kind, items count: Int, changed: Bool = false) -> RoutineFace {
         let firstLine = 6   // the person filled line 5 by hand
-        let items = invoices.prefix(max(1, count)).enumerated().map { index, invoice in
+        let folder = changed ? "January" : "December"
+        let items = invoices.prefix(max(1, count)).enumerated().map { index, old in
+            var invoice = old
+            if changed { invoice.day = "Tue 15 Dec" }
             let label: String
             let detail: String
             switch kind {
@@ -459,7 +694,7 @@ final class RoutineDemo {
                 detail = "Subject: \(invoice.id) is due \(invoice.day)"
             case .finder:
                 label = "\(invoice.id) \(invoice.customer).pdf"
-                detail = "From Downloads · to Invoices/December"
+                detail = "From Downloads · to Invoices/\(folder)"
             }
             return RoutineFace.Item(id: invoice.id, label: label, detail: detail)
         }
@@ -469,7 +704,7 @@ final class RoutineDemo {
         case .reminders: place = ("Follow-ups", "")
         case .calendar: place = ("Work", "")
         case .mail: place = ("Drafts", "")
-        case .finder: place = ("Invoices", "December")
+        case .finder: place = ("Invoices", folder)
         }
         return RoutineFace(destination: "\(kind.app) · \(place.name)", destinationDetail: place.detail, items: items,
                            remainingCount: items.count, learnedFrom: ["INV-198", "INV-199", "INV-201", "INV-204"],
