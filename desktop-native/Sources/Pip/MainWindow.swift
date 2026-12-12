@@ -201,6 +201,18 @@ struct SetupLines: View {
                 }
             }
 
+            if !model.savedNumbers.isEmpty {
+                SectionLabel("Offers in matching workbooks")
+                ForEach(model.savedNumbers) { item in
+                    Line(label: item.name, detail: "Offer on a blank log with matching tables and columns. Always ask first.") {
+                        HoneySwitch(label: item.name, isOn: Binding(
+                            get: { item.allowsCopies },
+                            set: { model.setRoutineCopies(item.id, allowed: $0) }))
+                    }
+                }
+                if let error = model.routineError { Quiet(error) }
+            }
+
             SectionLabel("When the rules are not enough")
             ModelLines(model: model)
 

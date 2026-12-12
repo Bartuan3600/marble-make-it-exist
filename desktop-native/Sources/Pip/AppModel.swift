@@ -1101,6 +1101,15 @@ final class AppModel {
         routineError = nil
     }
 
+    func setRoutineCopies(_ id: String, allowed: Bool) {
+        guard savedBook.setCopies(id, allowed: allowed) else {
+            routineError = "Could not change which workbooks use this routine."
+            return
+        }
+        reloadSavedNumbers()
+        tableRoutine.savedRulesChanged()
+    }
+
     func removeSavedNumbers(_ id: String) {
         guard let item = savedNumbers.first(where: { $0.id == id }) else { return }
         guard savedBook.remove(id) else { routineError = "Could not remove this routine."; return }
