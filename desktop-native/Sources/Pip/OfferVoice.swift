@@ -9,6 +9,9 @@ enum Understood {
         case .approve: return (.approve, "Yes")
         case .stop: return (.decline, "Not now")
         case .why: return nil
+        case .rule(let text, let scope): return (.narrow, "New rule: " + text + (scope == .everywhere ? " everywhere" : ""))
+        case .save: return (.addInfo, "Save")
+        case .name(let name): return (.addInfo, "Save as " + name)
         case .edit(let text):
             let line = text.trimmingCharacters(in: CharacterSet(charactersIn: ".!, "))
             let lower = line.lowercased()

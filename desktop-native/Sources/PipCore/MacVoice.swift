@@ -9,6 +9,18 @@ import Speech
 /// (on-device, volatile and final results), when the US English model is installed on this Mac.
 /// Otherwise `SFSpeechRecognizer` with partial results, on-device when the Mac supports it.
 @MainActor public final class MacVoice: NSObject, LocalVoice, AVSpeechSynthesizerDelegate {
+    // A previous macOS grant is not consent to use voice in this app. This also covers
+    // push-to-talk, teaching and any new capture sites outside the listening pill.
+    private nonisolated static let consentKey = "etiVoiceConsent"
+    private static let instances = NSHashTable<MacVoice>.weakObjects()
+    public static var microphoneEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: consentKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: consentKey)
+            if !newValue { instances.allObjects.forEach { $0.cancel() } }
+        }
+    }
+
     private nonisolated static let language = Locale(identifier: "en-US")
     private let speaker = AVSpeechSynthesizer()
     private var spoken: (AVSpeechUtterance, @MainActor @Sendable () -> Void)?
@@ -30,7 +42,7 @@ import Speech
     public var engineName: String { analyzerSetup == nil ? "SFSpeechRecognizer" : "SpeechAnalyzer" }
 
     private var permitted: Bool {
-        AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        Self.microphoneEnabled && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
             && SFSpeechRecognizer.authorizationStatus() == .authorized
     }
 
@@ -72,7 +84,7 @@ import Speech
 
     /// Both answers are still open, or one is yes and the other open. A no or a restriction: never again.
     public var canAskForAccess: Bool {
-        guard Self.usageTextsPresent else { return false }   // without them macOS ends the app
+        guard Self.microphoneEnabled, Self.usageTextsPresent else { return false }   // without them macOS ends the app
         let speech = SFSpeechRecognizer.authorizationStatus()
         let mic = AVCaptureDevice.authorizationStatus(for: .audio)
         guard [.authorized, .notDetermined].contains(speech), [.authorized, .notDetermined].contains(mic) else { return false }
@@ -83,6 +95,7 @@ import Speech
     private static var waiting: [@MainActor @Sendable () -> Void] = []
 
     public func askForAccess(_ done: @escaping @MainActor @Sendable () -> Void) {
+        guard Self.microphoneEnabled else { done(); return }
         Self.waiting.append(done)
         guard Self.waiting.count == 1 else { return }
         Task { @MainActor in
@@ -95,6 +108,7 @@ import Speech
 
     public override init() {
         super.init()
+        Self.instances.add(self)
         speaker.delegate = self
         #if compiler(>=6.2)
         if #available(macOS 26, *) { lookForAnalyzer() }
@@ -105,14 +119,14 @@ import Speech
     /// The first capture after a grant is a new one, so audio never starts on a permission reply.
     /// Nonisolated: macOS answers on its own queue.
     public nonisolated static func requestAccess() async -> Bool {
-        guard usageTextsPresent, SFSpeechRecognizer(locale: language) != nil else { return false }
+        guard UserDefaults.standard.bool(forKey: consentKey), usageTextsPresent, SFSpeechRecognizer(locale: language) != nil else { return false }
         var speech = SFSpeechRecognizer.authorizationStatus()
         if speech == .notDetermined {
             speech = await withCheckedContinuation { continuation in
                 SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
             }
         }
-        guard speech == .authorized else { return false }
+        guard speech == .authorized, UserDefaults.standard.bool(forKey: consentKey) else { return false }
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: return true
         case .notDetermined: return await AVCaptureDevice.requestAccess(for: .audio)

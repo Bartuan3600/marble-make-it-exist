@@ -2,7 +2,7 @@ import Foundation
 
 /// Speech output never accepts document text, names, amounts or a transcript.
 public enum OfferCue: Equatable, Sendable {
-    case followUp, rows(Int), reviewReady
+    case followUp, rows(Int), reviewReady, confirmRule, saveRoutine
 
     public var phrase: String {
         switch self {
@@ -11,6 +11,8 @@ public enum OfferCue: Equatable, Sendable {
         case .rows(let n) where (2...9).contains(n):
             return "Same for the other \(["two","three","four","five","six","seven","eight","nine"][n - 2])?"
         case .rows: return "More rows are ready for review."
+        case .confirmRule: return "Keep this rule?"
+        case .saveRoutine: return "Save as a routine?"
         case .reviewReady: return "Your work is ready for review."
         }
     }
@@ -54,6 +56,12 @@ struct UtteranceEnd {
         if !Instruction.approvals.contains(where: { $0.hasPrefix(prefix) }) { canApprove = false }
     }
 
+    /// Extend only for a recent word or a level clearly above this capture's noise floor.
+    func stillSpeaking(at now: ContinuousClock.Instant) -> Bool {
+        guard let lastActivity else { return false }
+        return now - lastActivity < Self.unclear
+    }
+
     /// The quiet needed now: nil while nothing was said.
     func ended(at now: ContinuousClock.Instant, for target: ReviewTarget) -> Bool {
         guard let lastActivity, !text.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
@@ -92,7 +100,7 @@ public extension LocalVoice {
 }
 
 /// A push-to-talk note requires release. The optional short window ends on a
-/// final utterance or after five seconds, whichever comes first.
+/// final utterance or after five seconds, extending during speech up to twelve seconds.
 /// Call show(nil) on pause, leaving the task or closing a review.
 @MainActor public final class OfferInput {
     public enum State: Equatable, Sendable { case idle, listening, finishing, unavailable }
@@ -124,6 +132,7 @@ public extension LocalVoice {
     private var current: ReviewTarget?
     private var lastPresented: ReviewTarget?
     private var automatic = false
+    private var listenDeadline: ContinuousClock.Instant?
     private var finalDeadline: ContinuousClock.Instant?
     private var generation: UInt64 = 0
     private var timeout: Task<Void, Never>?
@@ -177,6 +186,15 @@ public extension LocalVoice {
         }
     }
 
+    /// A visible follow-up question on the same review gets its own capture.
+    /// Invalidate the previous callback even when the table ID did not change.
+    public func showPrompt(_ target: ReviewTarget, cue: OfferCue) {
+        guard case .table = target, cue == .confirmRule || cue == .saveRoutine else { return }
+        current = nil
+        lastPresented = nil
+        show(target, cue: cue)
+    }
+
     /// The host captures the target when editing starts. Cancel on the first keystroke.
     public func type(_ text: String, for target: ReviewTarget) {
         guard target == current else { return }
@@ -197,7 +215,9 @@ public extension LocalVoice {
         self.automatic = automatic
         let token = generation
         let seconds = automatic ? 5 : 12
-        let deadline = ContinuousClock.now + .seconds(seconds)
+        let start = now()
+        let hardStop = start + .seconds(12)
+        listenDeadline = start + .seconds(seconds)
         let indicator = Status(state: .listening,
                                listenEndsAt: automatic ? Date().addingTimeInterval(Double(seconds)) : nil,
                                micAvailable: true)
@@ -210,6 +230,7 @@ public extension LocalVoice {
         voice.onPreview = { [weak self] preview in
             guard let self, self.generation == token, self.current == target, self.state == .listening else { return }
             let now = self.now()
+            guard let deadline = self.listenDeadline, now < deadline else { return }
             switch preview {
             case .level(let value):
                 self.status.level = value.isFinite ? min(1, max(0, value)) : 0
@@ -220,6 +241,17 @@ public extension LocalVoice {
                 else { self.utterance.canApprove = false; self.status.heard = nil; return }
                 self.utterance.partial(text, at: now)
                 self.status.heard = text
+            }
+            // Leave enough room for a complete pause after words near the deadline.
+            // Avoid moving a timer on every audio buffer. Never renew a stale capture.
+            if self.automatic, self.generation == token, self.state == .listening,
+               deadline < hardStop, deadline - now < UtteranceEnd.unclear,
+               self.utterance.stillSpeaking(at: now) {
+                let extended = min(now + .seconds(2), hardStop)
+                self.listenDeadline = extended
+                self.expire(after: extended - now)
+                let secondsLeft = Double((extended - now) / .milliseconds(1)) / 1000
+                self.status.listenEndsAt = Date().addingTimeInterval(secondsLeft)
             }
             // The automatic window ends as soon as the person stops talking; the final words then
             // act at once. A held talk key ends only when it is let go.
@@ -233,7 +265,7 @@ public extension LocalVoice {
             var text = text
             if text == nil, case .open = target { text = self.status.heard }
             let valid = self.finalDeadline.map { ContinuousClock.now <= $0 }
-                ?? (automatic && self.state == .listening && ContinuousClock.now <= deadline)
+                ?? (automatic && self.state == .listening && (self.listenDeadline.map { self.now() < $0 } ?? false))
             guard valid, let text, let note = Instruction(text, for: target),
                   note.intent != .approve || (self.utterance.canApprove &&
                       (!automatic || Instruction.handsFreeApprovals.contains(Instruction.answer(text)))) else {
@@ -282,6 +314,7 @@ public extension LocalVoice {
 
     private func resetCapture() {
         automatic = false
+        listenDeadline = nil
         finalDeadline = nil
         generation &+= 1
         timeout?.cancel()

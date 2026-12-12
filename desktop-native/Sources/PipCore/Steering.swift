@@ -22,6 +22,7 @@ public enum ReviewTarget: Equatable, Sendable {
 public struct Instruction: Sendable, Equatable {
     public enum Intent: Equatable, Sendable {
         case why, stop, approve, edit(String)
+        case rule(String, RuleScope), save, name(String)
     }
     public let target: ReviewTarget
     public let intent: Intent
@@ -54,15 +55,52 @@ public struct Instruction: Sendable, Equatable {
             intent = .stop
             return
         }
+        // “Save” approves a reminder, but must never write a row in Numbers.
+        if case .table = target, let routine = Self.routineIntent(line) {
+            intent = routine
+            return
+        }
         if Self.approvals.contains(plain) {
             intent = .approve
             return
         }
         if let prefix = line.range(of: #"^(?:yes|ok|okay)[ ,]+but[ ,]+"#, options: [.regularExpression, .caseInsensitive]) {
             line.removeSubrange(prefix)
+            if case .table = target, let routine = Self.routineIntent(line) {
+                intent = routine
+                return
+            }
         }
         guard !line.isEmpty else { return nil }
         intent = .edit(line)
+    }
+
+    /// Keep the person's spelling. Only an explicit “everywhere” broadens a rule.
+    /// No intent here can approve rows. The host checks the current prompt before saving.
+    static func routineIntent(_ text: String) -> Intent? {
+        let line = text.trimmingCharacters(in: CharacterSet(charactersIn: " .!,"))
+        guard !line.isEmpty, !line.contains("?") else { return nil }
+        let plain = answer(line)
+        if ["save", "save it", "save this", "save routine", "save as routine", "save as a routine",
+            "save this routine", "save this as a routine", "save it as a routine"].contains(plain) {
+            return .save
+        }
+        if let match = line.range(of: #"^(?:save(?: (?:this routine|it|this))? as|(?:name|call)(?: (?:this routine|it|this|the routine))?|(?:save )?(?:this )?routine (?:called|named)) +"#,
+                                  options: [.regularExpression, .caseInsensitive]) {
+            let name = line[match.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: " .!,\"“”"))
+            guard !name.isEmpty, name.count <= 80 else { return nil }
+            return .name(name)
+        }
+        var rule = line
+        var scope = RuleScope.routine
+        if let global = rule.range(of: #"^everywhere[ ,]+|[ ,]+everywhere$"#,
+                                   options: [.regularExpression, .caseInsensitive]) {
+            rule.removeSubrange(global)
+            scope = .everywhere
+        }
+        guard rule.range(of: #"^(?:always|never) +\S"#, options: [.regularExpression, .caseInsensitive]) != nil
+        else { return nil }
+        return .rule(rule, scope)
     }
 }
 
@@ -89,6 +127,7 @@ public extension TableBatch {
         case .why: return .explanation("The completed row for \(run.example) matched one source row and column order.")
         case .approve: return canApproveByVoice(id) ? .approve : .unavailable
         case .stop: return .stale
+        case .rule, .save, .name: return .unavailable // Only the visible routine prompt can handle these.
         case .edit(let text):
             if let limit = AmountLimit(phrase: text) {
                 guard keep(limit) else { return .unavailable }
