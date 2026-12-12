@@ -45,7 +45,7 @@ final class PillMachineTests: XCTestCase {
         XCTAssertNil(face.why)
         XCTAssertFalse(face.demo)
         XCTAssertTrue(face.clickAccepts)
-        XCTAssertTrue(m.keysActive, "keys are registered only while an offer is shown")
+        XCTAssertTrue(m.keysActive)
     }
 
     func testAnOfferPipCannotDoIsNotShown() {
@@ -62,12 +62,16 @@ final class PillMachineTests: XCTestCase {
         XCTAssertEqual(m.phase, .working(offer, step: 1))
         XCTAssertEqual(m.face?.text, "Step 1 of 3")
         XCTAssertEqual(m.face?.accessory, .progress(step: 1, of: 3))
-        XCTAssertFalse(m.keysActive)
+        XCTAssertTrue(m.keysActive)
+        XCTAssertEqual(m.face?.canStop, true)
 
         XCTAssertEqual(m.handle(.feedAnswered(offerID: offer.offerID, Samples.accepted)), [.save(offer)])
         XCTAssertEqual(m.phase, .working(offer, step: 2))
+        XCTAssertTrue(m.keysActive)
         XCTAssertEqual(m.handle(.progress(offerID: offer.offerID, step: 3)), [])
         XCTAssertEqual(m.phase, .working(offer, step: 3))
+        XCTAssertFalse(m.keysActive)
+        XCTAssertEqual(m.face?.canStop, false)
 
         let token = timerToken(m.handle(.saved(offerID: offer.offerID, .saved)), seconds: 30)
         XCTAssertEqual(m.phase, .done("Done: follow-up Mon 14 Dec", undo: offer))

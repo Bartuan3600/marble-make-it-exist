@@ -33,6 +33,15 @@ public final class PillDriver {
 
     public func send(_ event: PillMachine.Event) {
         let before = machine.phase
+        if case .waveOff = event, case .working(let offer, _) = before {
+            stopSaving(offerID: offer.offerID, revision: offer.revision)
+            return
+        }
+        // The first redraw may deliver Stop synchronously. A repeated yes must not reset it.
+        if case .accept = event, case .offer = before {
+            stopRequested = false
+            approvalTime = .now
+        }
         if case .feed(let snapshot) = event, let target = correcting, snapshot?.matches(target) != true {
             correcting = nil
         }
@@ -46,7 +55,7 @@ public final class PillDriver {
 
     /// Stop during native save never claims the result up front. The receipt decides it.
     public func stopSaving(offerID: String, revision: Int) {
-        guard case .working(let offer, _) = machine.phase,
+        guard case .working(let offer, _) = machine.phase, machine.face?.canStop == true,
               offer.offerID == offerID, offer.revision == revision else { return }
         stopRequested = true
     }
@@ -86,7 +95,6 @@ public final class PillDriver {
     private func run(_ effect: PillMachine.Effect) {
         switch effect {
         case .act(let action, let offer):
-            if action == .accept { stopRequested = false; approvalTime = .now }
             Task {
                 // A demo offer does not exist in the feed, so there is nothing to tell the feed.
                 async let hold: Void = sleep(action == .accept ? stepHold : 0)

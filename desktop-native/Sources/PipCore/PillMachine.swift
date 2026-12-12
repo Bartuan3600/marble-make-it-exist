@@ -138,10 +138,11 @@ public struct PillFace: Equatable, Sendable {
     /// A click on the pill means yes.
     public var clickAccepts: Bool
 
-    /// Stop is meaningful only while rows are still pending.
+    /// Once the write is complete the receipt and Undo take over.
     public var canStop: Bool {
-        guard case .progress = accessory, let numbers else { return false }
-        return numbers.remainingCount > 0
+        guard case .progress(let step, let total) = accessory else { return false }
+        if let numbers { return numbers.remainingCount > 0 }
+        return step < total
     }
 
     public init(text: String, accessory: Accessory, mood: Mood, demo: Bool, why: WhyCard? = nil,
@@ -228,10 +229,10 @@ public struct PillMachine: Sendable {
 
     public var isVisible: Bool { phase != .watching }
 
-    /// Global keys are registered only in this state.
+    /// A working offer still accepts the wave-off key as Stop.
     public var keysActive: Bool {
         if case .offer = phase { return true }
-        return false
+        return face?.canStop == true
     }
 
     public var face: PillFace? {

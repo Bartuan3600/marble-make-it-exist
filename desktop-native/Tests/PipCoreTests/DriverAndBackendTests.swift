@@ -49,6 +49,26 @@ final class DriverTests: XCTestCase {
         XCTAssertEqual(book.all.map(\.status), [.undone])
     }
 
+    func testImmediateStopSurvivesASecondAccept() async {
+        let d = driver(answer: Samples.accepted, log: CallLog())
+        d.send(.feed(Samples.snapshot(Samples.current)))
+        d.onChange = { [weak d] previous in
+            if case .offer = previous, case .working(_, 1) = d?.machine.phase {
+                d?.send(.waveOff)
+            }
+        }
+        d.send(.accept)
+        d.send(.accept)
+        await settle(d) {
+            switch $0 {
+            case .failed, .done: return true
+            default: return false
+            }
+        }
+        XCTAssertEqual(d.machine.phase, .failed("Stopped before saving."))
+        XCTAssertEqual(store.createCalls, 0)
+    }
+
     func testStaleAnswerSavesNothing() async {
         let d = driver(answer: .stale, log: CallLog())
         d.send(.feed(Samples.snapshot(Samples.current)))
