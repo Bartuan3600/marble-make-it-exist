@@ -77,6 +77,7 @@ final class OfferInputTests: XCTestCase {
         let run = await batch.prepare()
         let target = ReviewTarget.table(try XCTUnwrap(run?.id))
         try await checkVisiblePromptRecovery(target)
+        try checkModelRecovery(target)
         let mic = FakeVoice()
         let input = OfferInput(voice: mic)
         var notes: [Instruction] = []
@@ -138,6 +139,44 @@ final class OfferInputTests: XCTestCase {
         XCTAssertEqual(Instruction("Save?", for: target)?.intent, .edit("Save?"))
         XCTAssertEqual(Instruction("Save", for: .open(UUID()))?.intent, .approve)
         XCTAssertNil(Instruction("Always skip\nAcme", for: target))
+    }
+
+    @MainActor private func checkModelRecovery(_ target: ReviewTarget) throws {
+        for scenario in ["same", "dismissed", "cancelled", "hidden", "stale", "off", "manual"] {
+            let mic = FakeVoice()
+            let input = OfferInput(voice: mic)
+            input.listenAfterOffers = true
+            input.listenWhileVisible = true
+            input.canResumeListening = { scenario != "hidden" }
+            input.onStatus = { _ in }
+            input.onInstruction = { _ in XCTFail("Stale speech delivered after model switch") }
+            var now = ContinuousClock.now
+            input.now = { now }
+            input.show(target, cue: .rows(2))
+            let old = try XCTUnwrap(mic.completion)
+            now += .seconds(20)
+            mic.lastCaptureFailure = .recognizerFailed
+            old(nil)
+            XCTAssertFalse(mic.active)
+            XCTAssertEqual(input.state, .unavailable)
+            XCTAssertEqual(mic.starts, 1, "An OS failure must not trigger the silent-stream retry loop")
+            mic.lastCaptureFailure = nil
+            switch scenario {
+            case "dismissed": input.show(nil)
+            case "cancelled": input.cancel()
+            case "stale": input.show(.open(UUID()))
+            case "off": input.listenAfterOffers = false
+            case "manual": input.press(); input.cancel()
+            default: break
+            }
+            let starts = mic.starts
+            input.resumeAfterModelReady()
+            input.resumeAfterModelReady()
+            old("Yes")
+            XCTAssertEqual(mic.starts, starts + (scenario == "same" ? 1 : 0), scenario)
+            XCTAssertEqual(mic.active, scenario == "same", scenario)
+            input.show(nil)
+        }
     }
 
     @MainActor private func checkVisiblePromptRecovery(_ target: ReviewTarget) async throws {
@@ -904,6 +943,7 @@ final class OfferInputTests: XCTestCase {
     var utterances = [String]()
     var starts = 0
     var failStarts = 0
+    var lastCaptureFailure: OfferInput.Diagnostic?
     var active = false
     var ends = 0
     var spoken: (@MainActor @Sendable () -> Void)?
