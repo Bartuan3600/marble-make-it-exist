@@ -352,7 +352,7 @@ final class AppModel {
         syncTables()
         opensAtLogin = LoginItem.isOn
 
-        supervisor = BackendSupervisor(paths: paths)
+        supervisor = BackendSupervisor(paths: paths, python: RepoLocator.python(in: Bundle.main.bundleURL))
         supervisor.onChange = { [weak self] in self?.backendChanged() }
         refreshReceipts()
         refreshAccess()
@@ -383,6 +383,11 @@ final class AppModel {
         RepoLocator.find(env: ProcessInfo.processInfo.environment,
                          stored: UserDefaults.standard.string(forKey: RepoLocator.defaultsKey),
                          bundle: Bundle.main.bundleURL)
+    }
+
+    /// True for a normal build: the engine runs from inside the app, so there is no folder to choose.
+    var hasOwnEngine: Bool {
+        repoRoot.map { $0 == RepoLocator.bundled(in: Bundle.main.bundleURL) } ?? false
     }
 
     func startBackend() {
