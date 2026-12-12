@@ -1,6 +1,7 @@
 import SwiftUI
 
 /// Eti's colours and motion in one place, shared by the pill, the dog and the window.
+/// The dog is honey glass. The pill and the cards are white with ink text; what can be pressed is honey.
 /// Palette and timing: Sparsh's desktop/pip.css.
 enum Theme {
     static let honey = rgb(0xF4D36B)
@@ -20,6 +21,17 @@ enum Theme {
     static let rim = LinearGradient(colors: [cream.opacity(0.95), cream.opacity(0.3), bronze.opacity(0.7)],
                                     startPoint: .topLeading, endPoint: .bottomTrailing)
     static let shadow = ink.opacity(0.3)
+
+    // MARK: Pill and card: white, ink text, honey buttons
+
+    /// The white that lies on the glass of the pill and the cards (a drawn layer, like `honeyWash`).
+    /// Nearly opaque, so the surface reads as white over a dark window too and ink text keeps its contrast.
+    static let paperWash = LinearGradient(colors: [cream.opacity(0.96), cream.opacity(0.92)], startPoint: .top, endPoint: .bottom)
+    /// A thin bronze edge and a soft shadow: what keeps a white pill visible on a white window.
+    static let paperEdge = bronze.opacity(0.6)
+    static let paperShadow = ink.opacity(0.22)
+    /// Small or waiting text. Still 5:1 on the white surface.
+    static let quietInk = ink.opacity(0.72)
 
     // MARK: Motion
 

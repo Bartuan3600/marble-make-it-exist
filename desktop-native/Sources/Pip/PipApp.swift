@@ -68,10 +68,10 @@ struct MenuBarMenu: View {
         if model.demoMode {
             Button("Show demo offer") { model.showDemoOffer() }
         }
-        if model.numbersDemo != nil {
-            Button("Play Numbers demo") { model.playNumbersDemo(.filled) }
-            Button("Play Numbers demo: a row fails") { model.playNumbersDemo(.fail) }
-            Button("Play Numbers demo: a row cannot be checked") { model.playNumbersDemo(.unverified) }
+        if let demo = model.routineDemo {
+            Button("Play \(demo.kind.app) demo") { model.playRoutineDemo(.filled) }
+            Button("Play \(demo.kind.app) demo: one fails") { model.playRoutineDemo(.fail) }
+            Button("Play \(demo.kind.app) demo: one cannot be checked") { model.playRoutineDemo(.unverified) }
         }
         Divider()
         Button("Open Etc.") {

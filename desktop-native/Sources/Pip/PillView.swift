@@ -27,7 +27,7 @@ final class PillScene {
 
 /// Sizes from the design files (Main.dc.html, Motion.dc.html). Colours and timing: Theme.
 enum PillMetrics {
-    /// Room for the dog, the widest pill and the tallest card (why lines, five rows, "+2 more").
+    /// Room for the dog, the widest pill and the tallest card (three items with their values, the why lines).
     static let panelSize = CGSize(width: 560, height: 360)
     static let dogSize: CGFloat = 84
     static let dogRest: CGFloat = 26      // translateY while visible: ear tips level with the pill's top, chin below the edge
@@ -65,11 +65,12 @@ struct PillRootView: View {
             Color.clear
             HStack(alignment: .bottom, spacing: PillMetrics.gap) {
                 dog
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 12) {
                     if let face = scene.face, scene.pillOpen {
-                        if let numbers = face.numbers {
-                            // Numbers: the rows are always there with the pill; the why lines open inside this card.
-                            NumbersCardView(numbers: numbers, why: face.why, proposes: face.proposes, runs: face.runs,
+                        if let routine = face.card {
+                            // A routine with two or more items: what Eti will touch stays with the pill.
+                            // The why lines open inside this card (for one item they bring the card).
+                            RoutineCardView(routine: routine, why: face.why, proposes: face.proposes, runs: face.runs,
                                             solid: solid, strong: contrast == .increased)
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scene.cardFrame = $0 }
                                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
@@ -86,9 +87,9 @@ struct PillRootView: View {
             .padding(.leading, PillMetrics.dogLeft)
         }
         .frame(width: PillMetrics.panelSize.width, height: PillMetrics.panelSize.height)
-        .environment(\.colorScheme, .light)   // honey glass and ink text look the same in Light and Dark Mode
+        .environment(\.colorScheme, .light)   // white surface and ink text look the same in Light and Dark Mode
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.why)
-        .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.numbers?.rows.count)
+        .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.card?.items.count)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.pillOpen)
     }
 
@@ -135,7 +136,7 @@ struct PillRootView: View {
         let width = open ? max(PillMetrics.closedWidth, contentWidth) : PillMetrics.closedWidth
         return ZStack(alignment: .leading) {
             if let face = scene.face {
-                PillLabel(face: face, scene: scene, solid: solid, strong: contrast == .increased)
+                PillLabel(face: face, scene: scene, strong: contrast == .increased)
                     .fixedSize()
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
                     .id(Self.labelID(face))
@@ -168,7 +169,8 @@ struct PillRootView: View {
     }
 }
 
-/// Honey Liquid Glass, or solid honey when macOS is set to reduce transparency or increase contrast.
+/// The white surface of the pill and the cards: white on Liquid Glass, or plain white with an ink
+/// outline when macOS is set to reduce transparency or increase contrast.
 struct PillSurface<S: Shape>: ViewModifier {
     var solid: Bool
     var strong: Bool
@@ -177,28 +179,25 @@ struct PillSurface<S: Shape>: ViewModifier {
     func body(content: Content) -> some View {
         if solid {
             content
-                .background(Theme.honey, in: shape)
+                .background(Theme.cream, in: shape)
                 .overlay(shape.stroke(Theme.ink.opacity(strong ? 1 : 0.4), lineWidth: strong ? 2 : 1))
                 .shadow(color: .black.opacity(0.22), radius: 12, y: 6)
         } else {
-            // Honey on real Liquid Glass, with a soft highlight at the top and a thin rim light.
+            // White on real Liquid Glass. The bronze edge and the soft shadow hold it on a white window.
             content
                 .background {
-                    shape.fill(Theme.honeyWash).shadow(color: Theme.shadow, radius: 8, y: 4)
-                    shape.fill(LinearGradient(colors: [.white.opacity(0.4), .white.opacity(0)], startPoint: .top,
-                                              endPoint: .center))
-                    shape.stroke(Theme.rim, lineWidth: 1)
+                    shape.fill(Theme.paperWash).shadow(color: Theme.paperShadow, radius: 10, y: 4)
+                    shape.stroke(Theme.paperEdge, lineWidth: 1)
                 }
                 .glassEffect(Theme.glass, in: shape)
         }
     }
 }
 
-/// One line and one accessory: the key hint, the progress bar (with Stop), or Undo.
+/// One line and one accessory: the key hint, the progress bar or Stop, or Undo.
 struct PillLabel: View {
     let face: PillLook
     let scene: PillScene
-    var solid: Bool
     var strong: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -221,7 +220,7 @@ struct PillLabel: View {
                     .foregroundStyle(ink)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
-                    .modifier(Chip(solid: solid, strong: strong))
+                    .modifier(Chip(strong: strong, edged: false))   // a tag, not something to press
                     .accessibilityLabel("This is a demo offer")
             }
             switch face.accessory {
@@ -233,7 +232,7 @@ struct PillLabel: View {
                     .foregroundStyle(ink)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .modifier(Chip(solid: solid, strong: strong))
+                    .modifier(Chip(strong: strong))
                     .accessibilityHidden(true)
                 Button(action: scene.onWaveOff) {
                     Image(systemName: "xmark")
@@ -247,14 +246,17 @@ struct PillLabel: View {
                 .accessibilityHint(PillKey.waveOff.spoken)
                 .padding(.leading, -6)
             case .progress(let step, let of, let stop):
-                ZStack(alignment: .leading) {
-                    Capsule().fill(ink.opacity(0.2))
-                    Capsule().fill(ink).frame(width: 40 * CGFloat(min(step, max(1, of))) / CGFloat(max(1, of)))
+                // A routine says how far it is in words, and its card ticks the items off: no bar on top of that.
+                if face.routine == nil {
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(ink.opacity(0.2))
+                        Capsule().fill(ink).frame(width: 40 * CGFloat(min(step, max(1, of))) / CGFloat(max(1, of)))
+                    }
+                    .frame(width: 40, height: 4)
+                    .padding(.trailing, stop ? 0 : 8)
+                    .animation(.linear(duration: 0.3), value: step)
+                    .accessibilityHidden(true)
                 }
-                .frame(width: 40, height: 4)
-                .padding(.trailing, stop ? 0 : 8)
-                .animation(.linear(duration: 0.3), value: step)
-                .accessibilityHidden(true)
                 if stop {
                     // The same chip as the yes key, but a button: a click or the wave-off key stops the run.
                     Button(action: scene.onWaveOff) {
@@ -263,21 +265,21 @@ struct PillLabel: View {
                             .foregroundStyle(ink)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .modifier(Chip(solid: solid, strong: strong))
+                            .modifier(Chip(strong: strong))
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Stop")
-                    .accessibilityHint("\(PillKey.waveOff.spoken) stops. Rows that are written stay until you undo them.")
+                    .accessibilityHint("\(PillKey.waveOff.spoken) stops. What is already done stays until you undo it.")
                 }
             case .undo:
                 Button(action: scene.onUndo) {
                     Text("Undo")
                         .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(Theme.cream)
+                        .foregroundStyle(ink)
                         .padding(.horizontal, 14)
-                        .frame(height: 32)
-                        .background(ink, in: Capsule())
+                        .frame(height: 30)
+                        .modifier(Chip(strong: strong))
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -290,14 +292,15 @@ struct PillLabel: View {
     }
 }
 
-/// The key cap and the Demo tag: a slightly darker, bronze layer on the honey glass.
+/// Honey on the white pill: the key caps, Stop, Undo and the Demo tag. Ink on honey is 9:1.
+/// `edged`: a bronze outline, for what can be pressed (honey alone is too close to white to show a shape).
 struct Chip: ViewModifier {
-    var solid: Bool
     var strong: Bool
+    var edged = true
 
     func body(content: Content) -> some View {
-        content.background(Theme.bronze.opacity(solid ? 0.3 : 0.38), in: Capsule())
-            .overlay(Capsule().stroke(strong ? Theme.ink : Theme.cream.opacity(0.55), lineWidth: strong ? 1 : 0.6))
+        content.background(Theme.honey, in: Capsule())
+            .overlay(Capsule().stroke(strong ? Theme.ink : Theme.bronze, lineWidth: 1).opacity(edged || strong ? 1 : 0))
     }
 }
 

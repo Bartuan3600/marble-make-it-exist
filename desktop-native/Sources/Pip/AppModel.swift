@@ -56,8 +56,8 @@ final class AppModel {
     var watchedApps: String
 
     let demoMode: Bool
-    /// `--demo-numbers`: the Numbers scene with made-up rows (NumbersDemo.swift). nil without the flag.
-    let numbersDemo: NumbersDemo?
+    /// `--demo-numbers` / `--demo-routine=…`: one routine with made-up items (RoutineDemo.swift). nil without a flag.
+    let routineDemo: RoutineDemo?
     let paths = AppPaths()
     let today: String?   // PIP_TODAY passed through to the server, if set
 
@@ -80,7 +80,7 @@ final class AppModel {
         watching = defaults.bool(forKey: "watching")
         watchedApps = defaults.string(forKey: "watchedApps") ?? BackendPlan.defaultApps
         demoMode = CommandLine.arguments.contains("--demo-offer")
-        numbersDemo = NumbersDemo.Script(arguments: CommandLine.arguments).map(NumbersDemo.init)
+        routineDemo = RoutineDemo.Script(arguments: CommandLine.arguments).map(RoutineDemo.init)
         today = BackendPlan.cleanToday(ProcessInfo.processInfo.environment["PIP_TODAY"])
     }
 
@@ -92,7 +92,7 @@ final class AppModel {
         umask(0o077)                              // everything the app and its children create is private
         try? paths.prepare()
         Log.open(paths)
-        Log.write("start demo=\(demoMode) numbers-demo=\(numbersDemo != nil) today=\(today ?? "-")")
+        Log.write("start demo=\(demoMode) routine-demo=\(routineDemo?.kind.rawValue ?? "-") today=\(today ?? "-")")
 
         book = ReceiptBook(url: paths.receipts)
         receiptsProblem = book.loadProblem
@@ -103,27 +103,27 @@ final class AppModel {
         }
         driver.onChange = { [weak self] before in self?.pillChanged(from: before) }
         driver.onReceipt = { [weak self] in self?.refreshReceipts() }
-        // While the Numbers demo is on screen, the pill's buttons and keys belong to it.
+        // While the routine demo is on screen, the pill's buttons and keys belong to it.
         pill.scene.onAccept = { [weak self] in
             guard let self else { return }
-            if let demo = self.numbersOnScreen { demo.accept() } else { self.driver.send(.accept) }
+            if let demo = self.routineOnScreen { demo.accept() } else { self.driver.send(.accept) }
         }
         pill.scene.onWaveOff = { [weak self] in
             guard let self else { return }
-            if let demo = self.numbersOnScreen { demo.waveOff() } else { self.driver.send(.waveOff) }
+            if let demo = self.routineOnScreen { demo.waveOff() } else { self.driver.send(.waveOff) }
         }
         pill.scene.onUndo = { [weak self] in
             guard let self else { return }
-            if let demo = self.numbersOnScreen { demo.undo() } else { self.driver.send(.undo) }
+            if let demo = self.routineOnScreen { demo.undo() } else { self.driver.send(.undo) }
         }
         pill.onHover = { [weak self] inside in
             guard let self else { return }
-            if let demo = self.numbersOnScreen { demo.hover(inside) } else { self.driver.send(.hover(inside)) }
+            if let demo = self.routineOnScreen { demo.hover(inside) } else { self.driver.send(.hover(inside)) }
         }
         hotKeys.onKey = { [weak self] key, pressed in
             guard pressed, let self else { return }
             Log.write("key \(key)")
-            if let demo = self.numbersOnScreen {
+            if let demo = self.routineOnScreen {
                 switch key {
                 case .yes: demo.accept()
                 case .waveOff: demo.waveOff()
@@ -137,7 +137,7 @@ final class AppModel {
             case .why: self.driver.send(.toggleWhy)
             }
         }
-        numbersDemo?.onChange = { [weak self] look, nod in self?.numbersChanged(look, nod: nod) }
+        routineDemo?.onChange = { [weak self] look, nod in self?.routineChanged(look, nod: nod) }
 
         supervisor = BackendSupervisor(paths: paths)
         supervisor.onChange = { [weak self] in self?.backendChanged() }
@@ -148,8 +148,8 @@ final class AppModel {
         if demoMode {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.showDemoOffer() }
         }
-        if numbersDemo != nil {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.playNumbersDemo() }
+        if routineDemo != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.playRoutineDemo() }
         }
     }
 
@@ -244,9 +244,9 @@ final class AppModel {
 
     // MARK: Pill
 
-    /// The Numbers demo, while it has something on screen.
-    private var numbersOnScreen: NumbersDemo? {
-        numbersDemo?.isOnScreen == true ? numbersDemo : nil
+    /// The routine demo, while it has something on screen.
+    private var routineOnScreen: RoutineDemo? {
+        routineDemo?.isOnScreen == true ? routineDemo : nil
     }
 
     private func pillChanged(from before: PillMachine.Phase) {
@@ -254,8 +254,8 @@ final class AppModel {
         let look = machine.face.map(PillLook.init)
         guard machine.phase != before || pill.scene.face != look else { return }
         if machine.phase != before { Log.write("pill \(Self.name(machine.phase))") }
-        // The Numbers demo keeps the pill until it is over; then the machine's state is drawn again.
-        guard numbersOnScreen == nil else { return }
+        // The routine demo keeps the pill until it is over; then the machine's state is drawn again.
+        guard routineOnScreen == nil else { return }
 
         var nod = false
         if case .offer = before, case .working = machine.phase { nod = true }
@@ -284,8 +284,8 @@ final class AppModel {
 
     private func announceOffer(_ look: PillLook) {
         var words = (look.demo ? "Eti, demo offer: " : "Eti: ") + look.text
-        if let numbers = look.numbers {
-            words += " \(numbers.remainingCount == 1 ? "1 row" : "\(numbers.remainingCount) rows") in \(numbers.destination)."
+        if let routine = look.routine {
+            words += " \(routine.remainingCount == 1 ? "1 item" : "\(routine.remainingCount) items"), into \(routine.destination)."
         }
         announce(words + " \(PillKey.yes.spoken) for yes, \(PillKey.waveOff.spoken) to send Eti away.")
     }
@@ -297,22 +297,22 @@ final class AppModel {
         ])
     }
 
-    // MARK: Numbers demo
+    // MARK: Routine demo
 
-    /// `--demo-numbers`: plays the Numbers scene with made-up rows. Nothing is written anywhere.
+    /// The demo flags: plays one routine with made-up items. Nothing is written anywhere.
     /// `outcome` nil: the one from the launch flag.
-    func playNumbersDemo(_ outcome: NumbersDemo.Outcome? = nil) {
-        guard let numbersDemo, !numbersDemo.isOnScreen, !driver.machine.isVisible else { return }
-        numbersDemo.play(outcome)
+    func playRoutineDemo(_ outcome: RoutineDemo.Outcome? = nil) {
+        guard let routineDemo, !routineDemo.isOnScreen, !driver.machine.isVisible else { return }
+        routineDemo.play(outcome)
     }
 
-    @ObservationIgnored private var numbersStage = NumbersDemo.Stage.off
+    @ObservationIgnored private var routineStage = RoutineDemo.Stage.off
 
-    private func numbersChanged(_ look: PillLook?, nod: Bool) {
-        guard let numbersDemo else { return }
-        let before = numbersStage
-        numbersStage = numbersDemo.stage
-        if numbersStage != before { Log.write("numbers demo \(numbersStage)") }
+    private func routineChanged(_ look: PillLook?, nod: Bool) {
+        guard let routineDemo else { return }
+        let before = routineStage
+        routineStage = routineDemo.stage
+        if routineStage != before { Log.write("routine demo \(routineStage)") }
         guard let look else {
             // Over: back to whatever the real machine shows (usually nothing).
             pill.show(driver.machine.face.map(PillLook.init), nod: false)
@@ -320,11 +320,11 @@ final class AppModel {
             return
         }
         pill.show(look, nod: nod)
-        setKeys(numbersDemo.wantsKeys)
-        guard numbersStage != before else { return }
-        switch numbersStage {
+        setKeys(routineDemo.wantsKeys)
+        guard routineStage != before else { return }
+        switch routineStage {
         case .offer: announceOffer(look)
-        case .working(let row): if row == 1 { announce("\(look.text). \(PillKey.waveOff.spoken) stops.") }
+        case .working(let item): if item == 1 { announce("\(look.text). \(PillKey.waveOff.spoken) stops.") }
         default: announce(look.text)
         }
     }

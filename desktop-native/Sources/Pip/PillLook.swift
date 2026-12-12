@@ -1,10 +1,10 @@
 import PipCore
 import SwiftUI
 
-/// What the pill view draws: PipCore's `PillFace`, plus the Numbers rows and the Stop control.
+/// What the pill view draws: PipCore's `PillFace`, plus the routine card and the Stop control.
 ///
-/// PREVIEW: PipCore has no `PillFace.numbers` yet. Until it lands, `NumbersFace` below is a local
-/// copy of that shape and only `--demo-numbers` fills it (NumbersDemo.swift). When PipCore has it,
+/// PREVIEW: PipCore has no `PillFace.routine` yet. Until it lands, `RoutineFace` below is a local
+/// copy of that shape and only the demo flags fill it (RoutineDemo.swift). When PipCore has it,
 /// map it in `init(_ face:)` and delete what is marked PREVIEW. The views do not change.
 struct PillLook: Equatable {
     enum Accessory: Equatable {
@@ -23,17 +23,17 @@ struct PillLook: Equatable {
     var why: WhyLook?
     /// A click on the pill means yes.
     var clickAccepts: Bool
-    var numbers: NumbersFace?
+    var routine: RoutineFace?
 
     init(text: String, accessory: Accessory, dog: DogState, demo: Bool, why: WhyLook? = nil,
-         clickAccepts: Bool = false, numbers: NumbersFace? = nil) {
+         clickAccepts: Bool = false, routine: RoutineFace? = nil) {
         self.text = text
         self.accessory = accessory
         self.dog = dog
         self.demo = demo
         self.why = why
         self.clickAccepts = clickAccepts
-        self.numbers = numbers
+        self.routine = routine
     }
 
     init(_ face: PillFace) {
@@ -48,16 +48,23 @@ struct PillLook: Equatable {
         demo = face.demo
         why = face.why.map { WhyLook(what: $0.what, reason: $0.reason, source: $0.source) }
         clickAccepts = face.clickAccepts
-        numbers = nil   // PREVIEW: becomes `face.numbers` once PipCore carries it
+        routine = nil   // PREVIEW: becomes `face.routine` once PipCore carries it
     }
 
-    /// The rows are a proposal: nothing is written yet, the card shows the exact cells and values.
+    /// The items are a proposal: nothing is written yet.
     var proposes: Bool {
         if case .key = accessory { return true }
         return false
     }
 
-    /// Rows are being written right now.
+    /// The card says what Eti will touch: where, and the items' names. With one item the pill
+    /// says it all, so the card stays away until the why lines are open (they open inside it).
+    var card: RoutineFace? {
+        guard let routine, routine.items.count >= 2 || why != nil else { return nil }
+        return routine
+    }
+
+    /// Items are being written right now.
     var runs: Bool {
         if case .progress = accessory { return true }
         return false
@@ -71,32 +78,32 @@ struct WhyLook: Equatable {
     var source: String
 }
 
-/// PREVIEW copy of the planned `PillFace.numbers`: where the rows go and how far each one is.
-struct NumbersFace: Equatable {
-    enum RowState: Equatable {
+/// PREVIEW copy of the planned `PillFace.routine`: where a routine's work goes and how far each
+/// item is. The same shape for every routine: rows in Numbers, reminders, calendar events, mail drafts.
+struct RoutineFace: Equatable {
+    enum ItemState: Equatable {
         case pending
-        /// The values are in the table, but not read back yet.
+        /// It is in the app, but not read back yet.
         case written
         /// Read back and equal to what was proposed. Only these count as progress.
         case verified
         case failed
     }
 
-    struct Row: Equatable, Identifiable {
-        var caseID: String
+    struct Item: Equatable, Identifiable {
+        var id: String
+        /// The item's name, e.g. "INV-205 Larkspur Tea". The only thing the card shows by default.
         var label: String
-        /// The cells of this row, e.g. "A6:D6".
-        var range: String
-        /// The proposed value per cell, in the order of the range.
-        var values: [String]
-        var state = RowState.pending
-
-        var id: String { caseID + " " + range }
+        /// The exact values, e.g. "€1,240.00 · 14 Dec · A6:D6". Drawn only while the why lines are open.
+        var detail: String
+        var state = ItemState.pending
     }
 
-    /// Document, table and cells, e.g. "Invoice log · Invoices · A6:D8".
+    /// App and place, e.g. "Numbers · Invoice log" or "Reminders · Follow-ups".
     var destination: String
-    var rows: [Row]
+    /// The exact spot inside that place, e.g. "Invoices · A6:D8". May be empty. Drawn with the details.
+    var destinationDetail = ""
+    var items: [Item]
     var remainingCount: Int
     var learnedFrom: [String]
     var verifiedRunCount: Int?

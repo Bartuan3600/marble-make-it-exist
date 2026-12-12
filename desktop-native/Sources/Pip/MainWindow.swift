@@ -137,9 +137,9 @@ struct TodayView: View {
                     QuietButton(title: "Show it") { model.showDemoOffer() }
                 }
             }
-            if model.numbersDemo != nil {
-                Line(label: "Numbers demo", detail: "Made-up rows. Nothing is written to any table.") {
-                    QuietButton(title: "Play it") { model.playNumbersDemo() }
+            if let demo = model.routineDemo {
+                Line(label: "\(demo.kind.app) demo", detail: "Made-up items. Nothing is written anywhere.") {
+                    QuietButton(title: "Play it") { model.playRoutineDemo() }
                 }
             }
         }

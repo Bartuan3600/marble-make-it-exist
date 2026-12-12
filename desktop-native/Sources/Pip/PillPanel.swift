@@ -136,7 +136,7 @@ final class PillController {
                                       canReadFocus: FrontApp.canReadFocus)
         let group = PillPlacement.groupRect(slot, area: area, bottom: bottom)
         let size = PillMetrics.panelSize
-        // The slot is sized for a short pill. A long line or the Numbers card is wider, so the
+        // The slot is sized for a short pill. A long line or a card is wider, so the
         // panel moves in far enough that nothing of it is cut off at the screen's edge.
         let x = max(area.minX, min(group.minX - PillMetrics.dogLeft, area.maxX - size.width))
         panel.setFrame(CGRect(x: x, y: bottom, width: size.width, height: size.height), display: true)
@@ -175,7 +175,7 @@ final class PillController {
                                   width: frame.width, height: frame.height)
             return onScreen.insetBy(dx: -3, dy: -3).contains(mouse)
         }
-        if scene.face?.why == nil, scene.face?.numbers == nil { scene.cardFrame = .zero }
+        if scene.face?.why == nil, scene.face?.card == nil { scene.cardFrame = .zero }
         panel.ignoresMouseEvents = !inside
         if inside != lastHover {
             lastHover = inside
