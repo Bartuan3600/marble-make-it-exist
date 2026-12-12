@@ -81,7 +81,8 @@ The watcher, app controls and Mac permissions must all be connected for a live r
 
 1. Use a test account with an empty default Reminders list and only the fictional
    mail visible. Run `sh desktop-native/build.sh`, then
-   `open -n --env PIP_TODAY=2026-12-12 desktop-native/dist/Pip.app`.
+   `open -n --env PIP_TODAY=2026-12-12 desktop-native/dist/Etc.app`.
+   The display name is `Etc.`. Existing executable and support folder names remain `Pip`.
    Keep the checkout with the app. It launches `/usr/bin/python3` from that checkout.
 2. Allow Accessibility for the signed app if needed. The default watcher reads text
    from Mail using Accessibility. Screenshots are off. Pause Watching to stop it.

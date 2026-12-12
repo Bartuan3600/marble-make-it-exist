@@ -65,11 +65,11 @@ public enum ActionMessage {
     public static func accessOff(_ app: String) -> String { "\(app) access is off. Nothing was saved." }
     public static func noPlace(_ app: String) -> String { "\(app) has no default list. Nothing was saved." }
     public static func notSaved(_ app: String) -> String { "\(app) did not take it. Nothing was saved." }
-    public static func notVerified(_ app: String) -> String { "Pip could not check it. Look in \(app)." }
+    public static func notVerified(_ app: String) -> String { "Etc. could not check it. Look in \(app)." }
     public static func notDeleted(_ app: String) -> String { "\(app) did not remove it. It is still there." }
     public static func gone(_ app: String) -> String { "It was already gone from \(app)." }
-    public static let cannotDo = "Pip cannot do this one yet. Nothing was saved."
-    public static let receiptFailed = "Pip could not write its receipt. Nothing was saved."
+    public static let cannotDo = "Etc. cannot do this one yet. Nothing was saved."
+    public static let receiptFailed = "Etc. could not write its receipt. Nothing was saved."
     public static let wasUndone = "This one was undone before. Nothing was saved."
     public static let edited = "You changed it, so I left it."
     public static let nothingToUndo = "There is nothing to undo here."
@@ -112,7 +112,7 @@ public actor ActionService {
               stopped: @Sendable () async -> Bool,
                      progress: (@Sendable (Int) async -> Void)? = nil) async -> SaveOutcome {
         let app = target.appName
-        guard !busy else { return .failed("Pip is still checking the last change.") }
+        guard !busy else { return .failed("Etc. is still checking the last change.") }
         busy = true
         defer { busy = false }
 
@@ -189,7 +189,7 @@ public actor ActionService {
     }
 
     public func undo(proposalID: String) async -> UndoResult {
-        guard !busy else { return .failed("Pip is still checking the last change.") }
+        guard !busy else { return .failed("Etc. is still checking the last change.") }
         busy = true
         defer { busy = false }
         let app = target.appName

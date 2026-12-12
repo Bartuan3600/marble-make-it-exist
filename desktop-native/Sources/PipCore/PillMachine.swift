@@ -289,7 +289,7 @@ public struct PillMachine: Sendable {
             guard case .working(let o, 1) = phase, o.offerID == id else { return [] }
             if answer == .stale { return fail("That offer ended. Nothing was saved.") }
             guard answer.authorizes(o) else {
-                return fail("Pip could not confirm the offer. Nothing was saved.")
+                return fail("Etc. could not confirm the offer. Nothing was saved.")
             }
             phase = .working(o, step: 2)
             return [.save(o)]

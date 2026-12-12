@@ -60,7 +60,7 @@ public final class BackendSupervisor {
         do {
             try paths.prepare()
         } catch {
-            status = .failed("Pip could not create its data folder.")
+            status = .failed("Etc. could not create its data folder.")
             return
         }
         let apps = BackendPlan.cleanApps(apps)
@@ -115,7 +115,7 @@ public final class BackendSupervisor {
             guard generation == run else { return }
             guard local == true else {   // local decisions only, or nothing
                 stopServer()
-                status = .failed("The local brain is not in local-only mode, so Pip stopped it.")
+                status = .failed("The local brain is not in local-only mode, so Etc. stopped it.")
                 return
             }
         }
@@ -130,7 +130,7 @@ public final class BackendSupervisor {
         guard generation == run else { return }
         guard ready, server?.isRunning == true else {
             stopServer()
-            status = .failed("Pip needs a local backend with verified Reminders.")
+            status = .failed("Etc. needs a local backend with verified Reminders.")
             return
         }
         Self.reminderAPI = bridge

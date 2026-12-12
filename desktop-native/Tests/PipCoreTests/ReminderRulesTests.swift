@@ -150,7 +150,7 @@ final class ReminderRulesTests: XCTestCase {
             reset()
             store.mangle = mangle
             let outcome = await service.save(offer: offer, forwarded: true)
-            XCTAssertEqual(outcome, .failed("Pip could not check it. Look in Reminders."), name)
+            XCTAssertEqual(outcome, .failed("Etc. could not check it. Look in Reminders."), name)
             XCTAssertEqual(book.find(proposalID: "prop-1")?.status, .failed, name)
         }
     }
@@ -158,7 +158,7 @@ final class ReminderRulesTests: XCTestCase {
     func testReadBackFindsNothingIsAFailure() async throws {
         store.hideOnFetch = true
         let outcome = await service.save(offer: offer, forwarded: true)
-        XCTAssertEqual(outcome, .failed("Pip could not check it. Look in Reminders."))
+        XCTAssertEqual(outcome, .failed("Etc. could not check it. Look in Reminders."))
         XCTAssertEqual(book.find(proposalID: "prop-1")?.status, .failed)
         // A later retry checks the same item again; it never creates a second one.
         store.hideOnFetch = false
@@ -309,7 +309,7 @@ final class ReminderRulesTests: XCTestCase {
         _ = store.plant(title: "Follow up INV-204", due: day, listID: "list-1", createdAt: now)
         _ = store.plant(title: "Follow up INV-204", due: day, listID: "list-1", createdAt: now)
         let outcome = await service.save(offer: offer, forwarded: true)
-        XCTAssertEqual(outcome, .failed("Pip could not check it. Look in Reminders."))
+        XCTAssertEqual(outcome, .failed("Etc. could not check it. Look in Reminders."))
         XCTAssertEqual(store.createCalls, 0)
     }
 

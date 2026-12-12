@@ -1,4 +1,5 @@
 """Replay fictional messages through the watcher and API. No Mail, EventKit or desktop access."""
+import plistlib
 import sys
 import unittest
 from email import policy
@@ -11,6 +12,18 @@ from backend.tests import test_native_reminders as native
 from backend.tests.test_watch import Desk, FakeClock, drive, make_watcher, pause_after_typing
 from backend.watch.core import HttpPoster
 from backend.watch.offers import FeedServer, OfferBoard, reminder_approval
+
+
+class BundleMetadata(unittest.TestCase):
+    def test_display_name_and_stable_runtime(self):
+        info = plistlib.loads((HERE / "Resources/Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleDisplayName"], "Etc.")
+        self.assertEqual(info["CFBundleName"], "Etc.")
+        self.assertEqual(info["CFBundleExecutable"], "Pip")
+        self.assertEqual(info["CFBundleIdentifier"], "dev.pip.native")
+        build = (HERE / "build.sh").read_text(encoding="utf-8")
+        self.assertIn("dist/Etc.app", build)
+        self.assertIn("Resources/Info.plist", build)
 
 
 class MailReplay(unittest.TestCase):

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds Pip in release mode and assembles desktop-native/dist/Pip.app.
+# Builds Etc. in release mode and assembles desktop-native/dist/Etc.app.
 #   sh desktop-native/build.sh
 # Signing: the first "Apple Development" identity in the keychain if there is one (the signature
 # then stays the same across rebuilds, so macOS keeps the Reminders and Accessibility grants);
@@ -10,11 +10,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
 
 if [ "$(uname -s)" != "Darwin" ]; then
-    echo "build.sh: Pip is a macOS app; this machine is $(uname -s)." >&2
+    echo "build.sh: Etc. requires macOS. This machine runs $(uname -s)." >&2
     exit 1
 fi
 
-app="$here/dist/Pip.app"
+app="$here/dist/Etc.app"
 bundle_id="dev.pip.native"
 
 swift build -c release --product Pip
@@ -31,7 +31,7 @@ mkdir -p "$iconset"
 if "$app/Contents/MacOS/Pip" --write-icon "$iconset" && iconutil -c icns "$iconset" -o "$app/Contents/Resources/Pip.icns"; then
     :
 else
-    echo "build.sh: warning: the app icon could not be made; Pip gets the generic icon." >&2
+    echo "build.sh: warning: Etc. will use the default icon." >&2
 fi
 rm -rf "$(dirname "$iconset")"
 

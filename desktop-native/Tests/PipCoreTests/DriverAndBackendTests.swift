@@ -120,7 +120,7 @@ actor CallLog {
 final class BackendTests: XCTestCase {
     func testCheckOutputParsing() {
         XCTAssertEqual(PermissionCheck.parse(Samples.checkAllowed),
-                       PermissionCheck(accessibility: true, responsibleApp: "/Users/someone/Projects/repo/desktop-native/dist/Pip.app"))
+                       PermissionCheck(accessibility: true, responsibleApp: "/Users/someone/Projects/repo/desktop-native/dist/Etc.app"))
         XCTAssertEqual(PermissionCheck.parse(Samples.checkDenied).accessibility, false)
         XCTAssertNil(PermissionCheck.parse("").accessibility, "no line: Pip does not know, and does not assume yes")
         XCTAssertNil(PermissionCheck.parse("Traceback (most recent call last):").accessibility)
@@ -164,12 +164,12 @@ final class BackendTests: XCTestCase {
         let fm = FileManager.default
         try fm.createDirectory(at: root.appendingPathComponent("backend/api"), withIntermediateDirectories: true)
         try fm.createDirectory(at: root.appendingPathComponent("backend/watch"), withIntermediateDirectories: true)
-        try fm.createDirectory(at: root.appendingPathComponent("desktop-native/dist/Pip.app"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: root.appendingPathComponent("desktop-native/dist/Etc.app"), withIntermediateDirectories: true)
         fm.createFile(atPath: root.appendingPathComponent("backend/api/server.py").path, contents: nil)
         fm.createFile(atPath: root.appendingPathComponent("backend/watch/__main__.py").path, contents: nil)
-        let bundle = root.appendingPathComponent("desktop-native/dist/Pip.app")
+        let bundle = root.appendingPathComponent("desktop-native/dist/Etc.app")
         XCTAssertEqual(RepoLocator.find(env: [:], stored: nil, bundle: bundle)?.path, root.path)
-        let elsewhere = URL(fileURLWithPath: "/Applications/Pip.app")
+        let elsewhere = URL(fileURLWithPath: "/Applications/Etc.app")
         XCTAssertNil(RepoLocator.find(env: [:], stored: nil, bundle: elsewhere))
         XCTAssertEqual(RepoLocator.find(env: ["PIP_REPO_ROOT": root.path], stored: nil, bundle: elsewhere)?.path, root.path)
         XCTAssertEqual(RepoLocator.find(env: [:], stored: root.path, bundle: elsewhere)?.path, root.path)

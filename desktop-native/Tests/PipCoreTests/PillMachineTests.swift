@@ -121,7 +121,7 @@ final class PillMachineTests: XCTestCase {
         _ = m.handle(.accept)
         let effects = m.handle(.feedAnswered(offerID: offer.offerID, .unknown("timeout")))
         XCTAssertFalse(effects.contains(.save(offer)))
-        XCTAssertEqual(m.phase, .failed("Pip could not confirm the offer. Nothing was saved."))
+        XCTAssertEqual(m.phase, .failed("Etc. could not confirm the offer. Nothing was saved."))
     }
 
     func testSaveFailureIsShownAsFailureNeverAsDone() {

@@ -34,17 +34,17 @@ enum Samples {
 
     /// `python3 -m backend.watch --check` (backend/watch/macos.py check_report), both ways.
     static let checkAllowed = """
-    Responsible app (pid 39591): /Users/someone/Projects/repo/desktop-native/dist/Pip.app
+    Responsible app (pid 39591): /Users/someone/Projects/repo/desktop-native/dist/Etc.app
     Accessibility:    usable
     Screen Recording: usable
     Note: macOS checks the app above, which may be a helper (e.g. an inner lowercase claude.app), not the outer app you clicked. Enable exactly this one.
     Restart that app after changing a permission.
     """
     static let checkDenied = """
-    Responsible app (pid 412): /Users/someone/Projects/repo/desktop-native/dist/Pip.app
+    Responsible app (pid 412): /Users/someone/Projects/repo/desktop-native/dist/Etc.app
     Accessibility:    NOT usable
     Screen Recording: NOT usable
-    -> Enable /Users/someone/Projects/repo/desktop-native/dist/Pip.app in System Settings > Privacy & Security > Accessibility
+    -> Enable /Users/someone/Projects/repo/desktop-native/dist/Etc.app in System Settings > Privacy & Security > Accessibility
     Restart that app after changing a permission.
     """
 

@@ -13,9 +13,9 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Pip</string>
+	<string>Etc.</string>
 	<key>CFBundleDisplayName</key>
-	<string>Pip</string>
+	<string>Etc.</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -33,8 +33,8 @@
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
-	<string>After you say yes, Pip saves one follow-up reminder, reads it back to check it, and removes it again if you choose Undo.</string>
+	<string>After you approve, Etc. saves one follow-up reminder, reads it back to check it, and removes it again if you choose Undo.</string>
 	<key>NSRemindersUsageDescription</key>
-	<string>After you say yes, Pip saves one follow-up reminder, reads it back to check it, and removes it again if you choose Undo.</string>
+	<string>After you approve, Etc. saves one follow-up reminder, reads it back to check it, and removes it again if you choose Undo.</string>
 </dict>
 </plist>
