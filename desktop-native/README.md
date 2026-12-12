@@ -40,11 +40,27 @@ To teach a routine, choose apps in Settings, enable watching and press
 **Record a routine**. Use fictional data and close unrelated windows. The packaged
 recorder needs Accessibility, Input Monitoring and Screen Recording. Save within
 two minutes. Cancel discards the session. Saved workflow JSON, labels and window
-images stay under Application Support/Pip/Teach. **Match recording** listens for
-the first click or copy in selected apps for up to 45 seconds. Only a unique
-match at or above 70% offers the corresponding bundled example. The example
-adapters use the kit's known formats. Arbitrary recordings are not replayed.
-Spoken refinements are notes and never authorize an action.
+images stay under Application Support/Pip/Teach.
+
+Open **Saved routines** to select a recording. Alternatively **Match recording**
+listens for the first click or copy in selected apps for up to 45 seconds. A
+unique match at or above 70% opens the same routine on Home. The matching click
+has already happened, so it is skipped. Use the example picker separately for
+the bundled files.
+
+Review the steps and enter fresh, single-line values for this run. A copy and
+its pastes share one input. Eti does not save the characters or read the clipboard.
+For live controls, switch to each requested app. Control-Return confirms each
+target, including any correction. Escape stops future steps. Check the target app
+for earlier edits and use its own Undo. A changed window, ambiguous label, secure
+field or visual-only target stops the run. A click is checked for a visible state
+change, which cannot verify delivery to an external service.
+
+For recordings with named next-row columns, choose a CSV, TSV or XLSX file with
+matching headers. For a plain unnamed editor in a TXT or Markdown recording,
+choose a text file. Eti writes a verified copy and offers Undo. Unsupported
+anchors and mixed table/UI flows require manual review. Spoken refinements are
+notes and never authorize an action.
 
 ## Make a download
 

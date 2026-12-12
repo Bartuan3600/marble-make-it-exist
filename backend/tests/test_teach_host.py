@@ -89,7 +89,7 @@ class TeachHost(unittest.TestCase):
         self.assertEqual(len(list(self.root.glob("*/workflow.json"))), 1)
         self.assertEqual(eligible(self.root, ["Mail"]), {})
         self.assertEqual(len(eligible(self.root, ["Numbers"])), 1)
-        self.assertIn("../Invoices", plan([], 1, self.root)["confidence"]["matchedSignals"][-1])
+        self.assertNotIn("../Invoices", str(plan([], 1, self.root)))
         capture(self.root, ["Numbers"], lambda: {"save": "Another"}, send, fake)
         self.assertEqual(len(plan([], 1, self.root)["confidence"]["matchedSignals"]), 2)
 

@@ -19,6 +19,7 @@ class ExpectedState:
     document_hash: str = ""
     frame_hash: str = ""
     role: str = ""
+    changed_from: str = ""
 
     @classmethod
     def from_step(cls, step, *, window, slots, frame_bytes=None):
@@ -33,7 +34,9 @@ class ExpectedState:
 
 
 def _target(snapshot, expected):
-    if not expected.label or not expected.window or not expected.app:
+    if not expected.window or not expected.app:
+        return None
+    if not expected.label and expected.role not in {"AXTextField", "AXTextArea", "AXComboBox", "AXCell"}:
         return None
     if (snapshot.app_name, snapshot.window_title) != (expected.app, expected.window):
         return None
@@ -127,7 +130,13 @@ def review_result(router, request, trace, approve):
                         or (expected.app and snap.app_name != expected.app)
                         or (expected.window and snap.window_title != expected.window)):
                     break
-            if expected.value is not None:
+            if expected.changed_from:
+                # A recorded click is never repeated to manufacture a visible change.
+                if (not snap or not any(step.executed for step in trace.steps)
+                        or snap.app_name != expected.app or snap.window_title != expected.window
+                        or snap.state_hash() == expected.changed_from):
+                    break
+            elif expected.value is not None:
                 target = _target(snap, expected) if snap else None
                 if target is None:
                     break

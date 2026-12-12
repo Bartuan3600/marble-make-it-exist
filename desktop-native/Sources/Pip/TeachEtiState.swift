@@ -453,6 +453,7 @@ final class TeachEtiModel {
 
     var keys: [PillKey] {
         guard ownsPill else { return [] }
+        if bridge?.reviewingStep == true { return [.yes, .waveOff] }
         if session.isRecording { return canFinish ? [.yes, .waveOff] : [.waveOff] }
         if confidence != nil, review == .idle, !waitingForRun, script == nil { return PillKey.basic }
         return [.waveOff]
@@ -709,8 +710,35 @@ final class TeachEtiModel {
               routine: TeachEtiDemoFixtures.routine(self.scenario), preview: true)
     }
 
+    func notifyMatch(_ name: String) {
+        guard canStart else { return }
+        preview = false
+        ownsPill = true
+        present(PillLook(text: "Matched \(name) · Review on Home", accessory: .none, dog: .offer, demo: false), nod: false)
+        later(1.8) { [weak self] in self?.hidePill() }
+    }
+
+    func replayPill(_ title: String, detail: String? = nil, finished: Bool = false) {
+        stopScript()
+        preview = false
+        confidence = nil
+        routine = nil
+        review = .idle
+        waitingForRun = false
+        ownsPill = true
+        let card = detail.map {
+            RoutineLook(destination: title, items: [.init(id: "action", label: $0, detail: $0)],
+                        remainingCount: 0, learnedFrom: [], verifiedRunCount: nil, verifiedCount: 0, elapsedMS: nil)
+        }
+        present(PillLook(text: title, accessory: detail == nil ? .none : .key(yes: true),
+                         dog: finished ? .done : (detail == nil ? .working : .offer),
+                         demo: false, clickAccepts: detail != nil, routine: card), nod: false)
+        if finished { later(2.5) { [weak self] in self?.hidePill() } }
+    }
+
     /// Yes on the offer (click or ⌃⏎).
     func accept() {
+        if bridge?.reviewingStep == true { bridge?.approveStep(); return }
         cancelVoice()
         guard confidence != nil, let start = routine, review == .idle, !waitingForRun, script == nil else { return }
         let scenario = self.scenario

@@ -4,7 +4,7 @@ import Foundation
 import Observation
 import PipCore
 
-/// One child per request. Recording is the only operation allowed to enable Mac capture.
+/// One child per request. Live replay and example plans use separate commands.
 @MainActor @Observable
 final class TeachBridge {
     struct Plan: Decodable {
@@ -14,7 +14,26 @@ final class TeachBridge {
         let confidence: BlueprintConfidence
     }
 
+    struct Recording: Decodable, Identifiable {
+        struct Input: Decodable, Identifiable { let id, label: String }
+        let id, name, digest, fileMode: String
+        let trigger: Int
+        let steps: [String]
+        let inputs: [Input]
+        let confidence: BlueprintConfidence?
+    }
+
+    struct Saved: Identifiable {
+        let id, name: String
+    }
+
+    private struct Approval: Decodable { let id, title, detail: String }
+
     private struct Reply: Decodable {
+        var recording: Recording?
+        var approval: Approval?
+        var progress, summary: String?
+        var fixes: Int?
         var session: TeachRecordingSession?
         var saved, error, output: String?
         var plan: Plan?
@@ -33,7 +52,65 @@ final class TeachBridge {
     private var portal: TeachPortal?
     private var reminders: TeachReminders?
     var message = ""
-    var names: [String] = []
+    var saved: [Saved] = []
+    private(set) var recording: Recording?
+    private var selectedID = ""
+    var values: [String: String] = [:]
+    private var document: URL?
+    private var pending: Approval?
+    var reviewingStep: Bool { pending != nil }
+    var canReplay: Bool {
+        guard let recording, model?.canStart == true, !apps.isEmpty else { return false }
+        return recording.inputs.allSatisfy {
+            !(values[$0.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    func prepare(_ id: String) {
+        guard model?.canStart == true, model?.live == true else { return }
+        clearRecording()
+        selectedID = id
+        request("prepare")
+    }
+
+    func clearRecording() {
+        recording = nil
+        values = [:]
+        document = nil
+        pending = nil
+        selectedID = ""
+        message = ""
+    }
+
+    func replay() {
+        guard let recording, canReplay, model?.live == true else { return }
+        if !recording.fileMode.isEmpty {
+            let picker = NSOpenPanel()
+            picker.canChooseDirectories = false
+            picker.allowsMultipleSelection = false
+            picker.message = recording.fileMode == "table" ?
+                "Choose a CSV, TSV or XLSX file. Eti will add the recorded columns to a new copy." :
+                "Choose a TXT or Markdown file. Eti will append the values to a new copy."
+            guard picker.runModal() == .OK, let url = picker.url else { return }
+            document = url
+        }
+        model?.replayPill("Preparing recorded steps…")
+        request("replay")
+    }
+
+    private func write<T: Encodable>(_ value: T, to pipe: Pipe) throws {
+        var line = try JSONEncoder().encode(value)
+        line.append(10)
+        try pipe.fileHandleForWriting.write(contentsOf: line)
+    }
+
+    func approveStep() {
+        guard let pending, let input else { return }
+        self.pending = nil
+        model?.replayPill("Checking step…")
+        do { try write(["approve": pending.id], to: input) }
+        catch { fail("The workflow stopped before approval.") }
+    }
     var example = 1
     var busy = false
     var matching = false
@@ -41,8 +118,9 @@ final class TeachBridge {
     func match() {
         guard model?.canStart == true, model?.live == true, !apps.isEmpty else { return }
         selection = []
+        clearRecording()
         matching = true
-        message = "Repeat the first click or copy in your selected apps within 45 seconds. Only example files will run."
+        message = "Repeat the first click or copy in your selected apps within 45 seconds. Review the matched steps on Home."
         request("match")
     }
     var apps: [String] { allowed() }
@@ -58,11 +136,18 @@ final class TeachBridge {
 
     private func loadNames() {
         let dirs = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        names = dirs.compactMap { try? String(contentsOf: $0.appendingPathComponent("name.txt"), encoding: .utf8) }.sorted()
+        saved = dirs.compactMap { folder -> Saved? in
+            let id = folder.lastPathComponent
+            guard id.count == 32, id.allSatisfy({ $0.isHexDigit }),
+                  let name = try? String(contentsOf: folder.appendingPathComponent("name.txt"), encoding: .utf8)
+            else { return nil }
+            return Saved(id: id, name: name)
+        }.sorted { $0.name < $1.name }
     }
 
     func choose(_ files: [URL] = []) {
         guard let model, model.live, model.canStart, !model.ownsPill, !busy else { return }
+        clearRecording()
         selection = files
         message = "Checking the example files…"
         model.refinements = []
@@ -72,6 +157,7 @@ final class TeachBridge {
     private func handle(_ command: TeachEtiModel.Command) {
         switch command {
         case .record:
+            clearRecording()
             guard !apps.isEmpty else { message = "Choose apps in Settings and resume watching first."; return }
             message = "Recording for up to two minutes. Save or cancel to stop."
             var session = TeachRecordingSession.idle
@@ -134,6 +220,7 @@ final class TeachBridge {
     }
 
     func cancel() {
+        clearRecording()
         matching = false
         job?.cancel()
         job = nil
@@ -165,15 +252,22 @@ final class TeachBridge {
         guard let repo = repo() else { fail("Choose the local engine in Settings."); return }
         busy = true
         let process = Process(), stream = Pipe(), commands = Pipe()
-        let payload: [String: Any] = ["action": action, "root": root.path, "apps": apps,
+        var payload: [String: Any] = ["action": action, "root": root.path, "apps": apps,
                                      "files": selection.map(\.path), "case": example, "digest": current?.digest ?? ""]
         do {
+            if action == "prepare" { payload["id"] = selectedID }
+            if action == "replay", let recording {
+                payload["id"] = recording.id
+                payload["trigger"] = recording.trigger
+                payload["digest"] = recording.digest
+                payload["document"] = document?.path
+            }
             let json = try JSONSerialization.data(withJSONObject: payload)
             process.executableURL = URL(fileURLWithPath: RepoLocator.python(in: Bundle.main.bundleURL))
             process.currentDirectoryURL = repo
             process.arguments = ["-B", "-s", "-u", "-m", "backend.watch.teach_host", String(decoding: json, as: UTF8.self)]
             process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory(),
-                                   "PYTHONUTF8": "1", "MOCK_MODE": ["record", "match"].contains(action) ? "false" : "true"]
+                                   "PYTHONUTF8": "1", "MOCK_MODE": ["record", "match", "replay"].contains(action) ? "false" : "true"]
             process.standardInput = commands
             process.standardOutput = stream
             process.standardError = FileHandle.nullDevice
@@ -181,12 +275,27 @@ final class TeachBridge {
         } catch { fail("Could not start the local engine."); return }
         child = process
         input = commands
+        if action == "replay" {
+            do { try write(["values": values], to: commands) }
+            catch { fail("Could not send this run’s inputs."); return }
+        }
         // Keep draining even after Cancel, so the recorder can finish deleting its temporary files.
         Task {
             do {
                 for try await line in stream.fileHandleForReading.bytes.lines {
                     guard child === process else { continue }
                     let reply = try JSONDecoder().decode(Reply.self, from: Data(line.utf8))
+                    if let approval = reply.approval {
+                        pending = approval
+                        message = approval.title + " · " + approval.detail
+                        model?.replayPill(approval.title, detail: approval.detail)
+                        continue
+                    }
+                    if let progress = reply.progress {
+                        message = progress
+                        model?.replayPill(progress)
+                        continue
+                    }
                     if var session = reply.session {
                         session.blueprintName = model?.session.blueprintName ?? ""
                         model?.apply(session: session)
@@ -197,7 +306,20 @@ final class TeachBridge {
                     busy = false
                     matching = false
                     if let error = reply.error { fail(error) }
-                    else if let name = reply.saved {
+                    else if let next = reply.recording {
+                        recording = next
+                        values = [:]
+                        message = next.inputs.isEmpty ? "Review the recorded actions below." : "Enter fresh values below. Shared inputs are reused across steps."
+                        if let confidence = next.confidence {
+                            message = confidence.badge + " · " + confidence.matchedSignals.joined(separator: " · ")
+                            model?.notifyMatch(next.name)
+                        }
+                    } else if let summary = reply.summary, reply.output == nil {
+                        clearRecording()
+                        let fixes = reply.fixes ?? 0
+                        message = summary + (fixes > 0 ? " · \(fixes) corrections" : "")
+                        model?.replayPill(message, finished: true)
+                    } else if let name = reply.saved {
                         loadNames()
                         model?.apply(session: .idle)
                         message = "Saved \(name) on this Mac."
@@ -207,6 +329,12 @@ final class TeachBridge {
                         let url = URL(fileURLWithPath: path)
                         guard let data = try? Data(contentsOf: url) else { fail("Could not read the verified copy."); return }
                         result = (url, SHA256.hash(data: data))
+                        if let summary = reply.summary {
+                            clearRecording()
+                            verified(summary)
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                            continue
+                        }
                         let count = current?.rows.count ?? 0
                         verified(current?.kind == 1 ? "\(count) rows checked" : "\(count * 5) fields checked")
                         NSWorkspace.shared.activateFileViewerSelecting([url])
