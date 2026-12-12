@@ -173,6 +173,9 @@ final class AppModel {
             runBook = TableRunBook(url: paths.tableRuns)
             ruleBook = RuleBook(url: paths.rules)
         }
+        if DocumentSource.spec(CommandLine.arguments) != nil {
+            tableRoutine.bringFront = { true }    // saved files: no app to bring forward
+        }
         tableRuns = runBook.all
         rule = ruleBook.rule
         actions = ActionService(target: ReminderTarget(store: store), book: book)
@@ -283,7 +286,8 @@ final class AppModel {
         tableRoutine.input = input
         let rules = ruleBook
         tableRoutine.keepLimit = { rules.keep($0) }
-        tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments) ?? NumbersSource.make(),
+        tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments)
+                                  ?? DocumentSource.make(arguments: CommandLine.arguments) ?? NumbersSource.make(),
                               routine: tableRoutine, limit: { rules.limit })
         syncTables()
         opensAtLogin = LoginItem.isOn

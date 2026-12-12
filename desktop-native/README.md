@@ -37,6 +37,40 @@ The check uses the live table adapter with Terminal controls. It does not test
 the floating pill, voice or the app’s own permissions. The app’s
 `--demo-numbers` flag plays a scripted example.
 
+## Saved files: Excel, Word, CSV, text and PDF
+
+Etc. can also fill a table in a saved file that you name at launch (#150). It uses
+the same engine as Numbers: one example row from you, a review, a yes, a read-back
+after every row, Stop and Undo.
+
+```sh
+open dist/Etc.app --args \
+  "--document-target=$PWD/fixtures/documents/Payment log.csv" \
+  "--document-source=$PWD/fixtures/documents/Invoices.csv"
+```
+
+1. Open `Payment log.csv` in a text editor, type `Birch & Co,INV-101,€120.00`
+   on line 2 and save.
+2. Etc. offers the other three invoices. Approve; the file gains three rows.
+3. Undo removes them, and the file is byte for byte as you saved it.
+
+- Destinations: `.xlsx` (one table per sheet, headers in row 1), `.docx` (each
+  top-level table), `.csv`/`.tsv`, `.txt` (tab-separated blocks), `.md` (pipe
+  tables) and `.rtf`. Add `#Sheet` to the target when the file has several tables.
+- Sources: the same formats, read-only, and PDFs. Several PDFs become one table of
+  their `Label: value` lines (for example `Invoice: INV-201`), one row per file.
+- Only the named files are read. Nothing is written without a yes.
+- A file that is open in Excel, Word or LibreOffice (a `~$` or `.~lock` file sits
+  next to it) is not written. Close it and approve again.
+- Excel: text goes in as inline text, plain numbers as numbers; each cell keeps
+  its style. Rows with a formula in the written columns are refused. Added rows
+  have no style of their own; pre-formatted empty rows keep theirs.
+- Word: a written cell keeps its cell, paragraph and character style. Tables with
+  merged cells are skipped.
+
+Tests: `swift test --filter DocumentTableTests` (made-up files, every format, Undo
+checked byte for byte; RTF by text).
+
 ## One example, two possible column orders
 
 The table trial runs without a spreadsheet app. Two runs use the same booking data

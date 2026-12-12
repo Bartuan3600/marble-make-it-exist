@@ -211,7 +211,21 @@ struct TableSpot: Equatable {
     /// The place's own name: the table, or the document when the engine names no table.
     var name: String { table.isEmpty ? document : table }
     /// One short line for the card and VoiceOver, e.g. "Numbers · Desk".
-    var short: String { "Numbers · " + name }
+    var short: String { app + " · " + name }
+    var app: String { Self.app(for: file) }
+
+    /// What the person calls the place: the app for Numbers, the kind of file for a named saved file.
+    static func app(for file: URL?) -> String {
+        switch file?.pathExtension.lowercased() {
+        case "xlsx": return "Excel file"
+        case "docx": return "Word file"
+        case "csv", "tsv": return "CSV file"
+        case "txt": return "Text file"
+        case "md", "markdown": return "Markdown file"
+        case "rtf": return "RTF file"
+        default: return "Numbers"
+        }
+    }
 
     /// "A3:C3", "A4:C4", "A5:C5" → "A3:C5". Rows that do not follow each other stay a list.
     static func span(_ ranges: [String]) -> String {
