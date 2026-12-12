@@ -379,6 +379,8 @@ between. A second press while something is happening does nothing. **Page Up** (
 - A scene hides other apps and puts other Mail, Numbers and Preview windows in the Dock. The mail draft shows the
   sender set in Mail.
 - The files are in `~/Etc Live Demo`.
+- **Not proven yet:** the whole film in one go with the one key on the newest build. Rehearse it once, and check that no
+  private Mail window shows behind the draft. If Page Down does nothing, the scene keys and ⌃⏎ do the same. Each press is in `logs/pip.log`.
 
 ## Known work
 

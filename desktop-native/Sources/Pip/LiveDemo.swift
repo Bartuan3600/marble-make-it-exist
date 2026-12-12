@@ -219,7 +219,7 @@ final class LiveDemo {
             let end = Date().addingTimeInterval(90)
             while !Task.isCancelled, Date() < end {
                 DemoStage.keepInboxAway()
-                try? await Task.sleep(for: .milliseconds(120))
+                try? await Task.sleep(for: .milliseconds(200))
             }
         }
     }
@@ -602,7 +602,9 @@ enum DemoStage {
     private static func windows(of app: NSRunningApplication) -> [AXUIElement] {
         let element = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(element, 0.5)
-        return value(element, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        let all = value(element, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        for window in all { AXUIElementSetMessagingTimeout(window, 0.25) }   // a busy app must not stop the Next key
+        return all
     }
 
     private static func document(of window: AXUIElement) -> URL? {
