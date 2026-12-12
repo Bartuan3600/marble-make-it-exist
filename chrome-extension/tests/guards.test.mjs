@@ -127,7 +127,12 @@ test("only a current offer with evidence from the submitted text can reach revie
 
 test("a completion, copy request or conflicting date vetoes even a plausible API offer", async () => {
   for (const [text, quote = text] of [
+    ["We completed the transfer today."], ["Payment is complete today."],
     ["The transfer went through today."], ["The payment cleared on Tuesday."],
+    ["Our payment was completed today. Please check your records.", "Our payment was completed today."],
+    ["Please send the invoice once more before we pay on 18 December.", "we pay on 18 December."],
+    ["The transfer has been completed. " + words, words],
+    ["Please email us the invoice again. " + words, words],
     ["Please send another copy of the invoice. " + words, words],
     ["We will not pay on 18 December."],
     ["We have not yet paid it. We will not pay on 18 December.", "We will not pay on 18 December."],
@@ -140,8 +145,9 @@ test("a completion, copy request or conflicting date vetoes even a plausible API
   }
 });
 
-test("an earlier unpaid status leaves a separate definite promise and engine proposal intact", async () => {
-  for (const prefix of ["We have not yet paid it.", "We haven’t paid the invoice yet."]) {
+test("unpaid status or unrelated completed work leaves a definite payment promise intact", async () => {
+  for (const prefix of ["We have not yet paid it.", "We haven’t paid the invoice yet.",
+    "We have not paid the invoice yet.", "The audit was completed."]) {
     const text = prefix + " " + words;
     const result = await recall({ ...custom, visible_text: text }, async url => json(url.endsWith("health")
       ? health : answer), origin, () => true, { ...submitted, text });
