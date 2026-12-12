@@ -32,7 +32,14 @@ public struct ProcessDocuments: TableReader {
 
     /// Reads the files as they are now. Throws when none of them can be used.
     public func read() throws -> TableState {
-        let rows = reading().rows
+        try state(of: reading())
+    }
+
+    public static let otherKind = "another kind of document"
+
+    /// The same table from a reading that was made before.
+    public func state(of reading: Reading) throws -> TableState {
+        let rows = reading.rows
         guard !rows.isEmpty else { throw DocumentFailure.unsupported }
         return TableState(documentID: files[0].deletingLastPathComponent().path, sheet: "PDF", table: process.items,
                           headers: process.fields.map(\.name), rows: rows.map(\.values))
@@ -54,6 +61,8 @@ public struct ProcessDocuments: TableReader {
             skipped.append(Skipped(file: file, reason: "\(values[key]) is in more than one file"))
         }
         rows.removeAll { uses[KnownProcess.Field.plain($0.values[key])]!.count > 1 }
+        // By number, as a person would write them down, not by file name.
+        rows.sort { $0.values[key].localizedStandardCompare($1.values[key]) == .orderedAscending }
         return Reading(rows: rows, skipped: files.compactMap { file in skipped.first { $0.file == file } })
     }
 
@@ -73,7 +82,7 @@ public struct ProcessDocuments: TableReader {
         let plain = " \(KnownProcess.Field.plain(text)) "
         guard plain.contains(where: { $0 != " " }) else { return .failure(Problem(reason: "has no text")) }
         guard process.documentPhrases.map(KnownProcess.Field.plain).contains(where: { !$0.isEmpty && plain.contains(" \($0) ") })
-        else { return .failure(Problem(reason: "another kind of document")) }
+        else { return .failure(Problem(reason: ProcessDocuments.otherKind)) }
 
         let found = LabelledText(process).read(text)
         var values: [String] = []

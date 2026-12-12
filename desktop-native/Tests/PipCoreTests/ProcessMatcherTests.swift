@@ -89,7 +89,6 @@ final class ProcessMatcherTests: XCTestCase {
         XCTAssertEqual(found.document?.lastPathComponent, "Nordlicht.pdf")
         XCTAssertEqual(found.columns?.map(\.destination), logHeaders)
         XCTAssertEqual(found.reasons, ["Open: Nordlicht.pdf, a commission statement",
-                                       "It has the labels Statement no., Insurer, Period and Commission due",
                                        "Commission log has the same 4 columns"])
     }
 
@@ -298,6 +297,30 @@ final class ProcessMatcherTests: XCTestCase {
 
     func testAFileNameIsNotEvidence() {
         assertQuiet(document("Notes for Monday", "Commission statement.pdf"), table("Commission log", logHeaders))
+    }
+
+    /// The sample PDFs as PDFKit reads them, not typed text.
+    func testTheSamplePDFsAreToldApart() throws {
+        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("fixtures/statements")
+        func seen(_ name: String, _ headers: [String]) throws -> Recognition {
+            let file = folder.appendingPathComponent(name)
+            let text = try XCTUnwrap(OpenedPDF.Version(of: file).flatMap(OpenedPDF.text(of:)), name)
+            let now = Date()
+            return ProcessMatcher.recognise([
+                ActivitySignal(at: now, bundleID: "com.apple.Preview", what: .document(file: file, text: text)),
+                ActivitySignal(at: now, bundleID: "com.apple.Numbers", what: .table(name: "Log", headers: headers)),
+            ], now: now)
+        }
+        for name in ["Nordlicht.pdf", "Alpenrose.pdf", "Hafenblick.pdf", "Meridian.pdf"] {
+            XCTAssertEqual(match(try seen(name, logHeaders))?.process.id, "commission-statements", name)
+            XCTAssertNotNil(match(try seen(name, logHeaders))?.columns, name)
+        }
+        for name in ["invoices/INV-301.pdf", "invoices/INV-302.pdf"] {
+            XCTAssertEqual(match(try seen(name, ["Invoice", "Supplier", "Date", "Amount"]))?.process.id, "supplier-invoices", name)
+            XCTAssertNil(match(try seen(name, logHeaders))?.columns, "An invoice never goes into the commission log")
+        }
+        XCTAssertEqual(try seen("Office party notes.pdf", logHeaders), .nothing)
     }
 
     func testAForeignTableGivesNoColumnsAndNoReason() throws {

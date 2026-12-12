@@ -42,14 +42,15 @@ public struct ProcessMatcher {
             }
         }) else { return .unsure(candidates.map(\.process)) }
 
-        var reasons = ["Open: \(document.file.lastPathComponent), \(article(best.process.item)) \(best.process.item)",
-                       "It has the labels \(list(best.labels))"]
+        var reasons = ["Open: \(document.file.lastPathComponent), \(article(best.process.item)) \(best.process.item)"]
         if let columns = best.columns, let table {
             let name = table.name.trimmingCharacters(in: .whitespacesAndNewlines)
             let all = columns.count == best.process.fields.count
             reasons.append("\(name.isEmpty ? "The open table" : name) has "
                 + (all ? "the same \(columns.count) columns"
                        : "\(columns.count) matching column\(columns.count == 1 ? "" : "s")"))
+        } else {
+            reasons.append("It has the labels \(list(best.labels))")   // two reasons are enough
         }
         return .known(ProcessMatch(process: best.process, reasons: reasons, document: document.file, columns: best.columns))
     }
@@ -164,8 +165,10 @@ private struct DocumentReading {
     /// The first short line near the top that names a kind of paper. No processes: a kind Eti does not know.
     private func firstTitle() -> (line: Int, processes: Set<Int>)? {
         for (index, line) in lines.prefix(30).enumerated() {
-            guard (1...8).contains(line.words.count), !line.endsASentence, line.startsLikeATitle,
-                  let first = hits(in: line.words.map(\.plain)).first else { continue }
+            guard (1...8).contains(line.words.count), !line.endsASentence,
+                  let first = hits(in: line.words.map(\.plain)).first,
+                  line.startsLikeATitle(0) || (first.range.upperBound == line.words.count
+                      && line.startsLikeATitle(first.range.lowerBound)) else { continue }   // "acme Commission statement": a logo
             // "Newsletter: commission statement" as the very first line does name the kind.
             let opensAsOther = index == 0 && first.process == nil && first.range.lowerBound == 0
             guard opensAsOther || !isLabel(first, of: line) else { continue }
@@ -333,8 +336,9 @@ private struct Line {
     var endsWithExclamation: Bool { end == "!" || end == "?" }
     var endsASentence: Bool { endsWithExclamation || end == "." || end == "," }
 
-    var startsLikeATitle: Bool {
-        guard let first = words.first.map({ raw[$0.range.lowerBound] }) else { return false }
+    func startsLikeATitle(_ word: Int) -> Bool {
+        guard words.indices.contains(word) else { return false }
+        let first = raw[words[word].range.lowerBound]
         return first.isUppercase || first.isNumber
     }
 

@@ -36,6 +36,11 @@ struct PlanLook: Equatable {
                   steps: process.steps.map { Step(owner: $0.owner, work: $0.work, text: $0.text) })
     }
 
+    /// What is left for the person after a run that did not finish.
+    mutating func leave(_ text: String) {
+        for index in steps.indices where steps[index].owner == .you { steps[index].text = text }
+    }
+
     /// Moves every step of this kind on. `detail` nil: nothing at the end of the line.
     mutating func set(_ work: Step.Work, _ state: Step.State, detail: String? = nil) {
         for index in steps.indices where steps[index].work == work {

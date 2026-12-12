@@ -133,6 +133,8 @@ final class AppModel {
     /// The real table routine (PipCore's engine) and the glue that finds its tables in Numbers.
     @ObservationIgnored private let tableRoutine = TableRoutine()
     @ObservationIgnored private var tables: TableWatcher?
+    /// The app, window and PDF in front, for recognising known work. In memory for 90 seconds.
+    @ObservationIgnored private let trail = ActivityTrail()
     /// Voice for the reminder offer (OfferVoice.swift).
     @ObservationIgnored private let mailVoice = MailVoice(input: OfferInput(voice: MacVoice()))
     @ObservationIgnored private var follower: FeedFollower?
@@ -307,7 +309,14 @@ final class AppModel {
         tableRoutine.keepLimit = { rules.keep($0) }
         tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments)
                                   ?? documentFiles.map(DocumentSource.make) ?? NumbersSource.make(),
-                              routine: tableRoutine, limit: { rules.limit }, names: { own.names }, isOff: { routines.isOff($0) })
+                              trail: trail, routine: tableRoutine, limit: { rules.limit }, names: { own.names }, isOff: { routines.isOff($0) })
+        trail.allows = { [weak self] id in
+            if NumbersApp.ids.contains(id) || id == "com.apple.Preview" { return true }
+            let name = NSWorkspace.shared.frontmostApplication?.localizedName?.lowercased()
+            return self?.watchedApps.split(separator: ",").contains {
+                $0.trimmingCharacters(in: .whitespaces).lowercased() == name
+            } ?? false
+        }
         syncTables()
         opensAtLogin = LoginItem.isOn
 
@@ -690,7 +699,7 @@ final class AppModel {
         documentFiles = spec
         tableRoutine.bringFront = spec == nil ? { await TableRoutine.bringNumbersFront() } : { true }
         let rules = ruleBook, routines = routineBook, own = ownRuleBook
-        tables = TableWatcher(source: spec.map(DocumentSource.make) ?? NumbersSource.make(), routine: tableRoutine,
+        tables = TableWatcher(source: spec.map(DocumentSource.make) ?? NumbersSource.make(), trail: trail, routine: tableRoutine,
                               limit: { rules.limit }, names: { own.names }, isOff: { routines.isOff($0) })
         Log.write(spec == nil ? "documents: back to Numbers" : "documents: \(spec!.sources.count) source file(s)")
         syncTables()
@@ -700,6 +709,7 @@ final class AppModel {
     /// Stopping it takes a review that is only an offer off the pill; a run in progress finishes.
     private func syncTables() {
         watching && !tableFillPaused ? tables?.start() : tables?.stop()
+        watching && !tableFillPaused && !tableDemo ? trail.start() : trail.stop()
     }
 
     private func tellTableStory() {
@@ -714,7 +724,7 @@ final class AppModel {
                 do { try runBook.put(record) } catch { Log.write("table runs: not saved, \(type(of: error))") }
                 tableRuns = runBook.all
             }
-            if taughtBy != kept.id, record.outcome != .working, !kept.undone {
+            if taughtBy != kept.id, !kept.run.isKnown, record.outcome != .working, !kept.undone {
                 taughtBy = kept.id
                 if routineBook.learn(kept.run) { learnedRoutines = routineBook.all }
             }

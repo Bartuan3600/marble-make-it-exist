@@ -73,8 +73,8 @@ final class ProcessDocumentsTests: XCTestCase {
         let source = try ProcessDocuments(process: statements, files: files)
         let state = try source.read()
         XCTAssertEqual(state.headers, ["Statement", "Insurer", "Period", "Commission"])
-        XCTAssertEqual(state.rows, [["COM-1102", "Alpenrose", "Nov 2026", "€860.50"], ["COM-1103", "Hafenblick", "Nov 2026", "€2,315.00"],
-                                    ["COM-1104", "Meridian", "Nov 2026", "€640.00"], ["COM-1101", "Nordlicht", "Nov 2026", "€1,240.00"]])
+        XCTAssertEqual(state.rows, [["COM-1101", "Nordlicht", "Nov 2026", "€1,240.00"], ["COM-1102", "Alpenrose", "Nov 2026", "€860.50"],
+                                    ["COM-1103", "Hafenblick", "Nov 2026", "€2,315.00"], ["COM-1104", "Meridian", "Nov 2026", "€640.00"]])
         XCTAssertEqual(state.sheet, "PDF")
         XCTAssertEqual(state.table, "statements")
         XCTAssertEqual(state.documentID, samples.standardizedFileURL.path)

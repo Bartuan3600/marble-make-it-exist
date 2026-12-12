@@ -133,14 +133,14 @@ enum RoutineKind: String, CaseIterable, Identifiable {
     /// When it speaks up, in a few words.
     var trigger: String {
         switch self {
-        case .tableFill: return "After you do the first one"
+        case .tableFill: return "When Eti knows the work"
         case .reminders: return "When a mail names a pay day"
         }
     }
 
     var example: String {
         switch self {
-        case .tableFill: return "Do the first one, for example a row in Numbers. Eti sees where it came from, offers the rest, checks each one and can take them back."
+        case .tableFill: return "Open a document Eti knows and its table in Numbers, or do the first row yourself. Eti offers the rest, checks each row and can take them back."
         case .reminders: return "A mail promises something by a day, for example a payment. Eti offers a reminder for the next workday and can take it back."
         }
     }

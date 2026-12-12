@@ -132,11 +132,11 @@ final class MailSummaryTests: XCTestCase {
 
     func testRowsLeftToThePerson() async throws {
         let mail = try mail(try await run(docs, limit: AmountLimit(unit: "€", value: 2000), names: ["Ochre"]))
-        XCTAssertTrue(mail.body.hasSuffix("Total: €2,100.50\n\nLeft for me to check: CS-3 (over €2,000); CS-4 (Ochre)."), mail.body)
+        XCTAssertTrue(mail.body.hasSuffix("Total: €2,100.50\n\nLeft for me to check: CS-3, CS-4."), mail.body)
         var rows = docs
         rows[1][3] = "$860.50"
         let unclear = try self.mail(try await run(rows, limit: AmountLimit(unit: "€", value: 5000)))
-        XCTAssertTrue(unclear.body.hasSuffix("Left for me to check: CS-2 (amount unclear)."), unclear.body)
+        XCTAssertTrue(unclear.body.hasSuffix("Left for me to check: CS-2."), unclear.body)
     }
 
     func testAFailedRowIsNotCounted() async throws {

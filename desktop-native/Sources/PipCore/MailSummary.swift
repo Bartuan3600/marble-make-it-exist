@@ -44,15 +44,9 @@ public struct MailSummary: Equatable, Sendable {
             ids.count <= 3 ? ids.map(Self.plain).joined(separator: ", ") : count(ids.count)
         }
         var open: [String] = []
-        var reasons: [(text: String, ids: [String])] = []
-        for item in preview.leftOut {
-            let why = item.name.map(Self.plain)
-                ?? (item.unclear ? "amount unclear" : preview.limit.map { "over \($0.label)" } ?? "over my limit")
-            if let i = reasons.firstIndex(where: { $0.text == why }) { reasons[i].ids.append(item.caseID) }
-            else { reasons.append((why, [item.caseID])) }
-        }
-        if !reasons.isEmpty {
-            open.append("Left for me to check: " + reasons.map { "\(names($0.ids)) (\($0.text))" }.joined(separator: "; ") + ".")
+        // Only which ones. The person's own rules are not for the reader of the mail.
+        if !preview.leftOut.isEmpty {
+            open.append("Left for me to check: " + names(preview.leftOut.map(\.caseID)) + ".")
         }
         // Written without a matching read-back counts as not confirmed.
         let failed = preview.rows.filter { $0.state == .failed || $0.state == .written }.map(\.caseID)

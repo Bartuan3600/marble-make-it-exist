@@ -65,6 +65,16 @@ enum DocumentSource {
                     Log.write("documents: could not use the named files (\(error))")
                     return []
                 }
+            },
+            open: { _ in
+                let (url, name) = DocumentFiles.split(spec.target)
+                let all = ((try? DocumentFiles.tables(at: url)) ?? []).filter { $0.isWritable && !$0.completesRows }
+                return all.filter { name == nil || $0.table == name || $0.sheet == name }.compactMap { table in
+                    guard let state = try? table.read(), state.rows.last?.allSatisfy(\.isEmpty) == true else { return nil }
+                    // A file is named by its file, not by a table inside it.
+                    return OpenTable(table: table, name: url.deletingPathExtension().lastPathComponent, headers: state.headers,
+                                     bundleID: "file")
+                }
             })
     }
 }
