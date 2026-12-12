@@ -28,9 +28,19 @@ struct PillLook: Equatable {
     var routine: RoutineLook?
     /// The microphone and what was heard. nil: this pill has nothing to do with voice.
     var voice: VoiceFace?
+    /// Teach Eti is recording: the pill shows the apps in use and a Done chip (TeachEtiViews.swift).
+    var teach: TeachPillLook? = nil
+    /// How sure Eti is that a learned routine fits, and how it would run it. Drawn on the routine card.
+    var confidence: BlueprintConfidence? = nil
+    /// The look at the result after a run: checking, fixing with mouse and keys, checked.
+    var review: CompletionReviewState? = nil
     /// A known process: who does what. The same list is the offer, the progress and the receipt.
     /// With a plan the card is always there, and `routine`'s rows stand inside its fill step.
     var plan: PlanLook?
+    /// Teach Eti: the click-to-talk mic for spoken improvements. nil: no such mic on this pill.
+    var teachVoice: TeachVoiceLook? = nil
+    /// Teach Eti: spoken improvements saved for this routine, as note chips on the card.
+    var refinements: [String] = []
 
     init(text: String, accessory: Accessory, dog: DogState, demo: Bool, why: WhyLook? = nil,
          clickAccepts: Bool = false, routine: RoutineLook? = nil, voice: VoiceFace? = nil, plan: PlanLook? = nil) {
@@ -76,7 +86,8 @@ struct PillLook: Equatable {
     /// The card says what Eti will touch: where, and the items' names. With one item the pill
     /// says it all, so the card stays away until the why lines are open (they open inside it).
     var card: RoutineLook? {
-        guard let routine, plan != nil || routine.items.count >= 2 || why != nil || valuesChanged else { return nil }
+        guard let routine, plan != nil || confidence != nil || review != nil ||
+                routine.items.count >= 2 || why != nil || valuesChanged else { return nil }
         return routine
     }
 

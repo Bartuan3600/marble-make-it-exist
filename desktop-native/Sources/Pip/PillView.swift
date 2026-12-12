@@ -25,6 +25,10 @@ final class PillScene {
     var onUndo: () -> Void = {}
     /// The talk chip: held down, let go, or let go beside it.
     var onTalk: (TalkEvent) -> Void = { _ in }
+    /// The Done chip on the recording pill (Teach Eti).
+    var onTeachDone: () -> Void = {}
+    /// The click-to-talk mic on a Teach Eti pill: click to listen, click again to stop and save.
+    var onTeachMic: () -> Void = {}
     /// The mouse holds the talk chip down. The panel keeps the mouse until it lets go, so the
     /// release is never lost when the pointer leaves the pill.
     var pressing = false
@@ -86,7 +90,9 @@ struct PillRootView: View {
                             // The why lines open inside this card (for one item they bring the card).
                             RoutineCardView(routine: routine, why: face.why, proposes: face.proposes, runs: face.runs,
                                             changed: face.valuesChanged, answered: face.answered,
-                                            solid: solid, strong: contrast == .increased)
+                                            solid: solid, strong: contrast == .increased,
+                                            confidence: face.confidence, review: face.review,
+                                            refinements: face.refinements)
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scene.cardFrame = $0 }
                                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
                         } else if let why = face.why {
@@ -212,7 +218,7 @@ struct PillSurface<S: Shape>: ViewModifier {
                         .shadow(color: Theme.paperShadow, radius: 2, y: 1)
                         .shadow(color: Theme.paperShadow, radius: 14, y: 6)
                 }
-                .glassEffect(Theme.glass, in: shape)
+                .etiGlass(in: shape)
         }
     }
 }
@@ -233,8 +239,18 @@ struct PillLabel: View {
                     .padding(.trailing, -2)
                     .transition(.opacity)
             }
+            if let teachVoice = face.teachVoice {
+                TeachMicButton(voice: teachVoice, strong: strong, onClick: scene.onTeachMic)
+                    .padding(.trailing, -2)
+                    .transition(.opacity)
+            }
             line
             // No visible "Demo" tag (Kai, 12 Dec): demo runs are named in the window and the pitch instead.
+            if let teach = face.teach {
+                // Teach Eti records: the apps in use and the Done chip instead of a key.
+                TeachPillAccessory(teach: teach, strong: strong, onDone: scene.onTeachDone)
+                    .transition(.opacity)
+            } else {
             switch face.accessory {
             case .none:
                 Color.clear.frame(width: 2, height: 1)
@@ -258,7 +274,7 @@ struct PillLabel: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Send Eti away")
-                .accessibilityHint(PillKey.waveOff.spoken)
+                .accessibilityHint(face.confidence == nil ? PillKey.waveOff.spoken : "Escape")
                 .padding(.leading, -6)
             case .progress(let step, let of, let stop):
                 // A routine says how far it is in words, and its card ticks the items off: no bar on top of that.
@@ -275,7 +291,7 @@ struct PillLabel: View {
                 if stop {
                     // The same chip as the yes key, but a button: a click or the wave-off key stops the run.
                     Button(action: scene.onWaveOff) {
-                        Text("\(PillKey.waveOff.label) stop")
+                        Text(face.confidence == nil ? "\(PillKey.waveOff.label) stop" : "Esc stop")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(ink)
                             .padding(.horizontal, 10)
@@ -285,7 +301,7 @@ struct PillLabel: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Stop")
-                    .accessibilityHint("\(PillKey.waveOff.spoken) stops. What is already done stays until you undo it.")
+                    .accessibilityHint(face.confidence == nil ? "\(PillKey.waveOff.spoken) stops. What is already done stays until you undo it." : "Escape stops the run")
                 }
             case .undo:
                 Button(action: scene.onUndo) {
@@ -300,8 +316,9 @@ struct PillLabel: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Undo")
             }
+            }   // if let teach
         }
-        .padding(.leading, face.mic == .none ? 18 : 9)
+        .padding(.leading, face.mic == .none && face.teachVoice == nil ? 9 + 9 : 9)
         .padding(.trailing, 8)
         .frame(height: PillMetrics.pillHeight)
         .animation(Theme.fade, value: face.mic == .none)
@@ -324,6 +341,8 @@ struct PillLabel: View {
             .monospacedDigit()
             .contentTransition(reduceMotion ? .opacity : .numericText())
             .animation(reduceMotion ? Theme.fade : .snappy(duration: 0.35), value: shown)
+            .frame(maxWidth: face.teach != nil ? 176 : (face.confidence != nil ? 280 : nil),
+                   alignment: .leading)
             .frame(minWidth: heard == nil ? nil : Self.heardMinWidth, alignment: .leading)
             .opacity(heard == nil ? 1 : 0)
             .overlay(alignment: .leading) {

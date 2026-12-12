@@ -1,0 +1,13 @@
+Meeting Notes - Alpenbau Consulting
+===================================
+Date:     11 Dec 2026, 16:00 (Video call)
+Contact:  Dr. Sabine Aigner, Managing Partner (sabine.aigner@alpenbau-consulting.example)
+
+Key decisions
+- Alpenbau wants a proposal for a digital site-documentation workflow.
+- Budget cap is EUR 6,500 net; kickoff targeted for mid January.
+- Weekly 30-minute status call on Mondays during the project.
+
+Next steps
+1. Send the scope outline by Mon 14 Dec 2026.
+2. Schedule the kickoff for the week of 11 Jan 2027.

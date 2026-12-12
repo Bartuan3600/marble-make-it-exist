@@ -9,10 +9,6 @@ enum Theme {
     static let ink = rgb(0x3B2D03)
     static let cream = rgb(0xFFFDF6)
 
-    /// The glass under everything Eti shows: the system's Liquid Glass, which bends and blurs
-    /// what is behind the panel.
-    static let glass = Glass.regular
-
     /// The honey that lies on that glass. A drawn layer, not a glass tint: the panel is never the
     /// active window, and macOS greys out tinted glass in inactive windows. It lets a little of
     /// the background through and keeps the ink text readable over black and over white.
@@ -62,5 +58,20 @@ enum Theme {
 
     private static func rgb(_ hex: UInt32) -> Color {
         Color(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func etiGlass<S: Shape>(in shape: S) -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) {
+            glassEffect(.regular, in: shape)
+        } else {
+            background(.regularMaterial, in: shape)
+        }
+        #else
+        background(.regularMaterial, in: shape)
+        #endif
     }
 }

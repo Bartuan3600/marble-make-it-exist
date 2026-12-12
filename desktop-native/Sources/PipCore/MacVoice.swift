@@ -19,8 +19,8 @@ import Speech
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     // SpeechAnalyzer
-    private var analyzer: SpeechAnalyzer?
-    private var feed: AsyncStream<AnalyzerInput>.Continuation?
+    private var finishAnalyzer: (() -> Void)?
+    private var cancelAnalyzer: (() -> Void)?
     private var results: Task<Void, Never>?
     /// Known only when the on-device model is installed (looked up at start, no prompt, no download).
     private var analyzerSetup: (locale: Locale, format: AVAudioFormat)?
@@ -41,12 +41,15 @@ import Speech
 
     public var isAvailable: Bool { permitted && (analyzerSetup != nil || permittedRecognizer != nil) }
 
+    #if compiler(>=6.2)
+    @available(macOS 26, *)
     private static func transcriber(_ locale: Locale) -> SpeechTranscriber {
         SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults],
                           attributeOptions: [.transcriptionConfidence])
     }
 
     /// Looks for an installed on-device model. Asks nothing and downloads nothing.
+    @available(macOS 26, *)
     private func lookForAnalyzer() {
         Task { [weak self] in
             guard SpeechTranscriber.isAvailable,
@@ -58,6 +61,8 @@ import Speech
             self?.analyzerSetup = (locale, format)
         }
     }
+
+    #endif
 
     private nonisolated static var usageTextsPresent: Bool {
         ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"].allSatisfy {
@@ -91,7 +96,9 @@ import Speech
     public override init() {
         super.init()
         speaker.delegate = self
-        lookForAnalyzer()
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) { lookForAnalyzer() }
+        #endif
     }
 
     /// Shows macOS's prompts for what is still open: speech recognition, then the microphone.
@@ -145,10 +152,15 @@ import Speech
         guard format.channelCount > 0, format.sampleRate > 0 else { return false }
         let id = UUID()
         capture = id
+        var selected: (@Sendable (AVAudioPCMBuffer) -> Void)?
+        #if compiler(>=6.2)
+        if #available(macOS 26, *), let setup = analyzerSetup, let converter = AVAudioConverter(from: format, to: setup.format) {
+            selected = startAnalyzer(id, setup.locale, setup.format, converter, result)
+        }
+        #endif
         let sink: @Sendable (AVAudioPCMBuffer) -> Void
-        if let setup = analyzerSetup, let converter = AVAudioConverter(from: format, to: setup.format) {
-            sink = startAnalyzer(id, setup.locale, setup.format, converter, result)
-        } else if let recognizer = permittedRecognizer {
+        if let selected { sink = selected }
+        else if let recognizer = permittedRecognizer {
             sink = startRecognizer(id, recognizer, result)
         } else {
             capture = nil
@@ -168,15 +180,23 @@ import Speech
         }
     }
 
+    #if compiler(>=6.2)
     /// Volatile words are shown at once and replaced when they settle; the result is the settled text
     /// when the input ends (`end()`).
+    @available(macOS 26, *)
     private func startAnalyzer(_ id: UUID, _ locale: Locale, _ target: AVAudioFormat, _ converter: AVAudioConverter,
                                _ result: @escaping @MainActor @Sendable (String?) -> Void) -> @Sendable (AVAudioPCMBuffer) -> Void {
         let transcriber = Self.transcriber(locale)
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         let (stream, input) = AsyncStream<AnalyzerInput>.makeStream()
-        self.analyzer = analyzer
-        feed = input
+        finishAnalyzer = {
+            input.finish()
+            Task { try? await analyzer.finalizeAndFinishThroughEndOfInput() }
+        }
+        cancelAnalyzer = {
+            input.finish()
+            Task { await analyzer.cancelAndFinishNow() }
+        }
         results = Task { [weak self] in
             var settled = "", live = "", sure = [Double](), failed = false
             do {
@@ -206,6 +226,8 @@ import Speech
             if let converted = Self.convert(buffer, with: converter, to: target) { input.yield(AnalyzerInput(buffer: converted)) }
         }
     }
+
+    #endif
 
     private func startRecognizer(_ id: UUID, _ recognizer: SFSpeechRecognizer,
                                  _ result: @escaping @MainActor @Sendable (String?) -> Void) -> @Sendable (AVAudioPCMBuffer) -> Void {
@@ -315,11 +337,8 @@ import Speech
     public func end() {
         stopAudio()
         request?.endAudio()
-        if let feed, let analyzer {
-            feed.finish()
-            self.feed = nil
-            Task { try? await analyzer.finalizeAndFinishThroughEndOfInput() }
-        }
+        finishAnalyzer?()
+        finishAnalyzer = nil
     }
 
     public func cancel() {
@@ -331,14 +350,11 @@ import Speech
         task = nil
         request = nil
         recognizer = nil
-        feed?.finish()
-        feed = nil
+        finishAnalyzer = nil
         results?.cancel()
         results = nil
-        if let analyzer {
-            self.analyzer = nil
-            Task { await analyzer.cancelAndFinishNow() }
-        }
+        cancelAnalyzer?()
+        cancelAnalyzer = nil
     }
 }
 #endif
