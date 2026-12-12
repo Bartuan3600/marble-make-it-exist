@@ -2255,5 +2255,96 @@ class Recall3Tests(unittest.TestCase):
                          "1 more item is waiting. Open it and I will look.")
 
 
+@mock.patch.dict(os.environ, {
+    "LANGFUSE_PUBLIC_KEY": "test-public",
+    "LANGFUSE_SECRET_KEY": "test-secret",
+    "MOCK_MODE": "false",
+}, clear=True)
+@mock.patch.object(TelemetryClient, "_put")
+class TelemetryClientTests(unittest.TestCase):
+    def test_offline_configs_keep_local_events(self, put):
+        for config in (
+            {"MOCK_MODE": None},
+            {"MOCK_MODE": "true"},
+            {"MOCK_MODE": "1"},
+            {"MOCK_MODE": "unknown"},
+            {"PIP_EXECUTOR": "mock"},
+            {"PIP_EXECUTOR": " Mock "},
+            {"LANGFUSE_PUBLIC_KEY": None},
+            {"LANGFUSE_SECRET_KEY": "  "},
+        ):
+            with self.subTest(config=config), mock.patch.dict(os.environ):
+                put.reset_mock()
+                for key, value in config.items():
+                    if value is None:
+                        os.environ.pop(key)
+                    else:
+                        os.environ[key] = value
+                client = TelemetryClient()
+                tid = client.record_span("notice_recall", {})
+                client.record_score(tid, "decision_correct", 1)
+                client.flush()
+                put.assert_not_called()
+                self.assertFalse(client.enabled)
+                self.assertIsNone(client._thread)
+                self.assertFalse(client.local_spans[0]["langfuse_enabled"])
+                self.assertEqual(client.local_scores[0]["trace_id"], tid)
+
+    def test_mock_observation_blocks_its_scores(self, put):
+        client = TelemetryClient()
+        tid = client.record_span("notice_recall", {"mock_mode": True})
+        client.record_score(tid, "timing_precision", 1)
+        put.assert_not_called()
+        self.assertFalse(client.local_spans[0]["langfuse_enabled"])
+
+    def test_unavailable_browser_keeps_fallback_and_undo_local(self, put):
+        from backend.api.server import PipApp
+
+        with mock.patch.dict(os.environ, {
+            "PIP_EXECUTOR": "browser", "PIP_DB_PATH": ":memory:", "PIP_TODAY": "2026-12-07",
+            "PIP_DIARY_PATH": ":memory:", "PIP_LEARNED_PATH": ":memory:",
+        }), mock.patch("backend.executor.runner.probe_browser_runtime", return_value={"browser_ready": False}):
+            app = PipApp()
+            status, proposal = app.handle("POST", "/api/v1/notice", {
+                "session_id": "fallback", "case_id": "INV-204", "surface": "browser",
+                "idle_ms": 900, "user_typing": False, "workflow_hint": "invoice-follow-up",
+                "reply_visible": True, "visible_text": "We will pay on 18 December.",
+            })
+            self.assertEqual((status, proposal["decision"]), (200, "offer"))
+            self.assertTrue(put.called)
+            put.reset_mock()
+            request = {k: proposal[k] for k in ("proposal_id", "case_id", "workflow_id", "action_type")}
+            status, done = app.handle("POST", "/api/v1/execute", dict(request, executor_mode="browser"))
+            self.assertEqual((status, done["status"], done["executor_mode"]), (200, "done", "mock"))
+            status, undo = app.handle("POST", "/api/v1/undo", {"undo_token": done["undo_token"]})
+            self.assertEqual((status, undo["status"]), (200, "undone"))
+            self.assertTrue(app.telemetry.local_scores)
+            put.assert_not_called()
+
+    def test_fallback_is_sticky_and_limited_to_its_trace(self, put):
+        client = TelemetryClient()
+        tid = client.record_span("notice_recall", {"mock_mode": False})
+        put.assert_called_once()
+        put.reset_mock()
+        client.record_span("executor_step", {"executor_mode": "mock"}, trace_id=tid)
+        client.record_span("finish_execute", {}, trace_id=tid)
+        client.record_score(tid, "receipt_verified", 1)
+        put.assert_not_called()
+        self.assertEqual([s["langfuse_enabled"] for s in client.local_spans],
+                         [True, False, False])
+        self.assertEqual(len(client.local_scores), 1)
+
+        live = client.record_span("notice_recall", {"mock_mode": False})
+        client.record_span("finish_execute", {"executor_mode": "browser"}, trace_id=live)
+        client.record_span("undo_execute", {}, trace_id=tid)
+        client.record_score(live, "receipt_verified", 1)
+        events = [call.args[0] for call in put.call_args_list]
+        self.assertEqual([kind for kind, _ in events], ["span", "span", "score"])
+        root, finish, score = [payload for _, payload in events]
+        self.assertEqual(root["spanId"], finish["parentSpanId"])
+        self.assertEqual(root["traceId"], finish["traceId"])
+        self.assertEqual(root["traceId"], score["traceId"])
+
+
 if __name__ == "__main__":
     unittest.main()
