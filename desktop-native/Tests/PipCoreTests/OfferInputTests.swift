@@ -2,6 +2,22 @@ import XCTest
 @testable import PipCore
 
 final class OfferInputTests: XCTestCase {
+    func testModelMayOnlySuggestSpokenNamesAndLocalExclusions() async {
+        let request = "From now on please leave out Acme."
+        XCTAssertEqual(Instruction.checkedSuggestion("acme", in: request, naming: false),
+                       .rule("Always skip Acme", .routine))
+        for response in ["NONE", "Ac", "Fern Press", "Yes", "Acme everywhere"] {
+            XCTAssertNil(Instruction.checkedSuggestion(response, in: request, naming: false))
+        }
+        XCTAssertEqual(Instruction.checkedSuggestion("weekly invoices", in: "Maybe Weekly Invoices", naming: true),
+                       .name("Weekly Invoices"))
+        XCTAssertNil(Instruction.checkedSuggestion("Other", in: "Maybe Weekly Invoices", naming: true))
+        let direct = await Instruction.suggestRoutine("Always skip Acme", naming: false)
+        XCTAssertNil(direct, "Deterministic instructions must skip the model")
+        XCTAssertFalse(Instruction.mightDescribeRoutine("Only the first two", naming: false))
+        XCTAssertFalse(Instruction.mightDescribeRoutine("Yes", naming: true))
+    }
+
     func testInterruptedSpeechCannotSaveOrConfirmAnything() {
         var words = UtteranceEnd()
         words.interrupted = true

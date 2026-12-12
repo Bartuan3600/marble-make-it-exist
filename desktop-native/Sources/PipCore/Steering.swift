@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS) && canImport(FoundationModels)
+import FoundationModels
+#endif
 
 /// Capture when editing begins. A note may only address that exact review.
 public enum ReviewTarget: Equatable, Sendable {
@@ -109,6 +112,54 @@ public struct Instruction: Sendable, Equatable {
         guard rule.range(of: #"^(?:always|never) +\S"#, options: [.regularExpression, .caseInsensitive]) != nil
         else { return nil }
         return .rule(rule, scope)
+    }
+}
+
+/// On supported Macs, classify less direct requests after the deterministic grammar misses.
+/// The model only sees the person's phrase, never the sheet. No generated text can approve,
+/// save, select a wider scope or supply a value the person did not say.
+public extension Instruction {
+    static func mightDescribeRoutine(_ text: String, naming: Bool) -> Bool {
+        guard !text.isEmpty, text.unicodeScalars.count <= 280,
+              !text.unicodeScalars.contains(where: {
+                  [.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+              }), !text.contains("?"), routineIntent(text) == nil,
+              !approvals.contains(answer(text)), !declines.contains(answer(text)) else { return false }
+        let line = text.lowercased()
+        if naming { return true }
+        return line.range(of: #"\b(?:from now on|every time|each time|in future|in the future|remember to|as a rule|make a rule|going forward|always|never)\b"#,
+                          options: .regularExpression) != nil
+    }
+
+    static func suggestRoutine(_ text: String, naming: Bool) async -> Intent? {
+        guard mightDescribeRoutine(text, naming: naming), !Task.isCancelled else { return nil }
+        #if os(macOS) && canImport(FoundationModels)
+        if #available(macOS 26.0, *), case .available = SystemLanguageModel.default.availability {
+            let instruction = naming
+                ? "Extract the exact routine name requested by the speaker. Return only that verbatim substring, or NONE if unclear."
+                : "If the speaker asks to always exclude a named company or person, return only the exact company or person name copied verbatim. Otherwise return NONE."
+            let session = LanguageModelSession(instructions: instruction)
+            guard let reply = try? await session.respond(to: text), !Task.isCancelled else { return nil }
+            return checkedSuggestion(reply.content, in: text, naming: naming)
+        }
+        #endif
+        return nil
+    }
+
+    internal static func checkedSuggestion(_ result: String, in text: String, naming: Bool) -> Intent? {
+        let value = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard mightDescribeRoutine(text, naming: naming), !value.isEmpty, value.count <= 80,
+              value.uppercased() != "NONE", !approvals.contains(answer(value)), !declines.contains(answer(value)),
+              let match = text.range(of: value, options: .caseInsensitive),
+              text[..<match.lowerBound].last?.isLetter != true,
+              text[match.upperBound...].first?.isLetter != true else { return nil }
+        let original = String(text[match])
+        if naming { return .name(original) }
+        let rule = "Always skip " + original
+        guard text.range(of: #"(?i)\b(?:skip|omit|exclude|ignore|leave out|leave|avoid)\b"#,
+                         options: .regularExpression) != nil,
+              OwnRule.name(in: rule) == original else { return nil }
+        return .rule(rule, .routine)
     }
 }
 
