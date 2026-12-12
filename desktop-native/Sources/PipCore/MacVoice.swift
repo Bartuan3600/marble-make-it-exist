@@ -52,6 +52,22 @@ import Speech
     }
 
     public var isAvailable: Bool { permitted && (analyzerSetup != nil || permittedRecognizer != nil) }
+    public private(set) var lastCaptureFailure: OfferInput.Diagnostic?
+
+    public var unavailableReason: OfferInput.Diagnostic {
+        guard Self.microphoneEnabled else { return .consentOff }
+        guard Self.usageTextsPresent else { return .usageTextMissing }
+        let mic = AVCaptureDevice.authorizationStatus(for: .audio)
+        let speech = SFSpeechRecognizer.authorizationStatus()
+        if mic == .denied { return .micDenied }
+        if speech == .denied { return .speechDenied }
+        if mic == .restricted { return .micRestricted }
+        if speech == .restricted { return .speechRestricted }
+        if mic == .notDetermined { return .micNotAsked }
+        if speech == .notDetermined { return .speechNotAsked }
+        guard SFSpeechRecognizer(locale: Self.language) != nil else { return .localeUnavailable }
+        return .recognizerUnavailable
+    }
 
     #if compiler(>=6.2)
     @available(macOS 26, *)
@@ -159,11 +175,15 @@ import Speech
 
     public func begin(_ result: @escaping @MainActor @Sendable (String?) -> Void) -> Bool {
         cancel()
-        guard permitted else { return false }
+        lastCaptureFailure = nil
+        guard permitted else { lastCaptureFailure = unavailableReason; return false }
         let engine = AVAudioEngine()
         let node = engine.inputNode
         let format = node.outputFormat(forBus: 0)
-        guard format.channelCount > 0, format.sampleRate > 0 else { return false }
+        guard format.channelCount > 0, format.sampleRate > 0 else {
+            lastCaptureFailure = .inputUnavailable
+            return false
+        }
         let id = UUID()
         capture = id
         var selected: (@Sendable (AVAudioPCMBuffer) -> Void)?
@@ -178,6 +198,7 @@ import Speech
             sink = startRecognizer(id, recognizer, result)
         } else {
             capture = nil
+            lastCaptureFailure = unavailableReason
             return false
         }
         do {
@@ -189,6 +210,7 @@ import Speech
             try engine.start()
             return true
         } catch {
+            lastCaptureFailure = .engineStartFailed
             cancel()
             return false
         }
@@ -233,6 +255,11 @@ import Speech
             }
             guard let self, self.capture == id else { return }
             let text = settled.trimmingCharacters(in: .whitespaces)
+            if failed {
+                self.lastCaptureFailure = .analyzerFailed
+                // Avoid repeating a failed analyzer session on the next bounded retry.
+                self.analyzerSetup = nil
+            }
             self.cancel()
             result(!failed && !text.isEmpty && TranscriptCheck.accepts(sure) ? text : nil)
         }
@@ -263,9 +290,11 @@ import Speech
             }
             let segments = transcript?.segments ?? []
             let good = !segments.isEmpty && TranscriptCheck.accepts(segments.map { Double($0.confidence) })
-            let value = error == nil && good ? transcript?.formattedString : nil
+            let failed = error != nil
+            let value = !failed && good ? transcript?.formattedString : nil
             Task { @MainActor in
                 guard let self, self.capture == id else { return }
+                if failed { self.lastCaptureFailure = .recognizerFailed }
                 self.cancel()
                 result(value)
             }
