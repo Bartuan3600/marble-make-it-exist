@@ -20,7 +20,7 @@ from typing import Callable, Deque, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from backend.watch.axtext import TextBounds, TextResult, fingerprint, preview, want_screenshot
-from backend.watch.offers import content_fingerprint, is_offer, outcome_verdict
+from backend.watch.offers import SourceReview, content_fingerprint, is_offer, outcome_verdict
 
 DEFAULT_PAUSE_MS = 2000  # rollouts: people pause ~2.58 s after reading; fire a bit earlier
 FLOOR_MS = 600  # below this the user is typing or moving: never fire
@@ -680,7 +680,7 @@ class Watcher:
                 self.board.cancel_proposal(result.get("proposal_id"))
                 return
             if not self.board.publish(result, key[0], key[1], content_fp, front=False,
-                                      source=source, verify=self.verify_source if source else None):
+                                      source=source, verify=self.review_reminder if source else None):
                 return
             self._checked = None
         if self.notifier is not None:  # once per offer; un-parking never notifies again
@@ -702,17 +702,41 @@ class Watcher:
                 and case == off["case_id"] and case not in self.waved_off)
 
     def verify_source(self, off: dict) -> bool:
-        """Do not reuse the previous tick's text. A switch may occur between ticks."""
+        """A correction needs an unchanged source, even if the old date needs fixing."""
+        return self._inspect_source(off, approving=False).matches
+
+    def review_reminder(self, off: dict) -> SourceReview:
+        return self._inspect_source(off, approving=True)
+
+    def _inspect_source(self, off: dict, *, approving: bool) -> SourceReview:
+        """Use one live read for identity and meaning. Never retain the new text."""
         with self._reader_lock:
             try:
+                source = off["source"]
                 window, allowed = self.read_window()
-                if not allowed or window != off["source"].window:
-                    return False
+                if (not allowed or window != source.window or source.seq != self._seq
+                        or source.session_id != self.config.session_id or off["case_id"] in self.waved_off):
+                    return SourceReview(False)
                 content = self.read_text(window.pid, self.config.text_bounds)
+                if content.stopped or not content.text.strip() or content.skipped_secure:
+                    return SourceReview(False)
                 focus = self.reader.focused(window.pid)
-                return self._matches_source(off, window, content, focus) and self.read_window() == (window, True)
+                matches = self._matches_source(off, window, content, focus)
+                warning = None
+                if approving:
+                    from backend.recall.checks import reminder_conflict
+                    from backend.recall.engine import default_today
+
+                    due = reminder_date(off["proposal"])
+                    if not due:
+                        return SourceReview(False)
+                    warning = reminder_conflict(off["case_id"], content.text, due, default_today(),
+                                                changed=not matches)
+                if self.read_window() != (window, True):
+                    return SourceReview(False)
+                return SourceReview(matches and not warning, warning)
             except Exception:
-                return False
+                return SourceReview(False)
 
     def on_feed_note(self, oid: str, revision: int, note: str) -> Tuple[int, dict]:
         off = self.board.reserve_note(oid, revision)

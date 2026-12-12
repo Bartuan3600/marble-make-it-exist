@@ -27,6 +27,31 @@ accepts definite invoice follow-ups for this demo. Other actions cannot use this
 3. Use EventKit to read back the item, list, title and due date. Keep the original values and
    item ID on the Mac for Undo. Measure from approval to read-back with a monotonic clock.
 
+### When approval stops
+
+The watcher checks the live message against the proposed day, including after a
+correction. It uses the same local invoice rules as Recall. This check is independent
+of reminder history, dismissal and notification limits. A missing or unreadable
+source, changed window, failed check or expired offer cannot authorize a save.
+
+An HTTP 409 from `POST /v1/act` retires the submitted approval. The optional
+`warning` explains a verified conflict without returning mail text. For example,
+if payment moved to Friday 18 December, a Monday 14 December reminder is too early.
+
+```json
+{"error":"stale","revision":3,"warning":{"kind":"date_mismatch","suggestion":"2026-12-21"}}
+```
+
+- `date_mismatch` may suggest a new ISO day. A suggestion grants no permission.
+- `wrong_case` means the latest reply names another invoice.
+- `reply_rules_out` means this reply conflicts with a follow-up. Only the optional
+  `reason` value `payment_already_made` indicates a reported payment.
+- Missing or unknown warnings get the usual generic refusal.
+
+Never retry the old approval, turn a warning into a save, or treat a board revision
+as an offer. Wait for a fresh proposal and approval. The original offer may have
+disappeared before a click, in which case there is no warning.
+
 ## Report what happened
 
 POST JSON to `http://127.0.0.1:<API_PORT>/_native/reminder` with
@@ -64,7 +89,7 @@ A 409 means the binding or state conflicts. Stop and inspect the actual item.
 
 ## Reproduce for #118
 
-Run `python3 -m unittest backend.tests.test_native_reminders -v`. The tests use real
+Run `python3 -m unittest backend.tests.test_native_reminders backend.tests.test_mistake_guard -v`. The tests use real
 loopback servers, fictional input, SQLite and simulated EventKit results. On the recording
 Mac, independently verify one saved Wednesday item, Undo after switching messages, and
 refusal to remove a manually changed item. These native checks need Kai's #119 build.

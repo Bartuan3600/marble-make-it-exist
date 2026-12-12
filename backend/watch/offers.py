@@ -26,7 +26,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from collections import OrderedDict
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 OFFER_DECISIONS = ("offer", "ask_mid_run")
@@ -119,6 +119,12 @@ def _repeat_targets(result):
     return targets
 
 
+class SourceReview(NamedTuple):
+    """Only the live source check can authorize. A warning can only explain refusal."""
+    matches: bool
+    warning: Optional[Dict[str, str]] = None
+
+
 class OfferBoard:
     """Offers the brain made, each bound to its window + case + content fingerprint.
 
@@ -177,7 +183,7 @@ class OfferBoard:
 
     # -- writes
     def publish(self, result: Dict[str, object], app: str, title: str, content_fp: str, front: bool,
-                verify: Optional[Callable[[dict], bool]] = None, *, source=None, corrected: bool = False) -> str:
+                verify: Optional[Callable[[dict], SourceReview]] = None, *, source=None, corrected: bool = False) -> str:
         """Store a brain offer for window (app, title) with this content. -> offer_id ('' if refused)."""
         if not is_offer(result):
             return ""
@@ -386,11 +392,17 @@ class OfferBoard:
         # Never wait for the Mac reader with the board locked. A tick, a dismissal
         # or a second click can retire this offer while the read is in progress.
         if check:
-            verifier = off["verify"] if native else verify
-            if not verifier or not verifier(off):
-                self.invalidate(offer_id, "source_changed")
-                return 409, {"error": "stale", "revision": self.revision}
+            if native and off["verify"]:
+                review = off["verify"](off)
+            else:
+                review = SourceReview(bool(not native and verify and verify(off)))
             self.expire()
+            if not review.matches or review.warning:
+                retired = self.invalidate(offer_id, "source_changed")
+                response = {"error": "stale", "revision": self.revision}
+                if retired and review.warning:
+                    response["warning"] = review.warning
+                return 409, response
         with self._cond:
             if (self.offers.get(offer_id) is not off or (check and self.current_id != offer_id)
                     or (mode == "accepted" and not self._can_accept(off))):
