@@ -25,7 +25,7 @@ public struct NumbersDocument: TableWriter {
         guard file.isFileURL, file.pathExtension == "numbers", !sheet.isEmpty, !table.isEmpty else {
             throw Failure.invalid
         }
-        location = Request(path: file.standardizedFileURL.resolvingSymlinksInPath().path, sheet: sheet, table: table)
+        location = Request(path: file.standardizedFileURL.path, sheet: sheet, table: table)
         self.call = call
     }
 
@@ -111,7 +111,7 @@ public struct NumbersDocument: TableWriter {
         function value(cell, header) {
             const formula = cell.formula()
             check(formula === null || formula === undefined || formula === '')
-            if (!header) check(cell.format() === 'text')
+            if (!header) { const f = cell.format(); check(f === 'text' || f === undefined) }
             const v = cell.value()
             check(v == null || typeof v === 'string')
             return v == null ? '' : v

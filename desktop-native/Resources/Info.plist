@@ -4,6 +4,8 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Etc.</string>
 	<key>CFBundleExecutable</key>
 	<string>Pip</string>
 	<key>CFBundleIconFile</key>
@@ -14,31 +16,31 @@
 	<string>6.0</string>
 	<key>CFBundleName</key>
 	<string>Etc.</string>
-	<key>CFBundleDisplayName</key>
-	<string>Etc.</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>0.1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>LSUIElement</key>
 	<false/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Etc. reads and fills the Numbers table you are working in, only after you say yes.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
-	<key>NSPrincipalClass</key>
-	<string>NSApplication</string>
-	<key>LSApplicationCategoryType</key>
-	<string>public.app-category.productivity</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Etc. listens while you hold the talk key. If you turn on Listen after offers, it also listens for up to five seconds after an offer.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Etc. turns speech into text on this Mac so you can ask questions or correct an offer. Saving still requires a click or key.</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>After you approve, Etc. saves one follow-up reminder, reads it back to check it, and removes it again if you choose Undo.</string>
 	<key>NSRemindersUsageDescription</key>
 	<string>After you approve, Etc. saves one follow-up reminder, reads it back to check it, and removes it again if you choose Undo.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Etc. turns speech into text on this Mac so you can ask questions or correct an offer. Saving still requires a click or key.</string>
 </dict>
 </plist>
