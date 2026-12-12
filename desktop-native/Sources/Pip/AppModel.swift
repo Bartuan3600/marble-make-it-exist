@@ -173,7 +173,8 @@ final class AppModel {
             runBook = TableRunBook(url: paths.tableRuns)
             ruleBook = RuleBook(url: paths.rules)
         }
-        if DocumentSource.spec(CommandLine.arguments) != nil {
+        documentFiles = tableDemo ? nil : DocumentSource.current(CommandLine.arguments)
+        if documentFiles != nil {
             tableRoutine.bringFront = { true }    // saved files: no app to bring forward
         }
         tableRuns = runBook.all
@@ -287,7 +288,7 @@ final class AppModel {
         let rules = ruleBook
         tableRoutine.keepLimit = { rules.keep($0) }
         tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments)
-                                  ?? DocumentSource.make(arguments: CommandLine.arguments) ?? NumbersSource.make(),
+                                  ?? documentFiles.map(DocumentSource.make) ?? NumbersSource.make(),
                               routine: tableRoutine, limit: { rules.limit })
         syncTables()
         opensAtLogin = LoginItem.isOn
@@ -649,6 +650,33 @@ final class AppModel {
     static let welcomedKey = "welcomed"
     /// `--demo-table`: the engine runs on made-up tables in memory, and the window says so.
     @ObservationIgnored private let tableDemo = MemoryTableDemo.words(CommandLine.arguments) != nil
+
+    /// Saved files Etc. may fill instead of the front Numbers document (`--document-target` or "Use files…").
+    private(set) var documentFiles: DocumentSource.Spec?
+
+    /// "Use files…": the person picks the file to fill and the files to copy from. Kept across launches.
+    func chooseDocumentFiles() {
+        guard !tableDemo, let spec = DocumentSource.choose() else { return }
+        DocumentSource.saved = spec
+        switchTables(to: spec)
+    }
+
+    /// Back to the front Numbers document. The saved choice is forgotten.
+    func stopUsingDocumentFiles() {
+        DocumentSource.saved = nil
+        switchTables(to: nil)
+    }
+
+    private func switchTables(to spec: DocumentSource.Spec?) {
+        tables?.stop()
+        documentFiles = spec
+        tableRoutine.bringFront = spec == nil ? { await TableRoutine.bringNumbersFront() } : { true }
+        let rules = ruleBook
+        tables = TableWatcher(source: spec.map(DocumentSource.make) ?? NumbersSource.make(), routine: tableRoutine,
+                              limit: { rules.limit })
+        Log.write(spec == nil ? "documents: back to Numbers" : "documents: \(spec!.sources.count) source file(s)")
+        syncTables()
+    }
 
     /// The table watcher runs while Eti watches and the table routine is not paused.
     /// Stopping it takes a review that is only an offer off the pill; a run in progress finishes.

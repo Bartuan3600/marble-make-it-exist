@@ -47,8 +47,8 @@ public enum DocumentFailure: Error, Equatable {
 public struct FileTable: TableWriter {
     public let url: URL
     let codec: any DocumentCodec
-    let sheet: String
-    let table: String
+    public let sheet: String
+    public let table: String
     /// Physical rows when the adapter was made. Blank rows this adapter appends past them are removed again.
     let keep: Int
     /// Empty slots offered below the table, so a file without empty rows can still take new rows.

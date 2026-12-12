@@ -54,9 +54,21 @@ open dist/Etc.app --args \
 2. Etc. offers the other three invoices. Approve; the file gains three rows.
 3. Undo removes them, and the file is byte for byte as you saved it.
 
+Without flags: menu bar › Use Files… picks the file to fill (and which table,
+list or form when it has several), then the files to copy from. The choice stays
+until Stop Using … in the same menu. Launch flags win over it.
+
 - Destinations: `.xlsx` (one table per sheet, headers in row 1), `.docx` (each
   top-level table), `.csv`/`.tsv`, `.txt` (tab-separated blocks), `.md` (pipe
   tables) and `.rtf`. Add `#Sheet` to the target when the file has several tables.
+- Lists in `.txt`, `.md`, `.rtf` and `.docx`: items with one marker (`- `, `* `,
+  `• `, `1. `, or Word's own bullets and numbering), split by one separator
+  (` · `, ` — `, ` | `, `, `…). Type one item with the ID, for example
+  `- INV-101 · Birch & Co · €120.00`, and Etc. offers the other items.
+- Forms in the same files: lines like `Customer: ____`. Type a source ID into
+  one field (`Invoice: INV-103`) and Etc. offers to fill the empty fields whose
+  labels match the source's column names. A field that already disagrees with
+  that record stops the offer. Undo puts the blanks back and keeps your ID.
 - Sources: the same formats, read-only, and PDFs. Several PDFs become one table of
   their `Label: value` lines (for example `Invoice: INV-201`), one row per file.
 - Only the named files are read. Nothing is written without a yes.
