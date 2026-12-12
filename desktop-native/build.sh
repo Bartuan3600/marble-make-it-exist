@@ -24,6 +24,8 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/Pip"
 cp "$here/Resources/Info.plist" "$app/Contents/Info.plist"
+mkdir -p "$app/Contents/Resources/logos"
+cp "$here"/Resources/logos/*.png "$app/Contents/Resources/logos/"
 
 # The icon is drawn by the app's own code, so there is no binary asset in the repo.
 iconset=$(mktemp -d)/Pip.iconset

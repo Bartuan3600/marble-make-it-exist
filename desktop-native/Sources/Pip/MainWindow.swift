@@ -14,7 +14,7 @@ struct MainWindow: View {
             case .story:
                 StoryView(model: model)
             case .welcome:
-                WelcomeView(model: model).frame(maxWidth: 460)
+                WelcomeView(model: model)
             case .settings:
                 Text("Settings")
                     .font(Theme.title)
