@@ -237,13 +237,13 @@ final class PillController {
         Log.write("pill slot \(slot.rawValue) frame \(Int(x)) \(Int(bottom)) \(Int(size.width)) \(Int(size.height))")
     }
 
-    /// The middle of the yes or Undo button, counted from the top left of the first screen as the pointer is.
-    /// For the live demo. nil: no pill.
-    func place(ofYes yes: Bool) -> CGPoint? {
+    /// A point on the pill, counted from the top left of the first screen as the pointer is: this far from its
+    /// right end, or its middle. For the live demo. nil: no pill.
+    func place(fromRight distance: CGFloat?) -> CGPoint? {
         guard scene.pillOpen, !scene.pillFrame.isEmpty, let first = NSScreen.screens.first else { return nil }
-        let pill = scene.pillFrame, chip = scene.treat.chipFrame
-        let at = yes && !chip.isEmpty ? CGPoint(x: chip.midX, y: chip.midY) : CGPoint(x: pill.maxX - (yes ? 72 : 38), y: pill.midY)
-        return CGPoint(x: panel.frame.minX + at.x, y: first.frame.maxY - panel.frame.maxY + at.y)
+        let pill = scene.pillFrame
+        return CGPoint(x: panel.frame.minX + (distance.map { pill.maxX - $0 } ?? pill.midX),
+                       y: first.frame.maxY - panel.frame.maxY + pill.midY)
     }
 
     // MARK: Click-through and hover

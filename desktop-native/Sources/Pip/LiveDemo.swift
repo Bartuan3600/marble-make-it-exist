@@ -111,7 +111,8 @@ final class LiveDemo {
         if !AXIsProcessTrusted() { found.append("Allow Accessibility in Settings. Without it Eti sees no document.") }
         if NSWorkspace.shared.urlForApplication(withBundleIdentifier: NumbersApp.id) == nil { found.append("Numbers is not installed.") }
         if model.access.numbers == .denied { found.append("Allow Numbers under Privacy & Security › Automation.") }
-        if model.access.microphone != .allowed { found.append("The microphone is not allowed. Press \(Scene.say.key) twice instead of speaking.") }
+        if !MacVoice.microphoneEnabled { found.append("Voice is off. Turn this demo off, switch on Listen after offers in Settings, then come back. Or press \(Scene.say.key) twice instead of speaking.") }
+        else if model.access.microphone != .allowed { found.append("The microphone is not allowed. Press \(Scene.say.key) twice instead of speaking.") }
         if model.talkKey == .off { found.append("The talk key is off in Settings.") }
         let copies = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "").count
         if copies > 1 { found.append("Etc. is open \(copies) times. Quit the others.") }
@@ -153,10 +154,13 @@ final class LiveDemo {
 
     /// Shows the audience where the answer is: the pointer glides there, then the same thing happens as with the key.
     private func point(at button: PillButton, then act: @escaping @MainActor () -> Void) {
-        guard let place = model?.place(of: button) else { return act() }
+        guard let model, let pill = model.place(of: nil) else { return act() }
         isPointing = true
         Task {
-            await DemoStage.glide(to: place)
+            await DemoStage.glide(to: pill, seconds: 0.9)      // under the pointer the pill opens and shows its buttons
+            try? await Task.sleep(for: .milliseconds(350))
+            if let place = model.place(of: button) { await DemoStage.glide(to: place, seconds: 0.3) }
+            try? await Task.sleep(for: .milliseconds(350))
             isPointing = false
             act()
         }
@@ -505,17 +509,16 @@ enum DemoStage {
 
     // MARK: The pointer
 
-    /// Moves the real pointer there in about a second, slow at both ends.
-    static func glide(to end: CGPoint) async {
+    /// Moves the real pointer there, slow at both ends.
+    static func glide(to end: CGPoint, seconds: Double) async {
         guard let start = CGEvent(source: nil)?.location else { return }
-        let steps = 55
+        let steps = max(1, Int(seconds * 60))
         for step in 1...steps {
             let t = Double(step) / Double(steps), eased = t * t * (3 - 2 * t)
             let at = CGPoint(x: start.x + (end.x - start.x) * eased, y: start.y + (end.y - start.y) * eased)
             CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
             try? await Task.sleep(for: .milliseconds(16))
         }
-        try? await Task.sleep(for: .milliseconds(350))
     }
 
     // MARK: Windows

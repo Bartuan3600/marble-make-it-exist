@@ -1077,13 +1077,13 @@ final class AppModel {
         routineBook = RoutineBook(url: paths.learnedRoutines)
         habitBook = HabitBook(url: paths.habits)
         ownRuleBook = OwnRuleBook(url: paths.ownRules)
-        let rules = ruleBook
-        tableRoutine.keepLimit = { rules.keep($0) }
+        savedBook = SavedRoutineBook(url: paths.learnedRoutines.deletingLastPathComponent().appendingPathComponent("saved-numbers.json"))
+        tableRoutine.savedRoutines = savedBook
         tableRoutine.forgetKept()
         (story, keptStory, taughtBy) = (nil, nil, nil)
         tableRuns = runBook.all
         rule = ruleBook.rule
-        learnedRoutines = routineBook.all
+        reloadSavedNumbers()
         showHabits()
         ownRules = ownRuleBook.all
         switchTables(to: demo ? nil : DocumentSource.current(CommandLine.arguments))
@@ -1109,8 +1109,8 @@ final class AppModel {
 
     func openStage() { syncTables() }
     func sayYes() { tableRoutine.accept() }
-    /// The middle of a button on the pill, counted from the top left of the first screen. nil: no pill.
-    func place(of button: LiveDemo.PillButton) -> CGPoint? { pill.place(ofYes: button == .yes) }
+    /// A button on the pill, or its middle. nil: no pill.
+    func place(of button: LiveDemo.PillButton?) -> CGPoint? { pill.place(fromRight: button.map { $0 == .yes ? 66 : 58 }) }
 
     // MARK: The window: the run's story, first start, routines, login item
 
