@@ -26,6 +26,10 @@ struct RoutineCardView: View {
     var review: CompletionReviewState? = nil
     /// Teach Eti: spoken improvements ("skip rows under €100"), as warm note chips at the bottom.
     var refinements: [String] = []
+    /// The saved routine this offer comes from. It stands in the header in place of the destination.
+    var fromRoutine: String? = nil
+    /// After the run: how many rows were left out and why ("2 skipped · over €100"). One small line.
+    var skipped: String? = nil
     /// A click on an item takes it out of the offer. nil: not now.
     var onDrop: ((String) -> Void)? = nil
 
@@ -54,6 +58,14 @@ struct RoutineCardView: View {
                 Text("+\(hidden) more")
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.quietInk)
+                    .padding(.top, 2)
+            }
+            if let skipped, !proposes {
+                Text(skipped)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.quietInk)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 2)
             }
             if let why, !(why.reason.isEmpty && why.source.isEmpty) {
@@ -109,14 +121,15 @@ struct RoutineCardView: View {
 
     // MARK: Parts
 
-    /// Where it goes. While it is an offer, the same line says which key opens the exact values.
+    /// Where it goes, or the saved routine it comes from (the exact place then shows with the
+    /// details). While it is an offer, the same line says which key opens the exact values.
     private var header: some View {
         HStack(spacing: 8) {
-            Text(open && !routine.destinationDetail.isEmpty ? "\(routine.destination) · \(routine.destinationDetail)"
-                                                            : routine.destination)
+            Text(place)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .accessibilityLabel("Goes into \(routine.destination) \(routine.destinationDetail)")
+                .accessibilityLabel((fromRoutine.map { "From your routine \($0). " } ?? "")
+                                    + "Goes into \(routine.destination) \(routine.destinationDetail)")
             Spacer(minLength: 0)
             if proposes, !open, !answered {
                 Text("\(PillKey.why.label) details")
@@ -126,6 +139,14 @@ struct RoutineCardView: View {
         .font(.system(size: 12))
         .foregroundStyle(Theme.quietInk)
         .padding(.bottom, 4)
+    }
+
+    private var place: String {
+        if open {
+            return routine.destinationDetail.isEmpty ? routine.destination
+                                                     : "\(routine.destination) · \(routine.destinationDetail)"
+        }
+        return fromRoutine.map { "From your routine “\($0)”" } ?? routine.destination
     }
 
     /// One item: its name and its mark at the end; below it the exact values while the card is open.

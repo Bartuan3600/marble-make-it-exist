@@ -148,11 +148,18 @@ final class TableRoutine {
         case .review: return voice?.micAvailable == true ? PillKey.basic + [.speak] : PillKey.basic
         case .result where candidate != nil:
             return voice?.micAvailable == true ? [.yes, .waveOff, .speak] : [.yes, .waveOff]
+        // A result: the wave-off key closes it, like its ×. The yes key is a treat after a good one.
+        case .result: return takesTreat ? [.yes, .waveOff] : [.waveOff]
         case .working: return PillKey.basic
         case .nudge: return [.waveOff]
         default: return []
         }
     }
+    /// A finished run is on the pill and nothing is asked: the yes key is a treat for Eti (Treat.swift).
+    /// Never while "Save as a routine?" is up: there the yes key saves.
+    var takesTreat: Bool { stage == .result && candidate == nil && run?.face.mood == .done }
+    /// Eti heard praise while the microphone was on anyway. UI only.
+    var onPraise: () -> Void = {}
     /// The talk key or the chip is held: the wave-off key then forgets the words instead.
     var isTalking: Bool { input?.holdingTalkKey == true }
 
@@ -488,6 +495,10 @@ final class TableRoutine {
             switch note.intent {
             case .approve, .save: saveRoutine()
             case .name(let name): saveRoutine(named: name)
+            case .edit(let text) where Treat.isPraise(text):
+                // "Good boy": a treat. Nothing is saved or changed, and the save question stays.
+                onPraise()
+                listenAgain()
             case .edit(let text) where Instruction.mightDescribeRoutine(text, naming: true):
                 // A model can suggest a label, never persist it. The next Yes or
                 // Save applies only to the suggestion visibly attached to this result.
@@ -697,10 +708,18 @@ final class TableRoutine {
         self.candidate = nil
         input?.show(nil)
         voice = nil
-        routineNotice = "Saved “\(chosen)”"
+        let saved = PillLook.savedPrefix + chosen + "”"
+        routineNotice = saved
         onRoutinesChanged()
         publish(nod: true)
         leaveLater(Self.resultSeconds)
+        // One line on the small card, then the card leaves. The result and Undo stay on the pill.
+        Task {
+            try? await Task.sleep(for: .seconds(Self.noteSeconds))
+            guard self.stage == .result, self.routineNotice == saved else { return }
+            self.routineNotice = nil
+            self.publish()
+        }
     }
 
     func savedRulesChanged() {
@@ -892,7 +911,10 @@ final class TableRoutine {
             var look = PillLook(run.face)
             if stage == .working, run.waitingForNumbers { look.text = "Waiting for Numbers…" }
             look.fromRoutine = run.fromRoutine
-            if stage == .result { look.skippedSummary = run.skippedSummary }
+            if stage == .result {
+                look.skippedSummary = run.skippedSummary
+                look.dismissable = true
+            }
             look.routineNotice = routineNotice
             if let proposed {
                 look.pendingRule = proposed.text + (proposed.scope == .everywhere ? " everywhere" : "")

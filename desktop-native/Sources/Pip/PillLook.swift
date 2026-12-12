@@ -51,6 +51,10 @@ struct PillLook: Equatable {
     var confirmRuleAndRun = false
     var routineNotice: String?
     var skippedSummary: String?
+    /// A result is on the pill (done, stopped, failed): it shows a quiet × that sends it away.
+    /// Undo stays in the window. Not while "Save as a routine?" is up: its card has its own no.
+    var dismissable = false
+    var canDismiss: Bool { dismissable && saveRoutineName == nil }
 
     init(text: String, accessory: Accessory, dog: DogState, demo: Bool, why: WhyLook? = nil,
          clickAccepts: Bool = false, routine: RoutineLook? = nil, voice: VoiceFace? = nil, plan: PlanLook? = nil) {
@@ -96,8 +100,9 @@ struct PillLook: Equatable {
     /// The card says what Eti will touch: where, and the items' names. With one item the pill
     /// says it all, so the card stays away until the why lines are open (they open inside it).
     var card: RoutineLook? {
-        guard let routine, plan != nil || confidence != nil || review != nil ||
-                routine.items.count >= 2 || why != nil || valuesChanged else { return nil }
+        // An offer from a saved routine names it on the card, and a result says what was skipped there.
+        guard let routine, plan != nil || confidence != nil || review != nil || fromRoutine != nil ||
+                skippedSummary != nil || routine.items.count >= 2 || why != nil || valuesChanged else { return nil }
         return routine
     }
 
@@ -116,20 +121,23 @@ struct PillLook: Equatable {
     }
 
     var line: Line {
-        guard let voice else { return .eti(text) }
+        // `says`: a rule or a routine is being settled, and Eti's line asks or answers that.
+        let own = says ?? text
+        guard let voice else { return .eti(own) }
         if let intent = voice.intent {
             let summary = voice.intentSummary ?? ""
-            return .eti(summary.isEmpty ? (intent == .unclear ? VoiceFace.unclearLine : text) : summary)
+            return .eti(summary.isEmpty ? (intent == .unclear ? VoiceFace.unclearLine : own) : summary)
         }
         if let heard = voice.heard, !heard.isEmpty { return .person(heard) }
-        return .eti(text)
+        return .eti(own)
     }
 
     /// The one spot on the pill that belongs to the microphone.
     enum Mic: Equatable {
         /// No mic, or nothing to say right now: the spot is not there and the pill looks as it did before voice.
         case none
-        /// The mic is on. `endsAt` nil: it stays on for as long as the talk key or the chip is held.
+        /// The mic is on. The pill shows one steady dot for it, whatever the level and the end are.
+        /// `endsAt` nil: it stays on while the offer is open, or while the talk key or the chip is held.
         case live(level: Double, endsAt: Date?)
         /// The mic is off again; Eti is working out what the words mean.
         case settling
@@ -287,7 +295,7 @@ extension TablePreview.Row {
 /// PREVIEW copy of the planned voice fields of `PillFace`: is the microphone on, how loud is it,
 /// what was heard, and what Eti made of it. The backend fills these; the views only draw them.
 ///
-/// When an offer appears Eti listens by itself for a few seconds (`listening`, `listenEndsAt`).
+/// While an offer is on screen Eti listens by itself (`listening`; `listenEndsAt` is nil then).
 /// Words arrive in `heard` while they are spoken; `heardFinal` closes them; then `intent` and
 /// `intentSummary` say what Eti understood ("Yes, all 3", "Only INV-205, INV-206", "Tuesday instead").
 /// Narrowing changes `RoutineLook.items`, added info changes their `detail`.

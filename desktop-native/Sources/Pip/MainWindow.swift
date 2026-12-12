@@ -357,10 +357,10 @@ struct SettingsView: View {
     }
 
     private var listenDetail: String {
-        guard model.listenAfterOffers else { return "The microphone is off." }
+        guard model.listenAfterOffers else { return "The microphone is off. Only the talk key turns it on." }
         if model.access.microphone != .allowed { return "Allow Microphone and Speech Recognition in macOS to answer by voice." }
         let status = model.voicePreparationNote ?? model.voiceModel.line
-        return status + " Eti listens while the Numbers offer is open. Click the mic to stop."
+        return status + " While an offer is on screen, Eti listens. A honey mic dot on the pill shows it. Click the dot to stop."
     }
 }
 
