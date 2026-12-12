@@ -1,0 +1,31 @@
+{
+  "appId": "local.marble.pip.practice",
+  "productName": "Pip",
+  "asar": true,
+  "afterPack": "./after-pack.cjs",
+  "directories": { "app": "build/app", "output": "dist", "buildResources": "native" },
+  "files": ["**/*"],
+  "extraResources": [{ "from": "build/recall", "to": "recall" }],
+  "npmRebuild": false,
+  "buildDependenciesFromSource": false,
+  "publish": null,
+  "toolsets": { "nsis": "1.2.1" },
+  "win": {
+    "target": ["nsis", "portable"],
+    "signExecutable": false,
+    "requestedExecutionLevel": "asInvoker"
+  },
+  "nsis": {
+    "artifactName": "Pip-Setup.exe",
+    "oneClick": false,
+    "perMachine": false,
+    "allowElevation": false,
+    "packElevateHelper": false,
+    "runAfterFinish": true,
+    "differentialPackage": false
+  },
+  "portable": {
+    "artifactName": "Pip.exe",
+    "requestExecutionLevel": "user"
+  }
+}
