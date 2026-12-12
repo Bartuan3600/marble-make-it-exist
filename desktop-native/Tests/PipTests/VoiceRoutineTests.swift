@@ -35,6 +35,34 @@ final class VoiceRoutineTests: XCTestCase {
                                headers: ["Invoice", "Vendor", "Amount"], rows: rows))
     }
 
+    func testHandEntered1840ReplacesFourRowOfferAndRejectsItsOldApproval() async throws {
+        let invoices = [["INV-204", "Alder Studio", "€1,840.00"], ["INV-205", "Fern Press", "€620.00"],
+                        ["INV-206", "Orchid", "€365.00"], ["INV-207", "Birch", "€415.00"]]
+        let source = table("Inbox", invoices)
+        let empty = ["", "", ""]
+        let log = table("Log", Array(repeating: empty, count: 4))
+        let columns = source.snapshot.headers.map { TablePreview.Column(source: $0, destination: $0) }
+        let batch = TableBatch(table: log, source: source, key: "Invoice", mapping: columns)
+        let controller = TableRoutine()
+        let initial = await batch.observe()
+        let four = try XCTUnwrap(initial)
+        controller.offer(four, from: batch)
+        XCTAssertEqual(controller.latest?.run.preview.rows.count, 4)
+        let typed = ["INV-204", "Alder Studio", "1840"]
+        log.type(row: 0, typed)
+        await controller.refreshReview(isOff: { _ in false })
+        let three = try XCTUnwrap(controller.latest?.run)
+        XCTAssertNotEqual(three.id, four.id)
+        XCTAssertEqual(three.preview.rows.map(\.caseID), ["INV-205", "INV-206", "INV-207"])
+        XCTAssertTrue(three.preview.leftOut.isEmpty)
+        let stale = await batch.approve(four.id)
+        XCTAssertNil(stale)
+        XCTAssertEqual(log.snapshot.rows, [typed, empty, empty, empty])
+        await controller.refreshReview(isOff: { _ in false })
+        XCTAssertEqual(controller.reviewID, three.id)
+        controller.withdraw()
+    }
+
     func testSpokenRuleSaveAndNextOffer() async throws {
         let voice = Speech(), book = SavedRoutineBook(url: nil)
         let controller = TableRoutine()

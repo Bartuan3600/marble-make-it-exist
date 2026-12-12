@@ -95,6 +95,7 @@ final class TableRoutine {
     }
     /// The steps of work Eti recognised. nil: the offer comes from a row the person typed.
     private(set) var plan: PlanLook?
+    private var reviewWork: KnownWork.Current?
     private var process: KnownProcess?
     /// The known work of the offer or run on the pill.
     var offered: KnownProcess? { process }
@@ -231,6 +232,23 @@ final class TableRoutine {
 
     // MARK: From the watcher
 
+    /// Re-read the exact batch on the pill, even when its activity signal has
+    /// expired or another source is open. An edit always needs a fresh approval.
+    func refreshReview(isOff: (TableRun) -> Bool) async {
+        guard canObserve, let batch, let id = reviewID else { return }
+        let next = await batch.observe()
+        let visible = await batch.visibleReviewID
+        guard !Task.isCancelled, canObserve, self.batch === batch, reviewID == id, visible != id else { return }
+        guard let next, next.id == visible, !isOff(next) else {
+            withdraw(reason: "reviewChanged")
+            if let next { await batch.stop(next.id) }
+            else if let summary = await batch.nothingLeftSummary { nudge(summary) }
+            return
+        }
+        Log.write("tables: refreshed review of \(next.preview.rows.count) row(s)")
+        offer(next, from: batch, as: reviewWork)
+    }
+
     /// A new review from the engine. A newer review replaces one that is still only an offer.
     func offer(_ review: TableRun, from batch: TableBatch, as work: KnownWork.Current? = nil) {
         guard review.phase == .review, stage == .off || stage == .review || stage == .nudge, mayShow() else { return }
@@ -240,6 +258,7 @@ final class TableRoutine {
         suggestedName = nil
         proposed = nil
         routineNotice = nil
+        reviewWork = work
         plan = work.map { PlanLook($0, review: review.preview) }
         process = work?.match.process
         mailIsOpen = false
@@ -918,6 +937,7 @@ final class TableRoutine {
         note = nil
         batch = nil
         plan = nil
+        reviewWork = nil
         process = nil
         input?.show(nil)
         voice = nil

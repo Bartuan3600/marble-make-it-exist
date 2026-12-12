@@ -67,7 +67,7 @@ final class TableWatcher {
     private let names: @Sendable () -> [String]
     /// The person switched this learned routine off: no offer for its tables.
     private let isOff: @Sendable (TableRun) -> Bool
-    /// Work Eti recognises from the last minute. It comes before learning from a typed row.
+    /// Work Eti recognises from the last minute. An explicit request takes priority.
     private let known: KnownWork
     private var hasOpenTable = false
     private var lastAmbiguous: TablePlace?
@@ -208,8 +208,17 @@ final class TableWatcher {
         }
         await learn()
         guard !Task.isCancelled, !routine.isBusy else { return }
-        if routine.reviewID == nil || routine.plan != nil || known.wanted != nil,
-           !routine.hasRoutinePrompt, let work = await known.recognise() {
+        // A visible offer owns its batch. Re-check it even if the original
+        // signal expired, and prefer a just-typed example over passive file work.
+        if routine.reviewID != nil, known.wanted == nil || routine.hasRoutinePrompt {
+            await routine.refreshReview(isOff: isOff)
+            return
+        }
+        if known.wanted == nil {
+            await observePairs()
+            guard !Task.isCancelled, routine.canObserve, routine.reviewID == nil else { return }
+        }
+        if !routine.hasRoutinePrompt, let work = await known.recognise() {
             guard !Task.isCancelled, routine.canObserve, !routine.isBusy, !routine.hasRoutinePrompt else { return }
             if let review = await work.batch.observe(), review.phase == .review {
                 if let shown = routine.batch, shown !== work.batch, routine.stage == .review {
@@ -229,16 +238,6 @@ final class TableWatcher {
                     known.want(nil)
                     onTold(false)
                 }
-            }
-        }
-        await observePairs()
-        // The table changed under the review: the engine dropped it, so the pill drops it too.
-        // A correction or a rule may have replaced the review while the engine answered: ask about the
-        // one that is still on the pill, or a good offer would leave without a word.
-        if routine.canObserve, let id = routine.reviewID, let batch = routine.batch {
-            let pending = await batch.visibleReviewID
-            if pending != id, routine.canObserve, routine.reviewID == id, routine.batch === batch {
-                routine.withdraw(reason: "reviewChanged")
             }
         }
         guard !Task.isCancelled else { return }
@@ -394,15 +393,16 @@ enum NumbersSource {
         // The adapter and TableBatch validate each exact binding when observed.
         // Discovery limits, blank-row guesses and other tables never displace it.
         var read: [(doc: NumbersDocument, state: TableState)] = []
+        var failures = Set<String>()
         for name in place.tables.prefix(8) {
-            guard let doc = try? NumbersDocument(file: file, sheet: place.sheet, table: name),
-                  let state = try? doc.read() else { continue }
-            read.append((doc, state))
+            do {
+                let doc = try NumbersDocument(file: file, sheet: place.sheet, table: name)
+                read.append((doc, try doc.read()))
+            } catch {
+                failures.insert(NumbersDocument.diagnostic(error))
+            }
         }
-        // The adapter refuses a table it cannot verify (formulas, a cell format it does not accept,
-        // locked, too large). Say how many, never which values.
-        let tried = min(place.tables.count, 8)
-        if read.count < tried { Log.write("tables: \(tried - read.count) of \(tried) could not be read by NumbersDocument") }
+        if !failures.isEmpty { Log.write("tables: unreadable " + failures.sorted().joined(separator: ", ")) }
         let learned = choose(read.map { ($0.state.table, $0.state) }, excluding: candidates)
         return bound + learned.prefix(TableWatcher.maxSources).compactMap { pair in
             guard let source = read.first(where: { $0.state.table == pair.source }),
