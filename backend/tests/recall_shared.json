@@ -1,0 +1,218 @@
+{
+ "today": "2026-12-07",
+ "note": "cases: reply -> follow-up date, or null when Pip must not schedule one. Read by backend/tests/test_recall.py and desktop/test_pill.mjs so both engines agree. amounts: money text -> number, or null when it is not clear. notes: correction on a Mon 2026-12-14 follow-up -> new date, or null when the offer stays as it was.",
+ "cases": [
+  {
+   "says": "We'll pay the day after tomorrow.",
+   "followup": "2026-12-10"
+  },
+  {
+   "says": "We will pay a week from tomorrow.",
+   "followup": "2026-12-16"
+  },
+  {
+   "says": "We will pay a week from Friday.",
+   "followup": null
+  },
+  {
+   "says": "We will pay Friday week.",
+   "followup": null
+  },
+  {
+   "says": "We will pay two weeks from tomorrow.",
+   "followup": null
+  },
+  {
+   "says": "We will pay 3 days from today.",
+   "followup": null
+  },
+  {
+   "says": "We will pay the day before Friday.",
+   "followup": null
+  },
+  {
+   "says": "We will pay the Monday after 11 December.",
+   "followup": null
+  },
+  {
+   "says": "The weekend before 18 December we will pay.",
+   "followup": null
+  },
+  {
+   "says": "We will pay on Tuesday, 11 December.",
+   "followup": null
+  },
+  {
+   "says": "We will pay on Monday, Dec 11.",
+   "followup": null
+  },
+  {
+   "says": "We will pay on Friday the 18th.",
+   "followup": "2026-12-21"
+  },
+  {
+   "says": "We will pay on Fri 11 Dec.",
+   "followup": "2026-12-14"
+  },
+  {
+   "says": "We will pay on January the 11th.",
+   "followup": "2027-01-12"
+  },
+  {
+   "says": "We will pay on the 22nd.",
+   "followup": "2026-12-23"
+  },
+  {
+   "says": "We will pay on 18/12/2026.",
+   "followup": "2026-12-21"
+  },
+  {
+   "says": "We will pay on 11/12/2026.",
+   "followup": null
+  },
+  {
+   "says": "We will pay on 10 December, no, make that 17 December.",
+   "followup": null
+  },
+  {
+   "says": "We will pay either Friday or Monday.",
+   "followup": null
+  },
+  {
+   "says": "Meeting on 10 December. We will pay on 18 December.",
+   "followup": "2026-12-21"
+  },
+  {
+   "says": "Your invoice dated 1 December arrived. We will pay on 15 December.",
+   "followup": "2026-12-16"
+  },
+  {
+   "says": "I doubt we will pay on 11 December.",
+   "followup": null
+  },
+  {
+   "says": "No doubt we will pay on 11 December.",
+   "followup": "2026-12-14"
+  },
+  {
+   "says": "It is unlikely we will pay on 11 December.",
+   "followup": null
+  },
+  {
+   "says": "There is no way we will pay on 11 December.",
+   "followup": null
+  },
+  {
+   "says": "> We will pay on 11 December\nNo, that is wrong.",
+   "followup": null
+  },
+  {
+   "says": "We will pay on 18 December.\nOn Monday Kim wrote:\n> We will pay on 11 December.",
+   "followup": "2026-12-21"
+  },
+  {
+   "says": "We will pay before 11 December.",
+   "followup": "2026-12-14"
+  }
+ ],
+ "amounts": [
+  [
+   "1200",
+   1200
+  ],
+  [
+   "1,200",
+   1200
+  ],
+  [
+   "1.200",
+   1200
+  ],
+  [
+   "1.250,50",
+   1250.5
+  ],
+  [
+   "1,250.50",
+   1250.5
+  ],
+  [
+   "900,50",
+   900.5
+  ],
+  [
+   "900.5",
+   900.5
+  ],
+  [
+   "1.000.000",
+   1000000
+  ],
+  [
+   "310.",
+   310
+  ],
+  [
+   "0,5",
+   0.5
+  ],
+  [
+   "1,2500",
+   null
+  ],
+  [
+   "1.2,3",
+   null
+  ]
+ ],
+ "notes": [
+  [
+   "two days later",
+   "2026-12-16"
+  ],
+  [
+   "a day earlier",
+   "2026-12-11"
+  ],
+  [
+   "2 days earlier",
+   "2026-12-11"
+  ],
+  [
+   "make it Friday",
+   "2026-12-11"
+  ],
+  [
+   "on Friday the 18th",
+   "2026-12-18"
+  ],
+  [
+   "the day after tomorrow",
+   "2026-12-09"
+  ],
+  [
+   "not Friday, Thursday",
+   "2026-12-10"
+  ],
+  [
+   "Thursday instead of Friday",
+   "2026-12-10"
+  ],
+  [
+   "from Friday to Thursday",
+   "2026-12-10"
+  ],
+  [
+   "Friday or Thursday",
+   null
+  ],
+  [
+   "two weeks from Friday",
+   null
+  ],
+  [
+   "Tuesday, 11 December",
+   null
+  ]
+ ]
+}

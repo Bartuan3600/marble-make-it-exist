@@ -43,15 +43,24 @@ DAY_MONTH_RE = re.compile(
     r"\b(?:" + _WEEKDAY_FULL + r",?\s+)?" + _DAY + r"\s+(?:of\s+)?" + _MONTH + r"(?![a-z])" + _YEAR,
     re.I,
 )
-# "December 11", "Dec 11th, 2026"
-MONTH_DAY_RE = re.compile(r"\b" + _MONTH + r"\s+" + _DAY + r"\b" + _YEAR, re.I)
+# "December 11", "Dec 11th, 2026", "December the 11th"
+MONTH_DAY_RE = re.compile(r"\b" + _MONTH + r"\s+(?:the\s+)?" + _DAY + r"\b" + _YEAR, re.I)
 ISO_RE = re.compile(r"\b(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})\b")
 SLASH_RE = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})/(\d{4}|\d{2})(?![\d/])")
 # bare weekday without a day number: "on Friday", "next Tuesday"
 BARE_WEEKDAY_RE = re.compile(
     r"\b(?:(?P<qual>this|next|on|by|coming)\s+)?(?P<wd>" + _WEEKDAY_FULL + r")\b", re.I
 )
-RELATIVE_RE = re.compile(r"\b(?:(?P<week>a|one|1)\s+week\s+from\s+)?(?P<rel>today|tomorrow)\b", re.I)
+RELATIVE_RE = re.compile(
+    r"\b(?:(?P<week>a|one|1)\s+week\s+from\s+|(?P<next>(?:the\s+)?day\s+after\s+(?=tomorrow)))?(?P<rel>today|tomorrow)\b", re.I)
+# A weekday written right before a date: "Tuesday, 11 December", "Friday the 18th".
+WEEKDAY_PREFIX_RE = re.compile(
+    r"\b(" + "|".join(sorted(WEEKDAYS, key=len, reverse=True)) + r")\.?,?\s+(?:the\s+)?$", re.I)
+# Arithmetic on another day that code does not resolve: "two weeks from", "the day before", "the Monday after".
+OFFSET_RE = re.compile(
+    r"\b(?:(?:\w+\s+)?(?:days?|workdays?|weeks?|weekends?|fortnight|months?)|" + _WEEKDAY_FULL
+    + r")\s+(?:from|after|before|following)\s+(?:(?:this|next|coming|on|the)\s+)*$", re.I)
+WEEK_AFTER_RE = re.compile(r"\s+(?:week|fortnight)\b", re.I)  # "Friday week"
 # "the 22nd" with no month (#101): the month is implied only when exactly one such day falls in the
 # next IMPLIED_WINDOW_DAYS days (today included); otherwise the reply names no day code can pin down.
 ORDINAL_RE = re.compile(
@@ -92,8 +101,10 @@ def implied_month(day: int, today: date) -> Optional[date]:
     return hits[0] if len(hits) == 1 else None
 
 
-def _concrete(text: str, today: date) -> list:
-    """Dates with a day number: '11 December', 'Dec 22nd', ISO, and 'the 22nd' (implied month)."""
+def _concrete(text: str, today: date, unclear: Optional[list] = None) -> list:
+    """Dates with a day number: '11 December', 'Dec 22nd', ISO, and 'the 22nd' (implied month).
+    A day that contradicts its own weekday, or only anchors another day, is not a date: its span
+    goes to `unclear`, so nothing inside it is read as a day either."""
     out: list = []
     for rx in (DAY_MONTH_RE, MONTH_DAY_RE):
         for m in rx.finditer(text):
@@ -128,14 +139,40 @@ def _concrete(text: str, today: date) -> list:
         value = implied_month(int(m.group("day")), today)
         if value:
             out.append(DateMatch(value, m.start(), m.end(), "implied_month"))
+    return _settle(out, text, [] if unclear is None else unclear)
+
+
+def _settle(found: list, text: str, unclear: list) -> list:
+    out: list = []
+    for m in found:
+        offset = OFFSET_RE.search(text, 0, m.start)
+        if offset:
+            unclear.append((offset.start(), m.end))
+            continue
+        if m.kind not in ("weekday", "relative"):
+            named = WEEKDAY_PREFIX_RE.search(text, 0, m.start) or re.match(_WEEKDAY_FULL, text[m.start:m.end], re.I)
+            if named:
+                word = named.group(1) if named.re is WEEKDAY_PREFIX_RE else named.group()
+                start = named.start() if named.re is WEEKDAY_PREFIX_RE else m.start
+                if WEEKDAYS[word.lower()] != m.value.weekday():
+                    unclear.append((start, m.end))
+                    continue
+                m = DateMatch(m.value, start, m.end, m.kind)
+        elif m.kind == "weekday":
+            week = WEEK_AFTER_RE.match(text, m.end)
+            if week:
+                unclear.append((m.start, week.end()))
+                continue
+        out.append(m)
     return out
 
 
-def _loose(text: str, today: date) -> list:
-    """Days without a day number: today / tomorrow / (next) Friday."""
+def _loose(text: str, today: date, unclear: Optional[list] = None) -> list:
+    """Days without a day number: today / tomorrow / the day after tomorrow / (next) Friday."""
     out: list = []
+    unclear = [] if unclear is None else unclear
     for m in RELATIVE_RE.finditer(text):
-        offset = int(m.group("rel").lower() == "tomorrow") + (7 if m.group("week") else 0)
+        offset = int(m.group("rel").lower() == "tomorrow") + (7 if m.group("week") else 0) + int(bool(m.group("next")))
         out.append(DateMatch(today + timedelta(days=offset), m.start(), m.end(), "relative"))
     for m in BARE_WEEKDAY_RE.finditer(text):
         target = WEEKDAYS[m.group("wd").lower()]
@@ -144,17 +181,19 @@ def _loose(text: str, today: date) -> list:
         if ahead == 0 and qual != "this":
             ahead = 7
         out.append(DateMatch(today + timedelta(days=ahead), m.start(), m.end(), "weekday"))
-    return out
+    out = _settle(out, text, unclear)
+    return [m for m in out if not any(a < m.end and m.start < b for a, b in unclear)]
 
 
 def find_payment_date(text: str, today: date) -> Optional[DateMatch]:
     """Return the first concrete date named in `text`, or None for vague replies."""
     if not text:
         return None
-    candidates = _concrete(text, today)
+    unclear: list = []
+    candidates = _concrete(text, today, unclear)
     if candidates:
         return min(candidates, key=lambda c: c.start)
-    candidates = _loose(text, today)
+    candidates = _loose(text, today, unclear)
     if candidates:
         return min(candidates, key=lambda c: c.start)
     return None
@@ -165,8 +204,9 @@ def find_all_dates(text: str, today: date) -> list:
     concrete one ('Friday, 11 December') is the same mention and is dropped."""
     if not text:
         return []
-    concrete = _concrete(text, today)
-    loose = [m for m in _loose(text, today) if not any(c.start <= m.start < c.end or m.start <= c.start < m.end
+    unclear: list = []
+    concrete = _concrete(text, today, unclear)
+    loose = [m for m in _loose(text, today, unclear) if not any(c.start <= m.start < c.end or m.start <= c.start < m.end
                                                        for c in concrete)]
     return sorted(concrete + loose, key=lambda c: c.start)
 

@@ -167,6 +167,9 @@ test("findDate reads explicit days, tomorrow, weekdays and 'in N days'", () => {
   assert.equal(findDate("Payment on Dec 21st").iso, "2026-12-21");
   assert.equal(findDate("We'll wire it next Tuesday").iso, "2026-12-15");
   assert.equal(findDate("tomorrow morning").iso, "2026-12-12");
+  assert.equal(findDate("the day after tomorrow").iso, "2026-12-13");
+  assert.equal(findDate("on 4 January").iso, "2027-01-04", "early next year is not in the past");
+  assert.equal(findDate("on 30 February"), null);
   assert.equal(findDate("in 2 weeks").iso, "2026-12-25");
   assert.equal(findDate("We paid yesterday"), null);
 });

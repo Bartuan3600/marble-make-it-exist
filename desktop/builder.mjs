@@ -105,11 +105,18 @@ export function dateLabel(iso) { const d = parseIso(iso); return WD_LABEL[d.getU
 export function findDate(text, todayIso = TODAY_ISO) {
   const t = clean(text).toLowerCase();
   const today = parseIso(todayIso), year = today.getUTCFullYear();
+  // Same rule as the engine: a day far in the past means next year; a day that does not exist is no date.
+  const dayIn = (month, day, raw) => {
+    let d = new Date(Date.UTC(year, month, day));
+    if ((today - d) / 86400000 > 183) d = new Date(Date.UTC(year + 1, month, day));
+    return d.getUTCMonth() === month ? { iso: isoOf(d), raw } : null;
+  };
   const mon = "(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*";
   let m = new RegExp("\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?" + mon + "\\b").exec(t);
-  if (m) return { iso: isoOf(new Date(Date.UTC(year, MONTHS.indexOf(m[2]), +m[1]))), raw: m[0] };
+  if (m) return dayIn(MONTHS.indexOf(m[2]), +m[1], m[0]);
   m = new RegExp("\\b" + mon + "\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b").exec(t);
-  if (m) return { iso: isoOf(new Date(Date.UTC(year, MONTHS.indexOf(m[1]), +m[2]))), raw: m[0] };
+  if (m) return dayIn(MONTHS.indexOf(m[1]), +m[2], m[0]);
+  if (/\bday after tomorrow\b/.test(t)) return { iso: addDays(todayIso, 2), raw: "the day after tomorrow" };
   if (/\btomorrow\b/.test(t)) return { iso: addDays(todayIso, 1), raw: "tomorrow" };
   m = /\bin\s+(\d{1,2})\s+(day|days|week|weeks)\b/.exec(t);
   if (m) return { iso: addDays(todayIso, +m[1] * (m[2].startsWith("week") ? 7 : 1)), raw: m[0] };

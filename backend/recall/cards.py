@@ -558,14 +558,15 @@ class Facts:
 
 
 def _to_number(raw: str) -> Optional[float]:
+    """1200, 1,200.50 and 1.200,50. Anything that does not read one way only is None, never a guess."""
     raw = str(raw).rstrip(".,")
-    if re.fullmatch(r"\d{1,3}(?:\.\d{3})+", raw):  # 1.000 (European thousands)
-        raw = raw.replace(".", "")
-    raw = raw.replace(",", "")
-    try:
-        return float(raw)
-    except ValueError:
-        return None
+    if re.fullmatch(r"[1-9]\d{0,2}(?:\.\d{3})+(?:,\d{1,2})?", raw):  # 1.250,50
+        return float(raw.replace(".", "").replace(",", "."))
+    if re.fullmatch(r"[1-9]\d{0,2}(?:,\d{3})+(?:\.\d{1,2})?", raw):  # 1,250.50
+        return float(raw.replace(",", ""))
+    if re.fullmatch(r"\d+(?:[.,]\d{1,2})?", raw):  # 1250 / 1250.50 / 1250,50
+        return float(raw.replace(",", "."))
+    return None
 
 
 def _strip_words(name: str, words: List[str]) -> str:

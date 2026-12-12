@@ -13,7 +13,7 @@ import { createApiClient } from "./api-client.mjs";
 import { createMockBackend } from "./mock-backend.mjs";
 import { validateDef, ENDPOINT_DEFS } from "./contract-validate.mjs";
 import { keyToAction } from "./keys.mjs";
-import { decideOffline, resolveToday, isoOf, GENERATED, portableSource } from "./offline-rules.mjs";
+import { decideOffline, resolveToday, isoOf, GENERATED, portableSource, toNumber } from "./offline-rules.mjs";
 import { renderBlock, spliceBlock, spliced, TARGETS } from "./gen-routines.mjs";
 import {
   humanReason, learnedText, notesView, panelView, createWebSpeech,
@@ -566,6 +566,22 @@ test("card regexes run on browsers without regex modifiers (Safari before 26, No
     assert.doesNotMatch(out, /\(\?i:/, s);
     new RegExp(out);
   }
+});
+
+test("reply dates and amounts match the Python engine (shared backend/tests/recall_shared.json)", () => {
+  const { today, cases, amounts, notes } = JSON.parse(readFileSync(path.join(REPO, "backend", "tests", "recall_shared.json"), "utf8"));
+  for (const { says, followup } of cases) {
+    const p = decideOffline({ session_id: "d", surface: "browser", workflow_hint: "invoice-follow-up", case_id: "INV-204", case_title: "Fern Workshop",
+      visible_text: says, idle_ms: 900, user_typing: false, reply_visible: true }, { today });
+    const date = p.action_type === "schedule_followup" ? p.ghost_fields[0].value : null;
+    assert.equal(date, followup, says);
+  }
+  for (const [note, expected] of notes) {
+    const p = decideOffline({ session_id: "d", surface: "browser", workflow_hint: "invoice-follow-up", case_id: "INV-204", case_title: "Fern Workshop",
+      visible_text: "We will pay on 11 December.", idle_ms: 900, user_typing: false, reply_visible: true, user_note: note }, { today });
+    assert.equal(p.ghost_fields[0].value, expected || "2026-12-14", note);
+  }
+  for (const [raw, expected] of amounts) assert.equal(toNumber(raw), expected, raw);
 });
 
 test("offline rules reproduce EVERY example of every active routine card (no hardcoded regexes)", () => {

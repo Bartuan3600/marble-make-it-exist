@@ -138,7 +138,7 @@
           "re:\\bcall(?:ed|ing)? (?:it |that |this |the (?:payment|transfer) )?off\\b",
           "re:\\b(?:will|would|must|'ll) (?:have to )?wait\\b",
           "after next", "maybe", "might", "perhaps", "hopefully", "try to", "whether", "waiting for",
-          "hoping", "hope to", "was going to", "withdrawn", "retracted", "take that back", "on condition",
+          "hoping", "hope to", "re:(?<!no )(?<!without )\\bdoubt\\b", "unlikely", "no way", "is wrong", "was going to", "withdrawn", "retracted", "take that back", "on condition",
           "re:\\b(?:payment|transfer|wire)\\s+(?:details|instructions|terms|reference|information|plan|review|meeting|proposal|request)\\b",
           "re:\\b(?:pay|wire|transfer|remit)\\s+(?:us|me)\\b|\\b(?:pay|payment|wire|transfer|funds|money|remit)\\b[^.!?\\n]{0,60}\\b(?:to us|to me|into our account)\\b",
           "re:\\b(?:other|different|another|separate)\\s+(?:order|invoice|account|bill)\\b",

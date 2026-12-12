@@ -58,10 +58,17 @@ const WEEKDAY_FULL = "(?:monday|tuesday|wednesday|thursday|friday|saturday|sunda
 const DAY_RX = "(?<day>\\d{1,2})(?:st|nd|rd|th)?";
 const YEAR_RX = "(?:,?\\s+(?<year>\\d{4}))?";
 const DAY_MONTH_RE = new RegExp("\\b(?:" + WEEKDAY_FULL + ",?\\s+)?" + DAY_RX + "\\s+(?:of\\s+)?" + MONTH_RX + "(?![a-z])" + YEAR_RX, "gi");
-const MONTH_DAY_RE = new RegExp("\\b" + MONTH_RX + "\\s+" + DAY_RX + "\\b" + YEAR_RX, "gi");
+const MONTH_DAY_RE = new RegExp("\\b" + MONTH_RX + "\\s+(?:the\\s+)?" + DAY_RX + "\\b" + YEAR_RX, "gi");
 const ISO_RE = /\b(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})\b/g;
 const BARE_WEEKDAY_RE = new RegExp("\\b(?:(?<qual>this|next|on|by|coming)\\s+)?(?<wd>" + WEEKDAY_FULL + ")\\b", "gi");
-const RELATIVE_RE = /\b(?<rel>today|tomorrow)\b/gi;
+const SLASH_RE = /(^|[^\d/])(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})(?![\d/])/g;
+const RELATIVE_RE = /\b(?:(?<week>a|one|1)\s+week\s+from\s+|(?<next>(?:the\s+)?day\s+after\s+(?=tomorrow)))?(?<rel>today|tomorrow)\b/gi;
+const ORDINAL_RE = new RegExp("\\bthe\\s+(?<day>\\d{1,2})(?:st|nd|rd|th)\\b(?!\\s+(?:of\\s+)?(?:" + Object.keys(MONTHS).sort((a, b) => b.length - a.length).join("|") + ")(?![a-z]))", "gi");
+const IMPLIED_WINDOW_DAYS = 31;
+const WEEKDAY_PREFIX_RE = new RegExp("\\b(" + Object.keys(WEEKDAYS).sort((a, b) => b.length - a.length).join("|") + ")\\.?,?\\s+(?:the\\s+)?$", "i");
+const WEEKDAY_START_RE = new RegExp("^" + WEEKDAY_FULL, "i");
+const OFFSET_RE = new RegExp("\\b(?:(?:\\w+\\s+)?(?:days?|workdays?|weeks?|weekends?|fortnight|months?)|" + WEEKDAY_FULL + ")\\s+(?:from|after|before|following)\\s+(?:(?:this|next|coming|on|the)\\s+)*$", "i");
+const WEEK_AFTER_RE = /^\s+(?:week|fortnight)\b/i;
 const ROLLOVER_DAYS = 183;
 const DAY_MS = 86400000;
 
@@ -87,23 +94,57 @@ function resolveYear(month, day, year, today) {
   if (!year && (today - c) / DAY_MS > ROLLOVER_DAYS) c = utcDate(today.getUTCFullYear() + 1, month, day);
   return c;
 }
-/** First concrete date named in text -> { value: Date, start, end, kind } | null. */
-export function findPaymentDate(text, today) {
-  if (!text) return null;
-  const cand = [];
-  for (const rx of [DAY_MONTH_RE, MONTH_DAY_RE]) {
-    for (const m of text.matchAll(rx)) {
-      const value = resolveYear(MONTHS[m.groups.month.toLowerCase().replace(/\.$/, "")], +m.groups.day, m.groups.year ? +m.groups.year : null, today);
-      if (value) cand.push({ value, start: m.index, end: m.index + m[0].length, kind: "explicit" });
+/** Drop days that contradict their own weekday or only anchor another day ("two weeks from Friday"); dates.py _settle. */
+function settle(found, text, unclear) {
+  const out = [];
+  for (const m of found) {
+    const before = text.slice(0, m.start);
+    const offset = OFFSET_RE.exec(before);
+    if (offset) { unclear.push([offset.index, m.end]); continue; }
+    if (m.kind === "weekday") {
+      const week = WEEK_AFTER_RE.exec(text.slice(m.end));
+      if (week) { unclear.push([m.start, m.end + week[0].length]); continue; }
+    } else if (m.kind !== "relative") {
+      const prefix = WEEKDAY_PREFIX_RE.exec(before);
+      const word = prefix ? prefix[1] : (WEEKDAY_START_RE.exec(text.slice(m.start, m.end)) || [])[0];
+      if (prefix) m.start = prefix.index;
+      if (word && WEEKDAYS[word.toLowerCase()] !== weekdayOf(m.value)) { unclear.push([m.start, m.end]); continue; }
     }
+    out.push(m);
   }
-  for (const m of text.matchAll(ISO_RE)) {
-    const value = utcDate(+m.groups.year, +m.groups.month, +m.groups.day);
-    if (value) cand.push({ value, start: m.index, end: m.index + m[0].length, kind: "iso" });
+  return out;
+}
+/** Dates with a day number (dates.py _concrete). */
+function concreteDates(text, today, unclear) {
+  const cand = [];
+  const add = (value, m, kind, lead = 0) => { if (value) cand.push({ value, start: m.index + lead, end: m.index + m[0].length, kind }); };
+  for (const rx of [DAY_MONTH_RE, MONTH_DAY_RE]) for (const m of text.matchAll(rx)) {
+    add(resolveYear(MONTHS[m.groups.month.toLowerCase().replace(/\.$/, "")], +m.groups.day, m.groups.year ? +m.groups.year : null, today), m, "explicit");
   }
-  const first = () => cand.reduce((a, b) => (b.start < a.start ? b : a));
-  if (cand.length) return first();
-  for (const m of text.matchAll(RELATIVE_RE)) cand.push({ value: addDays(today, m.groups.rel.toLowerCase() === "today" ? 0 : 1), start: m.index, end: m.index + m[0].length, kind: "relative" });
+  for (const m of text.matchAll(ISO_RE)) add(utcDate(+m.groups.year, +m.groups.month, +m.groups.day), m, "iso");
+  for (const m of text.matchAll(SLASH_RE)) {
+    const a = +m[2];
+    const b = +m[3];
+    if (a !== b && a <= 12 && b <= 12) continue; // 03/04 reads differently across locales: never guess
+    if (m[4].length === 2 && +m[4] !== today.getUTCFullYear() % 100) continue;
+    add(utcDate(m[4].length === 2 ? today.getUTCFullYear() : +m[4], Math.min(a, b), Math.max(a, b)), m, "explicit", m[1].length);
+  }
+  for (const m of text.matchAll(ORDINAL_RE)) {
+    const at = m.index + m[0].search(/\d/);
+    if (cand.some((c) => c.start <= at && at < c.end)) continue;
+    const hits = [];
+    for (let i = 0; i < IMPLIED_WINDOW_DAYS; i++) { const d = addDays(today, i); if (d.getUTCDate() === +m.groups.day) hits.push(d); }
+    if (hits.length === 1) add(hits[0], m, "implied_month");
+  }
+  return settle(cand, text, unclear);
+}
+/** Days without a day number (dates.py _loose). */
+function looseDates(text, today, unclear) {
+  const cand = [];
+  for (const m of text.matchAll(RELATIVE_RE)) {
+    const days = (m.groups.rel.toLowerCase() === "today" ? 0 : 1) + (m.groups.week ? 7 : 0) + (m.groups.next ? 1 : 0);
+    cand.push({ value: addDays(today, days), start: m.index, end: m.index + m[0].length, kind: "relative" });
+  }
   for (const m of text.matchAll(BARE_WEEKDAY_RE)) {
     const target = WEEKDAYS[m.groups.wd.toLowerCase()];
     const qual = (m.groups.qual || "").toLowerCase();
@@ -111,7 +152,36 @@ export function findPaymentDate(text, today) {
     if (ahead === 0 && qual !== "this") ahead = 7;
     cand.push({ value: addDays(today, ahead), start: m.index, end: m.index + m[0].length, kind: "weekday" });
   }
-  return cand.length ? first() : null;
+  return settle(cand, text, unclear).filter((m) => !unclear.some(([a, b]) => a < m.end && m.start < b));
+}
+/** First concrete date named in text -> { value: Date, start, end, kind } | null. */
+export function findPaymentDate(text, today) {
+  if (!text) return null;
+  const unclear = [];
+  let cand = concreteDates(text, today, unclear);
+  if (!cand.length) cand = looseDates(text, today, unclear);
+  return cand.length ? cand.reduce((a, b) => (b.start < a.start ? b : a)) : null;
+}
+/** Every day named in text; a loose day inside a concrete one is the same mention (dates.py find_all_dates). */
+function findAllDates(text, today) {
+  const unclear = [];
+  const concrete = concreteDates(text, today, unclear);
+  return [...concrete, ...looseDates(text, today, unclear).filter((m) => !concrete.some((c) => c.start < m.end && m.start < c.end))]
+    .sort((a, b) => a.start - b.start);
+}
+const REPLACED_RE = /(?:\bnot|n't|\binstead of|\brather than|\bfrom)\s+(?:on\s+|for\s+)?$/i;
+/** The one day a note asks for: "not Friday, Thursday" is Thursday. Two open days name none (notes.py named_day). */
+function namedDay(note, today) {
+  const wanted = new Map(findAllDates(note, today).filter((d) => !REPLACED_RE.test(note.slice(0, d.start))).map((d) => [+d.value, d.value]));
+  return wanted.size === 1 ? [...wanted.values()][0] : null;
+}
+const QUOTE_RE = /^[ \t]*(?:>|on [^\n]{1,250} wrote:|--+[ \t]*(?:original|forwarded) message)/im;
+/** Only the customer's newest words, without the quoted thread (cards.py latest_reply). */
+export function latestReply(text) {
+  const header = QUOTE_RE.exec(text);
+  if (!header) return text;
+  if (header[0].endsWith(">") && text.slice(header.index).split("\n").some((l) => l.trim() && !l.trimStart().startsWith(">"))) return "";
+  return text.slice(0, header.index).trimEnd();
 }
 const BOUNDARY = /[.!?\n]/g;
 export function sentenceAround(text, start, end) {
@@ -186,11 +256,13 @@ function findPhrase(phrases, text, start = 0, end = null) {
   }
   return best;
 }
-const toNumber = (raw) => {
-  let r = String(raw).replace(/[.,]+$/, "");
-  if (/^\d{1,3}(?:\.\d{3})+$/.test(r)) r = r.replace(/\./g, "");
-  const n = Number(r.replace(/,/g, ""));
-  return Number.isFinite(n) && r !== "" ? n : null;
+/** 1200, 1,200.50 and 1.200,50. Anything that does not read one way only is null, never a guess (cards.py _to_number). */
+export const toNumber = (raw) => {
+  const r = String(raw).replace(/[.,]+$/, "");
+  if (/^[1-9]\d{0,2}(?:\.\d{3})+(?:,\d{1,2})?$/.test(r)) return Number(r.replace(/\./g, "").replace(",", "."));
+  if (/^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d{1,2})?$/.test(r)) return Number(r.replace(/,/g, ""));
+  if (/^\d+(?:[.,]\d{1,2})?$/.test(r)) return Number(r.replace(",", "."));
+  return null;
 };
 const stripWords = (name, words) => {
   let n = name.trim();
@@ -263,6 +335,17 @@ function readFacts(card, text, today, record) {
   const rawFacts = card.facts.filter((f) => !DERIVED.has(f.type));
   const derived = card.facts.filter((f) => DERIVED.has(f.type));
   for (const f of card.facts) (DERIVED.has(f.type) ? derive(f, facts) : readRaw(f, text || "", today, facts));
+  if (card.id === "invoice-follow-up" && facts.values.payment_date !== undefined) {
+    // Keep a date only when exactly one of several days has a promise in its own sentence.
+    const days = findAllDates(text, today);
+    if (new Set(days.map((m) => +m.value)).size > 1) {
+      const cues = ((card.options.find((o) => o.id === "promises_date") || {}).cues || {}).any;
+      const hits = new Map(days.filter((m) => findPhrase(cues, sentenceAround(text, m.start, m.end))).map((m) => [+m.value, m]));
+      delete facts.values.payment_date;
+      delete facts.spans.payment_date;
+      if (hits.size === 1) { const [m] = hits.values(); facts.values.payment_date = m.value; facts.spans.payment_date = [m.start, m.end]; }
+    }
+  }
   if (rawFacts.some((f) => facts.values[f.name] !== undefined)) facts.source = "screen";
   const required = (card.limits && card.limits.required_facts) || [];
   const missing = required.filter((n) => facts.values[n] === undefined);
@@ -411,11 +494,12 @@ export function decideOffline(event, opts = {}) {
   if (event.user_typing) return silent("user_typing");
   if ((Number(event.idle_ms) || 0) < MIN_IDLE_MS) return silent("idle_below_threshold");
   if (caseId && (event.waved_off_cases || []).includes(caseId)) return silent("case_waved_off");
-  const text = String(event.visible_text || "");
+  let text = String(event.visible_text || "");
   const card = matchCard(event, source.cards);
   if (!card) return silent("unknown_workflow");
   const limits = card.limits || {};
   const hidden = limits.hidden_reason || "not_visible";
+  if (limits.screen_flag === "reply_visible") text = latestReply(text);
   if (limits.screen_flag) {
     const seen = event[limits.screen_flag];
     if (seen === false || (seen === undefined && event.surface !== "desktop")) return silent(hidden, card);
@@ -508,16 +592,18 @@ export function decideOffline(event, opts = {}) {
       const n = (raw) => (/^\d+$/.test(raw) ? +raw : NUM[raw.toLowerCase()] || 1);
       const shift = /\b(?<n>\d{1,2}|a couple of|couple of|an?|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?<work>work(?:ing)?\s*)?(?<unit>days?|weeks?)\s+(?<dir>later|earlier|after|before|sooner|more)\b/i.exec(note)
         || /\b(?:push|move|delay)\s+(?:it\s+)?(?:back\s+)?(?:by\s+)?(?<n>\d{1,2}|an?|one|two|three|four|five|six|seven)\s+(?<work>work(?:ing)?\s*)?(?<unit>days?|weeks?)\b/i.exec(note);
-      const day = findPaymentDate(note, td);
+      const day = namedDay(note, td);
       let target = null;
       if (shift) {
         const sign = /earlier|before|sooner/i.test(shift.groups.dir || "") ? -1 : 1;
         const amount = n(shift.groups.n) * (/week/i.test(shift.groups.unit) ? 7 : 1) * sign;
         target = shift.groups.work ? followup : addDays(followup, amount);
         if (shift.groups.work) { let left = Math.abs(amount); target = followup; while (left > 0) { target = addDays(target, sign); if (isWorkday(target)) left--; } }
-      } else if (day) target = day.value;
+      } else if (day) target = day;
       if (target) {
-        const moved = onOrNextWorkday(target);
+        let moved = target;
+        if (target < followup && shift) while (!isWorkday(moved)) moved = addDays(moved, -1); // "a day earlier" than Monday is Friday
+        else moved = onOrNextWorkday(target);
         if (moved < td) return ask("That day has passed. " + QUESTION_DEFAULT);
         p.ghost_fields = [{ field_id: "followup-date", label: "Follow-up date", value: isoOf(moved) }];
         p.what = oneLine("Schedule follow-up: " + shortLabel(moved) + " (your note)");

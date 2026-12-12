@@ -21,7 +21,7 @@ from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Protocol, Tuple
 
 from backend.recall import cards as cardlib
-from backend.recall.dates import find_payment_date, is_workday, next_workday, short_label
+from backend.recall.dates import find_all_dates, is_workday, next_workday, short_label
 
 FIELDS = ("followup_date", "date_shift_days", "draft_add", "option", "queue", "cancel")
 MAX_NOTE = 280
@@ -112,6 +112,16 @@ def _shift_days(m: "re.Match", sign: int) -> Dict[str, Any]:
     return {"field": "date_shift_days", "value": sign * n, "workdays": bool(m.group("work"))}
 
 
+REPLACED_RE = re.compile(r"(?:\bnot|n't|\binstead of|\brather than|\bfrom)\s+(?:on\s+|for\s+)?$", re.I)
+
+
+def named_day(note: str, today: date) -> Optional[date]:
+    """The one day a note asks for: "not Friday, Thursday" is Thursday. Two open days name none."""
+    days = find_all_dates(note, today)
+    wanted = {d.value for d in days if not REPLACED_RE.search(note[:d.start])}
+    return wanted.pop() if len(wanted) == 1 else None
+
+
 def parse_offline(note: str, ctx: NoteContext) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """Clear cases only -> (changes, refusal question). No changes and no refusal = unclear."""
     if SEND_RE.search(note):
@@ -124,9 +134,9 @@ def parse_offline(note: str, ctx: NoteContext) -> Tuple[List[Dict[str, Any]], Op
     elif PUSH_RE.search(note):
         changes.append(_shift_days(PUSH_RE.search(note), 1))
     else:
-        d = find_payment_date(note, ctx.today)
-        if d is not None:
-            changes.append({"field": "followup_date", "value": d.value.isoformat()})
+        day = named_day(note, ctx.today)
+        if day is not None:
+            changes.append({"field": "followup_date", "value": day.isoformat()})
             has_followup = any(o["action"]["type"] == "schedule_followup" for o in ctx.card["options"])
             if ctx.option["action"]["type"] != "schedule_followup" and has_followup:
                 changes.append({"field": "action", "value": "schedule_followup"})
@@ -284,7 +294,10 @@ def apply(changes: List[Dict[str, Any]], ctx: NoteContext) -> NoteResult:
                         d += timedelta(days=step)
             else:
                 d = d + timedelta(days=n)
-            if not is_workday(d):
+            if not is_workday(d) and n < 0:  # "a day earlier" than Monday is Friday, not Monday again
+                while not is_workday(d):
+                    d -= timedelta(days=1)
+            elif not is_workday(d):
                 d = next_workday(d)
             if d < ctx.today:
                 return ask("That would be in the past. Which day instead?")

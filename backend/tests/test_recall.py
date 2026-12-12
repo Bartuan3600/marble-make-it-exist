@@ -241,6 +241,42 @@ class RecallEngineTests(unittest.TestCase):
                 self.assertEqual(p["ghost_fields"][0]["value"], expected)
                 self.assertEqual(p["evidence_quote"], reply)
 
+    def test_reply_dates_shared_with_the_offline_rules(self) -> None:
+        shared = json.loads((Path(__file__).parent / "recall_shared.json").read_text(encoding="utf-8"))
+        today = date.fromisoformat(shared["today"])
+        for case in shared["cases"]:
+            with self.subTest(says=case["says"]):
+                p = RecallEngine(PlaybookStore(), TelemetryClient(), today=lambda: today).evaluate_notice({
+                    "session_id": "dates", "surface": "browser", "workflow_hint": "invoice-follow-up",
+                    "case_id": "INV-204", "case_title": "Fern Workshop", "visible_text": case["says"],
+                    "idle_ms": 900, "user_typing": False, "reply_visible": True})
+                got = p["ghost_fields"][0]["value"] if p["action_type"] == "schedule_followup" else None
+                self.assertEqual(got, case["followup"])
+
+    def test_notes_shared_with_the_offline_rules(self) -> None:
+        shared = json.loads((Path(__file__).parent / "recall_shared.json").read_text(encoding="utf-8"))
+        today = date.fromisoformat(shared["today"])
+        for i, (note, expected) in enumerate(shared["notes"]):
+            with self.subTest(note=note):
+                engine = RecallEngine(PlaybookStore(), TelemetryClient(), today=lambda: today)
+                event = {"session_id": f"notes-{i}", "surface": "browser", "workflow_hint": "invoice-follow-up",
+                         "case_id": f"INV-{900 + i}", "case_title": "Fern Workshop", "reply_visible": True,
+                         "visible_text": "We will pay on 11 December.", "idle_ms": 900, "user_typing": False}
+                offer = engine.evaluate_notice(dict(event))
+                p = engine.evaluate_notice({**event, "user_note": note, "in_reply_to": offer["proposal_id"]})
+                self.assertEqual(p["ghost_fields"][0]["value"], expected or "2026-12-14")
+
+    def test_amounts_shared_with_the_offline_rules(self) -> None:
+        shared = json.loads((Path(__file__).parent / "recall_shared.json").read_text(encoding="utf-8"))
+        for raw, expected in shared["amounts"]:
+            with self.subTest(raw=raw):
+                self.assertEqual(cardlib._to_number(raw), expected)
+        over = RecallEngine(PlaybookStore(), TelemetryClient()).evaluate_notice({
+            "session_id": "money", "surface": "browser", "workflow_hint": "purchase-routing", "case_id": "P-999",
+            "case_title": "Packing scales", "idle_ms": 900, "user_typing": False, "facts_visible": True,
+            "visible_text": "€1.250,50 requested from Copper Fern. Budget €900 · Copper Fern: Active"})
+        self.assertEqual(over["what"], "Route P-999 → Budget review")
+
     def test_date_helpers(self) -> None:
         self.assertEqual(next_workday(date(2026, 12, 11)), date(2026, 12, 14))
         self.assertEqual(next_workday(date(2026, 12, 15)), date(2026, 12, 16))
