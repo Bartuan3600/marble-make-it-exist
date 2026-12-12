@@ -430,8 +430,9 @@ Routines has a switch for each kind of work and lists the table pairs you taught
 fill in one row, say yes, and the pair appears. Its switch stops offers for those
 two tables. **Forget** removes it from the list; Eti can learn it again from your
 next example. The list is in `learned-routines.json`, with table and column names and
-the example row's ID, but no amounts. A listed routine never fills anything by itself: each fill still needs a
-typed row and your yes.
+the example row's ID, but no amounts. A listed pair never fills anything by itself: each fill still needs a
+typed row and your yes. A routine you saved by name offers without a typed row. After three clean, checked runs it can
+run on its own in the original workbook while Numbers is in front. Undo, an error or a change puts it back to asking.
 
 What Eti knows shows how the last example row was read, one rule, and any lesson
 the local API noticed in mail. A pending lesson does nothing until you press
