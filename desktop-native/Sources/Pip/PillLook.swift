@@ -141,9 +141,13 @@ struct PillLook: Equatable {
         }
     }
 
+    /// A changed offer is a new offer: it still waits for a yes (the real table routine).
+    var changeNeedsYes = false
+
     /// Eti understood an answer and goes on by itself: the yes key is no longer a question.
     var answered: Bool {
         switch voice?.intent {
+        case .narrow where changeNeedsYes, .addInfo where changeNeedsYes: return false
         case .approve, .decline, .narrow, .addInfo: return true
         case .unclear, nil: return false
         }

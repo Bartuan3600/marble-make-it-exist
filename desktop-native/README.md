@@ -330,6 +330,20 @@ quote, a mismatched invoice ID and an uncertain date. None should create a dated
 offer. A draft is not sent. Use Control–Escape to dismiss and Control–/ to inspect
 the reason on a US keyboard.
 
+## Tell Eti what to do
+
+Hold the talk key in any app, speak, let go: "log these", "log the invoices", "log these, but leave out
+Meridian", "finish the rest". Or type it on Home. Eti shows the same plan card as for work it noticed by
+itself. Nothing is written before the yes.
+
+- The talk key is **fn**, or **right ⌘** when Wispr Flow is installed (both would listen to fn). Settings
+  can change it or turn it off. Any other key pressed meanwhile means a shortcut, and Eti forgets the press.
+- `SpokenWork` reads the words with plain rules. It knows the kinds of work in `ProcessLibrary`; anything
+  else gets "I can't do that yet". The words are never logged.
+- "These" is the document that was in front in the last 90 seconds. A named kind finds its newest document.
+- The table is the one that was open last, or the one this work went to before. Eti opens it.
+- It works in English. Speech is turned into text on the Mac if macOS can do that, otherwise by Apple.
+
 ## Known work
 
 Open a commission statement in Preview, then the commission log in Numbers. Etc. says

@@ -17,6 +17,7 @@ struct StoryView: View {
                 HStack(alignment: .top, spacing: 20) {
                     VStack(alignment: .leading, spacing: 22) {
                         Banner(asks: model.story?.phase == .asking ? model.story?.line : nil, voice: model.answersByVoice)
+                        TellField(model: model)
                         TeachEtiCard(teach: model.teach)
                         HistoryList(model: model, todayOnly: true)
                     }
@@ -248,6 +249,44 @@ private struct Banner: View {
         .background(Theme.ink)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// The same as holding the talk key, for when talking does not fit: a shared office, a train.
+private struct TellField: View {
+    let model: AppModel
+    @State private var text = ""
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                TextField("Tell Eti", text: $text, prompt: Text("Tell Eti, for example: log these statements"))
+                    .textFieldStyle(.plain)
+                    .font(Theme.body())
+                    .focused($typing)
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(typing ? Theme.bronze : Theme.line))
+                    .onSubmit(send)
+                    .accessibilityLabel("Tell Eti what to do")
+                Button("Go", action: send).buttonStyle(EtiButtonStyle(kind: .honey))
+                    .disabled(empty || !model.watching)
+            }
+            if model.talkKey != .off {
+                Quiet("Or hold \(model.talkKey.label) in any app and say it. Eti shows the plan first.")
+            }
+        }
+    }
+
+    private var empty: Bool { text.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    private func send() {
+        guard !empty, model.watching else { return }
+        typing = false
+        model.tellEti(text)
+        text = ""
     }
 }
 

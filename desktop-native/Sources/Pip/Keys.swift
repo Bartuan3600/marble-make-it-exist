@@ -49,6 +49,9 @@ enum PillKey: UInt32, CaseIterable {
         }
     }
 
+    /// What the mic chip on the pill shows: the talk key that works everywhere, or ⌃T if that is off.
+    static var talkLabel: String { TalkKeyChoice.saved == .off ? PillKey.speak.label : TalkKeyChoice.saved.label }
+
     var meaning: String {
         switch self {
         case .yes: return "Say yes"

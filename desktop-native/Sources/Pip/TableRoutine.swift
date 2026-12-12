@@ -369,6 +369,12 @@ final class TableRoutine {
         }
     }
 
+    /// The person said a change together with the work ("log these, but leave out Meridian").
+    func change(_ text: String) {
+        guard stage == .review, let run, let note = Instruction(text, for: .table(run.id)) else { return }
+        instructed(note)
+    }
+
     private func heard(_ status: OfferInput.Status) {
         guard stage == .review, let face = Understood.voice(status, understood) else {
             if voice != nil { voice = nil; publish() }
@@ -572,6 +578,7 @@ final class TableRoutine {
             if stage != .review || !(whyPinned || hovering) { look.why = nil }
             if stage == .review {
                 look.voice = voice
+                look.changeNeedsYes = true
                 look.canDropRows = run.preview.rows.count > 1 && !run.needsClarification
             }
             if let plan {
