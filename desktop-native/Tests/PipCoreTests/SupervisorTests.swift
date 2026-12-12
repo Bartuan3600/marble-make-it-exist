@@ -70,6 +70,35 @@ final class SupervisorTests: XCTestCase {
             atPath: folder.appendingPathComponent("data/logs/previous-server.log").path))
     }
 
+    /// The real API refuses other programs on this Mac, and the app still gets through after a crash.
+    func testOnlyTheAppMayAskTheApiAlsoAfterARestart() async throws {
+        func status(_ path: String, _ method: String = "GET") async throws -> Int {
+            let port = try XCTUnwrap(supervisor.apiPort)
+            var request = URLRequest(url: try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/api/v1/\(path)")))
+            request.httpMethod = method
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            if method == "POST" { request.httpBody = Data("{}".utf8) }
+            return try await URLSessionTransport().send(request).status
+        }
+        allow()
+        await supervisor.start(repo: repo, apps: "Mail", today: nil)
+        for round in 1...2 {
+            XCTAssertEqual(supervisor.status, .watching(apps: "Mail"))
+            for path in ["assist/table", "prepare", "notice", "llm/mode"] {
+                let code = try await status(path, "POST")
+                XCTAssertEqual(code, 403, "\(path), round \(round)")
+            }
+            let routines = try await status("routines"), health = try await status("health")
+            XCTAssertEqual([routines, health], [403, 200])
+            let cards = try await XCTUnwrap(supervisor.localAPI).routines()
+            XCTAssertFalse(cards.isEmpty)
+            guard round == 1 else { return }
+            kill(try pids()[0], SIGKILL)
+            await wait(5) { $0 != .watching(apps: "Mail") }
+            await wait(15) { $0 == .watching(apps: "Mail") }
+        }
+    }
+
     func testPauseBeatsAPendingRestart() async throws {
         allow()
         await supervisor.start(repo: repo, apps: "Mail", today: nil)

@@ -59,12 +59,14 @@ python3 -m backend.telemetry.nudge_eval '13c3718^1' 13c3718 .         # the tabl
 | **A routine you recorded** | replays it with the values you type in | approve each action |
 
 Eti compares documents with ten kinds of office work. It can finish the first two above. The other eight, such as
-delivery notes, travel expenses and bank statements, it **only recognises**. That keeps look-alikes apart, and Eti offers nothing for them.
+delivery notes, travel expenses and bank statements, it **only recognises**.
+Eti then says so once, for example "Looks like a delivery note. I can't finish this yet."
 
 ## When it speaks and when it stays quiet
 
 - While you type, Eti waits. A mail offer needs a pause of at least 0.6 seconds, 2 by default.
-- If two kinds of work fit equally well, or the evidence is thin, it says nothing.
+- If two kinds of work fit equally well, it says once that it isn't sure. If the evidence is thin, it says nothing.
+- A row that differs from its document is left to you. A log with a column Eti doesn't know gets one line, no rows.
 - "Already paid" or "please resend the invoice" gives no payment follow-up.
 - The same work is offered once. After a no, it stays quiet until the files change or you restart watching.
 

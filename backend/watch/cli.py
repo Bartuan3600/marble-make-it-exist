@@ -148,12 +148,14 @@ def main(
         hints=parse_hints(args.hint),
     )
     shot = ScreencaptureShot(args.max_px, args.jpeg_quality) if (screen_ok and not args.no_screenshots) else None
-    poster = HttpPoster(base_url)
+    local = urlsplit(base_url).hostname in LOOPBACK_HOSTS
+    token = env.get("PIP_REMINDER_TOKEN", "")
+    poster = HttpPoster(base_url, token=token)
     board = (OfferBoard(max_age_s=args.offer_max_age_s, log=log, cancel=poster.cancel)
              if args.feed_port is not None else None)
-    if board and env.get("PIP_REMINDER_TOKEN"):
+    if board and token:
         try:
-            board.approve_reminder = reminder_approval(base_url, env["PIP_REMINDER_TOKEN"], config.session_id)
+            board.approve_reminder = reminder_approval(base_url, token, config.session_id)
         except ValueError as exc:
             log(f"Pip watch: {exc}")
             return 2
@@ -171,17 +173,16 @@ def main(
         log=log,
         board=board,
         notifier=notifier,
-        outcome=OutcomePoster(base_url, log=log) if board is not None else None,
+        outcome=OutcomePoster(base_url, log=log, token=token) if board is not None else None,
         # Only worth it when a model answers: the rules need no head start.
         prepare=poster.prepare if env.get("PIP_READ_AHEAD") == "1" else None,
     )
     feed = None
     if board is not None:
         try:
-            local = urlsplit(base_url).hostname in LOOPBACK_HOSTS
             feed = FeedServer(board, args.feed_port, on_act=watcher.on_feed_action, log=log,
                               on_note=watcher.on_feed_note if local and not args.dry_run else None,
-                              verify=watcher.verify_source).start()
+                              verify=watcher.verify_source, token=token).start()
         except OSError as exc:
             log(f"Pip watch: cannot open the offer feed on 127.0.0.1:{args.feed_port} ({exc.strerror or exc})")
             return 2

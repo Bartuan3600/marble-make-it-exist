@@ -29,6 +29,8 @@ from collections import OrderedDict
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
+from backend import loopback
+
 OFFER_DECISIONS = ("offer", "ask_mid_run")
 DEFAULT_MAX_AGE_S = 1800.0  # an offer nobody answered ends after 30 min
 DEFAULT_MAX_PARKED = 5  # parked offers kept; the oldest goes first
@@ -569,7 +571,8 @@ class OutcomePoster:
     The API answers 200 when it recorded the feedback and 409 when the proposal is no longer the
     session's live one (stale approval). A 404 (older API without the route) is tolerated."""
 
-    def __init__(self, base_url: str, timeout_s: float = 5.0, log: Callable[[str], None] = print):
+    def __init__(self, base_url: str, timeout_s: float = 5.0, log: Callable[[str], None] = print, token: str = ""):
+        self.headers = loopback.headers(base_url, token)
         self.url = base_url.rstrip("/") + "/api/v1/outcome"
         self.timeout_s = timeout_s
         self.log = log
@@ -578,10 +581,9 @@ class OutcomePoster:
         body = {"session_id": session_id, "case_id": case_id, "kind": OUTCOME_KIND.get(mode, mode)}
         if proposal_id:
             body["proposal_id"] = proposal_id
-        req = urllib.request.Request(self.url, data=json.dumps(body).encode("utf-8"), method="POST",
-                                     headers={"Content-Type": "application/json"})
+        req = urllib.request.Request(self.url, data=json.dumps(body).encode("utf-8"), method="POST", headers=self.headers)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:  # noqa: S310 (loopback checked)
+            with loopback.open_url(req, self.timeout_s) as resp:
                 status = resp.status
                 if status == 200 and mode == "accepted":
                     try:
@@ -643,8 +645,8 @@ Verdict = Optional[Tuple[int, Dict[str, object]]]
 
 
 def make_handler(board: OfferBoard, on_act: Callable[[int, Dict[str, object]], Verdict],
-                 log: Callable[[str], None] = print, *, on_note=None, verify=None):
-    """on_act(200, claim) runs after the board accepted an answer (the offer has ended). It returns
+                 log: Callable[[str], None] = print, *, on_note=None, verify=None, token: str = ""):
+    """With a launch token every read and answer must carry it. on_act(200, claim) runs after the board accepted an answer (the offer has ended). It returns
     the final (status, body) for the caller (the API's verdict), or None to keep the board's 200."""
     class FeedHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -659,6 +661,9 @@ def make_handler(board: OfferBoard, on_act: Callable[[int, Dict[str, object]], V
             origin = self.headers.get("Origin")
             if origin is not None and not _loopback_origin(origin):
                 self._send(403, {"error": "origin not allowed"})  # web pages, file:// and "null"
+                return False
+            if token and not loopback.authorized(self.headers.get("Authorization"), token):
+                self._send(403, {"error": "launch token required"})  # another program on this Mac
                 return False
             return True
 
@@ -765,9 +770,9 @@ class FeedServer:
     """Loopback-only HTTP feed. Port 0 picks a free port (see .port)."""
 
     def __init__(self, board: OfferBoard, port: int, on_act: Callable[[int, Dict[str, object]], Verdict] = lambda s, b: None,
-                 log: Callable[[str], None] = print, *, on_note=None, verify=None):
+                 log: Callable[[str], None] = print, *, on_note=None, verify=None, token: str = ""):
         self.board = board
-        handler = make_handler(board, on_act, log, on_note=on_note, verify=verify)
+        handler = make_handler(board, on_act, log, on_note=on_note, verify=verify, token=token)
         self.httpd = ThreadingHTTPServer(("127.0.0.1", int(port)), handler)
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]

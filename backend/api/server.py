@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hmac
 import json
 import mimetypes
 import os
@@ -13,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from backend import loopback
 from backend.api.events import learned_items, observe, routine_cards, valid_outcome
 from backend.executor.desk import UPSTREAM, purchase_html
 from backend.executor.runner import ExecutorRunner, is_mock_mode
@@ -264,12 +264,26 @@ def create_server(host="127.0.0.1", port=None, *, app=None, web=False):
             hosts = {"127.0.0.1", "localhost"}
             local = {f"{name}:{self.server.server_port}" for name in hosts}
             origins = {"http://" + name for name in local}
-            origins.update(f"http://{name}:{web_port}" for name in hosts)
+            if not self.launch_token():  # the Mac app has no web page of its own
+                origins.update(f"http://{name}:{web_port}" for name in hosts)
             origin = self.headers.get("Origin")
             if self.headers.get("Host") not in local or (origin and origin not in origins):
                 self.send_error(403)
                 return False
             return True
+
+        def launch_token(self):
+            """Set only when the Mac app started this API. The practice desk and the website have none."""
+            return "" if web else app.executor.reminder_token
+
+        def trusted(self):
+            """With a launch token, only the app and its helpers may ask: other programs on this Mac can reach
+            this port too, read what Eti knows and spend the OpenAI key."""
+            token = self.launch_token()
+            if not token or loopback.authorized(self.headers.get("Authorization"), token):
+                return True
+            self.send_data(403, {"error": "Only the Etc. app may ask."})
+            return False
 
         def send_data(self, status, data, mime="application/json"):
             if not isinstance(data, bytes):
@@ -297,6 +311,8 @@ def create_server(host="127.0.0.1", port=None, *, app=None, web=False):
                 return
             url = urlsplit(self.path)
             path = url.path
+            if path != "/api/v1/health" and not self.trusted():
+                return
             if path.startswith("/api/v1/progress/") and url.query:
                 since = parse_qs(url.query).get("since", [None])[0]
                 item = app.executor.get_progress(path.split("/")[-1], since)
@@ -342,14 +358,17 @@ def create_server(host="127.0.0.1", port=None, *, app=None, web=False):
             if not isinstance(payload, dict):
                 return self.send_data(400, {"error": "Expected a JSON object."})
             if native:
-                token = app.executor.reminder_token
-                if not token or web:
+                token = self.launch_token()
+                if not token:
                     return self.send_data(404, {"ok": False})
-                auth = self.headers.get("Authorization", "")
                 if (self.client_address[0] != "127.0.0.1" or "Origin" in self.headers
-                        or not auth.isascii() or not hmac.compare_digest(auth, "Bearer " + token)):
+                        or not loopback.authorized(self.headers.get("Authorization"), token)):
                     return self.send_data(403, {"ok": False})
                 return self.send_data(*app.native_reminder(payload))
+            if not self.trusted():
+                return
+            if self.launch_token() and path in LLM_MODE_PATHS:  # the person decides this in the app's Settings
+                return self.send_data(403, {"error": "Choose the model in the Etc. app."})
             self.send_data(*app.handle("POST", path, payload))
 
         def log_message(self, *args):
