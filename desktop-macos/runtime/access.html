@@ -1,0 +1,30 @@
+<div class="mac-band">
+  <nav aria-label="Pip for Mac">
+    <strong>Offline demo</strong>
+    <button data-view="onboarding">Onboarding</button>
+    <button data-view="insights">Insights</button>
+    <button data-view="builder">Routine Builder</button>
+    <button class="mac-primary" data-view="practice">Practice tutorial →</button>
+    <button id="mac-stop" hidden>Stop Mac Watch</button>
+  </nav>
+  <details id="mac-panel">
+    <summary><b id="mac-state">Mac Watch off</b> <span id="mac-permissions">Checking permissions…</span></summary>
+    <div class="mac-panel-body">
+      <p>Practice needs no permissions. The app choices and Watch switch in the demo below are simulated.
+      Mac Watch reads front window titles and accessible text in selected apps only, including ordinary fields.
+      Use synthetic data. Close private windows first. Secure fields are skipped. No screenshots, uploads, edits or sends.</p>
+      <p>For Mac Watch, enable Pip under System Settings → Privacy &amp; Security → Accessibility, then restart Pip.
+      Screen Recording is never needed.</p>
+      <fieldset><legend>Allow for this session</legend>
+        <label><input type="checkbox" value="Mail"> Mail</label>
+        <label><input type="checkbox" value="Numbers"> Numbers</label>
+        <label><input type="checkbox" value="Safari"> Safari</label>
+        <label><input type="checkbox" value="TextEdit"> TextEdit</label>
+      </fieldset>
+      <button id="mac-start" class="mac-primary" disabled>Review and start Mac Watch…</button>
+      <button id="mac-check">Check permissions again</button>
+      <span id="mac-note" role="status"></span>
+    </div>
+  </details>
+  <div id="mac-scope">Everything below is simulated. Demo switches never enable Mac Watch.</div>
+</div>

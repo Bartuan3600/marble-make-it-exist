@@ -1,0 +1,16 @@
+.mac-band { background:#fffdf6; border-bottom:1px solid var(--pip-line); font-size:13px; padding:10px max(20px,calc(50% - 500px)); }
+.mac-band nav, .mac-band fieldset { display:flex; gap:6px 12px; align-items:center; flex-wrap:wrap; }
+.mac-band button { padding:7px 12px; border:0; border-radius:14px; cursor:pointer; font-weight:600; background:none; color:var(--pip-bronze); }
+.mac-band button:hover, .mac-band button[aria-current] { background:var(--pip-butter); color:var(--pip-ink); }
+.mac-band .mac-primary, .mac-band #mac-stop { background:var(--pip-bronze); color:var(--pip-surface); }
+.mac-band button:disabled { opacity:.55; cursor:default; }
+.mac-band summary { padding:8px 0 2px; cursor:pointer; }
+.mac-band summary span { color:var(--pip-bronze); margin-left:10px; }
+.mac-panel-body p { margin:6px 0; max-width:90ch; }
+.mac-band fieldset { border:0; padding:6px 0; margin:4px 0; }
+.mac-band input { accent-color:var(--pip-bronze); }
+.mac-band legend { font-weight:650; }
+#mac-scope { color:var(--pip-muted); }
+/* The shared receipt and the animated bar both use the same fixed position. */
+.ins-root .done-note { bottom:94px; animation:none; }
+.ins-root:has(.done-note) .page { padding-bottom:166px; }
