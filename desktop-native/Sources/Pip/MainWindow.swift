@@ -238,7 +238,7 @@ struct SetupLines: View {
         if !model.tableFillPaused { apps.append("Numbers") }
         switch model.backend {
         case .watching(let watched): if !model.remindersPaused { apps.append(watched) }
-        case .starting, .off: apps.append("\(model.watchedApps) is starting")
+        case .starting, .off: apps.append("Starting the watcher")
         default: break
         }
         return apps.isEmpty ? "Both routines are paused." : apps.joined(separator: ", ")
@@ -259,7 +259,7 @@ struct SetupLines: View {
             // The name macOS shows in its list is the bundle's real name, whatever the app is called here.
             let bundle = Bundle.main.bundleURL.deletingPathExtension().lastPathComponent
             let name = app.isEmpty ? bundle : (app as NSString).lastPathComponent
-            return Problem(title: "\(model.watchedApps) needs Accessibility",
+            return Problem(title: "Eti needs Accessibility",
                            explain: "It lets Eti read the window in front in the apps you allow. Turn \(name) on in the list, and Eti starts by itself.",
                            button: "Open settings…") { model.openAccessibilitySettings() }
         case .noRepo:
@@ -293,8 +293,19 @@ struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 SetupLines(model: model)
-                Line(label: "Eti may look at", detail: "App names, with commas. Changing this restarts the watcher.") {
-                    TextField("Mail", text: $apps)
+                Line(label: "Watch / record all apps",
+                     detail: "Watch foreground text locally. Teach Eti captures window images only while recording or replaying. Changing scope stops the current routine.") {
+                    Toggle("Watch / record all apps", isOn: Binding(
+                        get: { model.watchAllApps }, set: { model.setWatchAllApps($0) }))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(Theme.honey)
+                }
+                Line(label: "Eti may look at",
+                     detail: model.watchAllApps ? "Your app list is saved for when you turn the switch off." :
+                         "Separate names with commas. Press Return to apply.") {
+                    TextField("App names", text: $apps)
+                        .disabled(model.watchAllApps)
                         .textFieldStyle(.plain)
                         .font(Theme.body())
                         .padding(.horizontal, 9)
@@ -329,7 +340,9 @@ struct SettingsView: View {
                         QuietButton(title: "Choose folder…") { model.chooseRepo() }
                     }
                 }
-                Text("The keys work only while the pill is on screen. Eti decides on this Mac only, skips password fields, and reads only Numbers, Preview and the apps listed above.")
+                Text(model.watchAllApps
+                     ? "Eti skips its own windows, known password apps and detected secure fields. Close sensitive windows before recording. Each replay action needs your approval."
+                     : "Eti works locally in Numbers, Preview and your listed apps. Teach Eti can use its own selection. Each replay action needs your approval.")
                     .font(Theme.small()).foregroundStyle(Theme.quietInk).padding(.top, 16)
                     .fixedSize(horizontal: false, vertical: true)
             }

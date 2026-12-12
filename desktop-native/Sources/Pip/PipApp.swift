@@ -103,7 +103,7 @@ struct MenuBarMenu: View {
         switch fix {
         case .setUp: Button("Set up Eti…") { show(.welcome) }
         case .numbers: Button("Allow access to Numbers…") { model.openSettings(pane: "Privacy_Automation") }
-        case .mailAccess: Button("Allow access to \(model.watchedApps)…") { model.openAccessibilitySettings() }
+        case .mailAccess: Button("Allow Accessibility for Eti…") { model.openAccessibilitySettings() }
         case .mailSettings: Button("Fix in Settings…") { show(.settings) }
         }
     }

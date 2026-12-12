@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 from typing import List, Optional, Sequence, Tuple
 
+from backend.watch.app_scope import public_process, secure_role
 from backend.watch.axtext import TEXT_ROLES, AxNode, TextAccessor, TextBounds, TextResult, collect_text, is_secure
 
 _LSAPP_NAME = re.compile(r'^"(?P<name>[^"]*)"', re.M)
@@ -261,6 +262,31 @@ class MacSystem:
             finally:
                 self.cf.CFRelease(app)
         return title or cg_title, window_id
+
+    def public_context(self, pid, *, all_apps=False):
+        """Check the host and secure focus before collecting even a window title."""
+        try:
+            from AppKit import NSRunningApplication
+        except ImportError:
+            if all_apps:
+                return False  # broad capture requires the bundled process identity bridge
+        else:
+            process = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+            if not process or not public_process(pid, process.bundleIdentifier()):
+                return False
+        app = self._ax_app(pid)
+        if not app:
+            return not all_apps
+        try:
+            focus = self._ax_attr(app, "AXFocusedUIElement")
+            if not focus:
+                return True
+            try:
+                return not secure_role(self._ax_string(focus, "AXRole"), self._ax_string(focus, "AXSubrole"))
+            finally:
+                self.cf.CFRelease(focus)
+        finally:
+            self.cf.CFRelease(app)
 
     def focused(self, pid: int) -> Optional[Tuple[str, str]]:
         """Role and title of the focused control. Never its value (typed text)."""

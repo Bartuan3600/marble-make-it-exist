@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+from backend.watch.app_scope import secure_role, selected
 from backend.watch.teach_mac import record
 from backend.watch.teach_replay import describe, eligible, run
 
@@ -18,8 +19,8 @@ def emit(**event):
     print(json.dumps(event), flush=True)
 
 
-def capture(root, apps, read, send=emit, recorder=record, *, visual=False):
-    if not apps or any(not isinstance(a, str) or not a.strip() for a in apps):
+def capture(root, apps, read, send=emit, recorder=record, *, visual=False, all_apps=False):
+    if (not apps and all_apps is not True) or any(not isinstance(a, str) or not a.strip() for a in apps):
         raise ValueError("Choose the apps to record first.")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     name = None
@@ -39,7 +40,12 @@ def capture(root, apps, read, send=emit, recorder=record, *, visual=False):
     with tempfile.TemporaryDirectory(dir=root) as temp:
         path = Path(temp) / "capture"
         try:
-            recorder(path, apps, 120, stop, on_session=update, **({"visual": True} if visual else {}))
+            options = {}
+            if visual:
+                options["visual"] = True
+            if all_apps is True:
+                options["all_apps"] = True
+            recorder(path, apps, 120, stop, on_session=update, **options)
         except ValueError:
             if name == "":
                 return
@@ -59,11 +65,11 @@ def read_command():
     line = sys.stdin.readline()
     return json.loads(line) if line else {}  # parent closed the pipe
 
-def match_recording(root, apps):
+def match_recording(root, apps, *, all_apps=False):
     """One user-armed, 45-second match. No screenshots, clipboard contents or typed text."""
     from backend.watch.confidence import ConfidenceMatcher
 
-    saved = eligible(root, apps)
+    saved = eligible(root, apps, all_apps=all_apps)
     if not saved:
         raise ValueError("Select all the recorded apps in Settings first.")
     if sys.platform != "darwin" or os.getenv("MOCK_MODE", "true") != "false":
@@ -80,7 +86,7 @@ def match_recording(root, apps):
 
     def observe(proxy, kind, event, context):
         front = workspace.frontmostApplication()
-        if front is None or front.localizedName() not in apps:
+        if not selected(front, apps, all_apps):
             return event
         if kind == q.kCGEventLeftMouseDown:
             point = q.CGEventGetLocation(event)
@@ -110,13 +116,16 @@ def match_recording(root, apps):
             while events:
                 pid, kind, point = events.pop(0)
                 front = workspace.frontmostApplication()
-                if not front or front.processIdentifier() != pid:
+                if not selected(front, apps, all_apps) or front.processIdentifier() != pid:
+                    continue
+                app = ax.AXUIElementCreateApplication(pid)
+                error, focus = ax.AXUIElementCopyAttributeValue(app, "AXFocusedUIElement", None)
+                if not error and focus and secure_role(attribute(focus, "AXRole"), attribute(focus, "AXSubrole")):
                     continue
                 target = None
                 if point:
-                    app = ax.AXUIElementCreateApplication(pid)
                     error, el = ax.AXUIElementCopyElementAtPosition(app, *point, None)
-                    if error or el is None or "secure" in attribute(el, "AXSubrole").lower():
+                    if error or el is None or secure_role(attribute(el, "AXRole"), attribute(el, "AXSubrole")):
                         continue
                     target = (attribute(el, "AXRole"), attribute(el, "AXTitle") or attribute(el, "AXDescription"))
                 matcher.on_mac_event({k: v[0] for k, v in saved.items()},
@@ -135,8 +144,9 @@ def match_recording(root, apps):
 def main():
     os.umask(0o077)
     request = json.loads(sys.argv[1])
+    all_apps = request.get("allApps") is True
     if request["action"] == "prepare":
-        emit(recording=describe(request["id"], eligible(Path(request["root"]), request["apps"])))
+        emit(recording=describe(request["id"], eligible(Path(request["root"]), request["apps"], all_apps=all_apps)))
     elif request["action"] == "replay":
         # New values go through the private pipe, never the command line.
         values = json.loads(sys.stdin.readline())["values"]
@@ -152,9 +162,10 @@ def main():
 
         emit(**run(Path(request["root"]), request["apps"], request, values, approve, emit, stopped))
     elif request["action"] == "match":
-        match_recording(Path(request["root"]), request["apps"])
+        match_recording(Path(request["root"]), request["apps"], all_apps=all_apps)
     elif request["action"] == "record":
-        capture(Path(request["root"]), request["apps"], read_command, visual=request.get("visual") is True)
+        capture(Path(request["root"]), request["apps"], read_command, visual=request.get("visual") is True,
+                all_apps=all_apps)
     else:
         from backend.watch.teach_kit import plan, write_document
 

@@ -124,6 +124,13 @@ final class ActivityTrail {
     private nonisolated static func front(of pid: pid_t) -> Front? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.15)
+        if let focus = value(of: app, kAXFocusedUIElementAttribute), CFGetTypeID(focus) == AXUIElementGetTypeID() {
+            let field = unsafeDowncast(focus, to: AXUIElement.self)
+            for attribute in [kAXRoleAttribute, kAXSubroleAttribute] {
+                let role = (value(of: field, attribute) as? String ?? "").lowercased()
+                if role.contains("secure") || role.contains("password") { return nil }
+            }
+        }
         guard let raw = value(of: app, kAXFocusedWindowAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
         let window = unsafeDowncast(raw, to: AXUIElement.self)
         AXUIElementSetMessagingTimeout(window, 0.15)

@@ -12,6 +12,7 @@ from backend.executor.controller import scripted_model
 from backend.executor.hybrid_router import ActionRequest, HybridActionRouter
 from backend.executor.mac_driver import MacOSUIDriver
 from backend.executor.review import ExpectedState
+from backend.watch.app_scope import permitted, selected
 from backend.watch.confidence import _pattern
 from backend.watch.visual_click import load_reference
 from backend.watch.visual_navigation import VisualNavigation
@@ -26,7 +27,7 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def eligible(root, allowed):
+def eligible(root, allowed, *, all_apps=False):
     result = {}
     for folder in root.iterdir() if root.is_dir() else ():
         if not re.fullmatch("[0-9a-f]{32}", folder.name) or folder.is_symlink() or not folder.is_dir():
@@ -38,7 +39,7 @@ def eligible(root, allowed):
             bp = json.loads(path.read_text(encoding="utf-8"))
             if (bp["version"] != 1 or not 1 <= len(bp["steps"]) <= 100
                     or set(bp["apps"]) != {s["app"] for s in bp["steps"]}
-                    or not set(bp["apps"]).issubset(allowed)):
+                    or not all(isinstance(a, str) and permitted(a, allowed, all_apps) for a in bp["apps"])):
                 continue
             result[folder.name] = (bp, title.read_text(encoding="utf-8").strip()[:100])
         except (OSError, KeyError, TypeError, ValueError):
@@ -161,7 +162,7 @@ def _wait_for_app(app, window, send, stopped):
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline and not stopped():
         front = workspace.frontmostApplication()
-        if front and front.localizedName() == app:
+        if selected(front, [app]):
             return
         time.sleep(0.15)
     raise ValueError("Stopped waiting for the recorded app.")
@@ -169,7 +170,7 @@ def _wait_for_app(app, window, send, stopped):
 
 def run(root, apps, request, values, approve, send, stopped, *, driver_factory=MacOSUIDriver, wait=_wait_for_app):
     key, trigger = request["id"], request["trigger"]
-    saved = eligible(root, apps)
+    saved = eligible(root, apps, all_apps=request.get("allApps") is True)
     desc = describe(key, saved, {"matched": True} if trigger >= 0 else None)
     require(trigger == desc["trigger"] and desc["digest"] == request["digest"],
             "The recording changed. Review it again.")

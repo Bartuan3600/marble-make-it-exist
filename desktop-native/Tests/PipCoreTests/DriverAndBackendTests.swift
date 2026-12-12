@@ -188,6 +188,25 @@ final class BackendTests: XCTestCase {
                                  paths: paths).environment["PIP_TODAY"])
     }
 
+    func testWatchAllIsExplicitAndKeepsTheCustomList() {
+        let defaults = BackendPlan.cleanApps(BackendPlan.defaultApps).split(separator: ",").map(String.init)
+        for app in ["Mail", "Preview", "Vorschau", "Numbers", "Microsoft Excel", "Microsoft Word",
+                    "Pages", "Safari", "Google Chrome", "TextEdit"] {
+            XCTAssertTrue(defaults.contains(app))
+        }
+        let root = URL(fileURLWithPath: "/tmp/test")
+        var plan = BackendPlan(repo: root, apiPort: 8000, feedPort: 8765, apps: "Mail", paths: AppPaths(root: root))
+        let limited = plan.watcherArguments
+        XCTAssertFalse(limited.contains("--all-apps"))
+        XCTAssertEqual(BackendPlan.cleanApps("*"), "")
+        XCTAssertEqual(BackendPlan.uniqueApps(["Vorschau", "Preview", "Mail", "mail"]), ["Vorschau", "Mail"])
+        plan.watchAllApps = true
+        XCTAssertTrue(plan.watcherArguments.contains("--all-apps"))
+        XCTAssertTrue(plan.watcherArguments.contains("--no-screenshots"))
+        plan.watchAllApps = false
+        XCTAssertEqual(plan.watcherArguments, limited)
+    }
+
     func testCleaning() {
         XCTAssertEqual(BackendPlan.cleanApps(" Mail , Safari,,Numbers "), "Mail,Safari,Numbers")
         XCTAssertEqual(BackendPlan.cleanApps("Mail; rm -rf ~"), "")

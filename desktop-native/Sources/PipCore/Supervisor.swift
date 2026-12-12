@@ -67,7 +67,7 @@ public final class BackendSupervisor {
     public var feedPort: Int? { watcher?.isRunning == true ? plan?.feedPort : nil }
 
     /// Starts the server (if it is not running) and the watcher. Safe to call again.
-    public func start(repo: URL?, apps: String, today: String?) async {
+    public func start(repo: URL?, apps: String, today: String?, allApps: Bool = false) async {
         generation += 1
         let run = generation
         recheck?.cancel()
@@ -95,6 +95,7 @@ public final class BackendSupervisor {
         // The API outlives changes to the watched apps. Store the new selection before
         // the first await, including while waiting for Accessibility.
         self.plan?.apps = apps
+        self.plan?.watchAllApps = allApps
         // The API: keep a running one (same repo, same date), else start it on a free port.
         if server?.isRunning != true || plan?.repo != repo || plan?.today != today {
             stopServer()
@@ -103,7 +104,8 @@ public final class BackendSupervisor {
                 status = .failed("No free port for the local brain.")
                 return
             }
-            let next = BackendPlan(python: python, repo: repo, apiPort: apiPort, feedPort: 0, apps: apps, paths: paths, today: today)
+            var next = BackendPlan(python: python, repo: repo, apiPort: apiPort, feedPort: 0, apps: apps, paths: paths, today: today)
+            next.watchAllApps = allApps
             guard FileManager.default.isExecutableFile(atPath: next.python) else {
                 status = .failed("python3 was not found at \(next.python).")
                 return
@@ -119,7 +121,7 @@ public final class BackendSupervisor {
                     self.recheck?.cancel()
                     self.stopWatcher()
                     self.status = .serverStopped(code: code)
-                    self.restartSoon(repo: current.repo, apps: current.apps, today: current.today)
+                    self.restartSoon(repo: current.repo, apps: current.apps, today: current.today, allApps: current.watchAllApps)
                 }
             } catch {
                 status = .failed("The local brain did not start.")
@@ -176,7 +178,7 @@ public final class BackendSupervisor {
                     guard let self, !Task.isCancelled, self.generation == run else { return }
                     if await self.runCheck(plan).accessibility == true, self.generation == run {
                         self.recheck = nil   // start() cancels recheck, and a cancelled task cannot reach the API
-                        await self.start(repo: repo, apps: apps, today: today)
+                        await self.start(repo: repo, apps: apps, today: today, allApps: allApps)
                         return
                     }
                 }
@@ -194,18 +196,18 @@ public final class BackendSupervisor {
             watcher = try launch(plan, arguments: plan.watcherArguments, log: "watcher.log") { [weak self] _, code in
                 guard let self, self.generation == run, self.status != .paused else { return }
                 self.status = .watcherStopped(code: code)
-                self.restartSoon(repo: repo, apps: apps, today: today)
+                self.restartSoon(repo: repo, apps: apps, today: today, allApps: allApps)
             }
         } catch {
             status = .failed("The watcher did not start.")
             return
         }
         writePids()
-        status = .watching(apps: apps.replacingOccurrences(of: ",", with: ", "))
+        status = .watching(apps: allApps ? "All eligible foreground apps" : apps.replacingOccurrences(of: ",", with: ", "))
     }
 
     /// Any start, pause or quit in the meantime wins (it changes the generation).
-    private func restartSoon(repo: URL, apps: String, today: String?) {
+    private func restartSoon(repo: URL, apps: String, today: String?, allApps: Bool) {
         guard let wait = restarts.next(at: Date()) else { return }
         let run = generation
         recheck?.cancel()
@@ -213,7 +215,7 @@ public final class BackendSupervisor {
             try? await Task.sleep(for: .seconds(wait))
             guard let self, !Task.isCancelled, self.generation == run else { return }
             self.recheck = nil   // start() cancels recheck: that must not be this task
-            await self.start(repo: repo, apps: apps, today: today)
+            await self.start(repo: repo, apps: apps, today: today, allApps: allApps)
         }
     }
 

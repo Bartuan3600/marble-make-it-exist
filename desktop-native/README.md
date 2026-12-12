@@ -38,7 +38,20 @@ bundled file sets. Drop unchanged inputs from the demo kit on the card or choose
 
 To teach a routine, enable watching and select **On this Mac**. **Apps for this
 routine** lets you select running apps for Teach Eti without changing background
-watching. The selection starts with your apps from Settings. Press **Record a routine**. Use fictional data and close unrelated windows. The packaged
+watching. New installations include Mail, Preview (Vorschau), Numbers, Microsoft
+Excel, Microsoft Word, Pages, Safari, Google Chrome and TextEdit. Existing
+custom selections are preserved.
+
+**Settings → Watch / record all apps** expands the local text watcher and Teach
+Eti to eligible foreground apps, including ones opened later. This switch starts
+off. Changing it stops the current routine and resets the routine picker.
+Switching it off restores your saved Settings list. A saved routine can run
+only when all its recorded apps are in scope. Preview and Vorschau match either
+way. Background watching stays text-only. Etc. skips itself, known password
+managers and detected secure fields. Keep sensitive windows closed, especially
+in apps without accessibility information.
+
+Press **Record a routine** and use fictional data. The packaged
 recorder needs Accessibility, Input Monitoring and Screen Recording. Save within
 two minutes. Cancel discards the session. Saved workflow JSON, labels and window
 images stay under Application Support/Pip/Teach.
@@ -359,8 +372,9 @@ sh desktop-native/fixtures/statements/setup.sh ~/etc-demo   # fictional PDFs and
 - **Recognition** is plain code (`ProcessMatcher.swift`), not a model. It compares the last 90
   seconds with ten sample processes in `ProcessLibrary.swift`. Two can be taken over: commission
   statements and supplier invoices. Two that fit equally well, or weak evidence: no offer.
-- **What is read:** the title of the window in front in Numbers, Preview and the apps you
-  listed and, if it shows a PDF, that file's text. After a match, also the other PDFs in its
+- **What is read:** the title of the window in front in Numbers, Preview and your
+  selected apps (all eligible foreground apps with the switch on) and, if it shows a PDF,
+  that file's text. After a match, also the other PDFs in its
   folder. It stays in memory for about 90 seconds. Needs Accessibility.
 - **Different wording is fine:** “Statement no.”, “Abrechnungsnr.” and “Reference” are one field
   (`ProcessDocuments.swift`). A PDF with a missing, unclear or conflicting value is left out

@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from backend.telemetry.langfuse_client import TelemetryClient
+from backend.watch.app_scope import permitted
 
 DOCUMENTS = {".docx": "paragraph", ".pdf": "field", ".md": "listItem",
              ".txt": "line", ".rtf": "paragraph"}
@@ -109,10 +110,11 @@ class Recorder:
         self.active = False
         self.events = []
 
-    def start(self, apps):
-        if self.active or not apps or not all(apps):
+    def start(self, apps, *, all_apps=False):
+        if self.active or (not apps and all_apps is not True) or not all(apps):
             raise ValueError("Start once with explicit app names")
         self.allowed = frozenset(apps)
+        self.all_apps = all_apps is True
         self.events = []
         self.trace = self.telemetry.record_span("teach.start", {"apps": len(self.allowed)})
         self.started = time.monotonic()
@@ -143,7 +145,7 @@ class Recorder:
                          "capturedSteps": steps, "blueprintName": self.name})
 
     def capture(self, event):
-        if not self.active or event.app not in self.allowed or event.secure:
+        if not self.active or not permitted(event.app, self.allowed, self.all_apps) or event.secure:
             return False
         self.events.append(event)
         self._emit()

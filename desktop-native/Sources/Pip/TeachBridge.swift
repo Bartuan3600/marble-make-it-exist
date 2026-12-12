@@ -74,6 +74,7 @@ final class TeachBridge {
     private let root: URL
     private let repo: () -> URL?
     private let allowed: () -> [String]
+    private let allApps: () -> Bool
     private var child: Process?
     private var input: Pipe?
     private var job: Task<Void, Never>?
@@ -161,11 +162,19 @@ final class TeachBridge {
         message = "Repeat the first click or copy in your selected apps within 45 seconds. Review the matched steps on Home."
         request("match")
     }
+    var watchesAll: Bool { allApps() && !allowed().isEmpty }
+    func resetApps() { selectedApps = nil }
     var visualClicks = false
     private var selectedApps: [String]?
     var apps: [String] {
-        let defaults = allowed()
-        return defaults.isEmpty ? [] : selectedApps ?? defaults
+        let defaults = BackendPlan.uniqueApps(allowed())
+        return defaults.isEmpty || watchesAll ? defaults : selectedApps ?? defaults
+    }
+
+    var scopeText: String {
+        if watchesAll { return "All eligible foreground apps" }
+        if apps.isEmpty { return "Choose apps and resume watching" }
+        return apps.count > 3 ? "\(apps.count) selected apps" : apps.joined(separator: ", ")
     }
 
     var appChoices: [String] {
@@ -174,21 +183,23 @@ final class TeachBridge {
             else { return nil }
             return app.localizedName
         }
-        return Set(running + allowed() + apps).sorted()
+        return BackendPlan.uniqueApps(allowed() + apps + running).sorted()
     }
 
     func selectApp(_ app: String, enabled: Bool) {
-        guard !busy, !allowed().isEmpty else { return }
+        guard !busy, !watchesAll, !allowed().isEmpty else { return }
         var selection = Set(apps)
         if enabled { selection.insert(app) } else { selection.remove(app) }
         selectedApps = selection.sorted()
     }
 
-    init(_ model: TeachEtiModel, root: URL, repo: @escaping () -> URL?, allowed: @escaping () -> [String]) {
+    init(_ model: TeachEtiModel, root: URL, repo: @escaping () -> URL?,
+         allApps: @escaping () -> Bool = { false }, allowed: @escaping () -> [String]) {
         self.model = model
         self.root = root.appendingPathComponent("Teach", isDirectory: true)
         self.repo = repo
         self.allowed = allowed
+        self.allApps = allApps
         model.onCommand = { [weak self] in self?.handle($0) }
         loadNames()
     }
@@ -311,7 +322,8 @@ final class TeachBridge {
         guard let repo = repo() else { fail("Choose the local engine in Settings."); return }
         busy = true
         let process = Process(), stream = Pipe(), commands = Pipe()
-        var payload: [String: Any] = ["action": action, "root": root.path, "apps": apps, "visual": visualClicks,
+        var payload: [String: Any] = ["action": action, "root": root.path, "apps": apps,
+                                     "allApps": watchesAll, "visual": visualClicks,
                                      "files": selection.map(\.path), "case": example, "digest": current?.digest ?? ""]
         do {
             if action == "prepare" { payload["id"] = selectedID }

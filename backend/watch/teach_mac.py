@@ -16,14 +16,15 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from backend.teach import Observation, Recorder
+from backend.watch.app_scope import secure_role, selected
 from backend.watch.visual_click import reference, window_bounds
 from backend.watch.macos import MacSystem, ScreencaptureShot
 
 
-def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, *, on_session=None, name="", visual=False):
+def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, *, on_session=None, name="", visual=False, all_apps=False):
     if sys.platform != "darwin" or os.getenv("MOCK_MODE", "true").lower() not in ("0", "false", "no"):
         raise RuntimeError("Live Mac recording is off. Use Recorder with fictional observations offline.")
-    if not 0 < seconds <= 120 or not apps or directory.resolve().is_relative_to(Path.cwd().resolve()):
+    if not 0 < seconds <= 120 or (not apps and all_apps is not True) or directory.resolve().is_relative_to(Path.cwd().resolve()):
         raise ValueError("Choose apps, 1–120 seconds and a new folder outside the working directory")
     import AppKit as kit
     import ApplicationServices as ax
@@ -48,7 +49,7 @@ def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, 
             failed = True  # tap disabled, never silently save a partial routine
             return event
         front = workspace.frontmostApplication()
-        if not front or front.localizedName() not in recorder.allowed:
+        if not selected(front, recorder.allowed, all_apps):
             return event
         point = None
         if kind == q.kCGEventLeftMouseDown:
@@ -79,14 +80,14 @@ def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, 
 
     def current():
         front = workspace.frontmostApplication()
-        if not front or front.localizedName() not in recorder.allowed:
+        if not selected(front, recorder.allowed, all_apps):
             return None
         pid = front.processIdentifier()
         app = ax.AXUIElementCreateApplication(pid)
         ax.AXUIElementSetMessagingTimeout(app, 0.15)
         focus = attr(app, "AXFocusedUIElement")
         window = attr(app, "AXFocusedWindow")
-        if secure(focus) or (not visual and (window is None or focus is None)):
+        if secure(focus) or (not visual and window is None):
             return None
         title, wid = mac.window(pid)
         if not wid:
@@ -94,7 +95,7 @@ def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, 
         return (pid, wid), str(front.localizedName()), title, app, window, focus
 
     def secure(element):
-        return any("secure" in str(attr(element, key)).lower() for key in ("AXRole", "AXSubrole"))
+        return secure_role(attr(element, "AXRole"), attr(element, "AXSubrole"))
 
     def save(data, name):
         if not data:
@@ -139,7 +140,7 @@ def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, 
     captured, geometry, last_title = 0, None, None
     previous = None
     try:
-        recorder.start(apps)
+        recorder.start(apps, all_apps=all_apps)
         cf.CFRunLoopAddSource(loop, source, mode)
         q.CGEventTapEnable(tap, True)
         while time.monotonic() < deadline and not stopped() and len(recorder.events) < 100:
@@ -162,9 +163,9 @@ def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, 
             bounds = window_bounds(q, wid) if visual else None
             after = shot(wid)
             finished = time.monotonic_ns()
-            if visual:
+            if visual or all_apps:
                 check = current()
-                if not check or check[0] != identity or bounds != window_bounds(q, wid):
+                if not check or check[0] != identity or (visual and bounds != window_bounds(q, wid)):
                     before, last, previous = None, None, None
                     queue.clear()
                     continue
@@ -175,8 +176,6 @@ def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, 
             while queue and len(recorder.events) < 100:
                 owner, kind, point, timestamp = queue.pop(0)
                 if owner != pid:
-                    continue
-                if visual and not point and focus is None:
                     continue
                 image = None
                 if point and visual:

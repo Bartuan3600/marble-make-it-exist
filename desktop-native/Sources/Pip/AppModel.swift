@@ -100,6 +100,8 @@ final class AppModel {
         }
     }
     var watchedApps: String
+    private(set) var watchAllApps: Bool
+    var scopeLabel: String { watchAllApps ? "All eligible foreground apps" : watchedApps }
     /// "Listen after offers": Eti listens by itself for a few seconds when an offer appears
     /// (table reviews and reminder offers; the voice demo reads it too).
     var listenAfterOffers: Bool {
@@ -160,6 +162,7 @@ final class AppModel {
         tableFillPaused = defaults.bool(forKey: RoutineKind.tableFill.pausedKey)
         remindersPaused = defaults.bool(forKey: RoutineKind.reminders.pausedKey)
         listenAfterOffers = defaults.bool(forKey: VoiceSetting.listenAfterOffersKey)
+        watchAllApps = defaults.bool(forKey: "watchAllApps")
         watchedApps = defaults.string(forKey: "watchedApps") ?? BackendPlan.defaultApps
         demoMode = CommandLine.arguments.contains("--demo-offer")
         routineDemo = RoutineDemo.Script(arguments: CommandLine.arguments).map(RoutineDemo.init)
@@ -305,7 +308,8 @@ final class AppModel {
         routineDemo?.onChange = { [weak self] look, nod in self?.routineChanged(look, nod: nod) }
         // Teach Eti draws on the same pill; its Done chip ends the recording.
         if !demoMode && !tableDemo && !setupDemo {
-            teach.bridge = TeachBridge(teach, root: paths.root, repo: { [weak self] in self?.repoRoot }) { [weak self] in
+            teach.bridge = TeachBridge(teach, root: paths.root, repo: { [weak self] in self?.repoRoot },
+                                       allApps: { [weak self] in self?.watchAllApps == true }) { [weak self] in
                 guard let self, self.watching else { return [] }
                 return self.watchedApps.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             }
@@ -349,7 +353,7 @@ final class AppModel {
                                   ?? documentFiles.map(DocumentSource.make) ?? NumbersSource.make(),
                               trail: trail, routine: tableRoutine, limit: { rules.limit }, names: { own.names }, isOff: { routines.isOff($0) })
         trail.allows = { [weak self] id in
-            if NumbersApp.ids.contains(id) || id == "com.apple.Preview" { return true }
+            if self?.watchAllApps == true || NumbersApp.ids.contains(id) || id == "com.apple.Preview" { return true }
             let name = NSWorkspace.shared.frontmostApplication?.localizedName?.lowercased()
             return self?.watchedApps.split(separator: ",").contains {
                 $0.trimmingCharacters(in: .whitespaces).lowercased() == name
@@ -398,9 +402,10 @@ final class AppModel {
     }
 
     func startBackend() {
-        let repo = repoRoot
-        let apps = watchedApps
-        Task { await supervisor.start(repo: repo, apps: apps, today: today) }
+        Task {
+            guard watching else { return }
+            await supervisor.start(repo: repoRoot, apps: watchedApps, today: today, allApps: watchAllApps)
+        }
     }
 
     private func pauseBackend() {
@@ -408,11 +413,24 @@ final class AppModel {
         supervisor.pause()
     }
 
+    private func resetTeachScope() {
+        if teach.live && teach.session.isRecording { teach.cancelRecording() }
+        if teach.live { teach.waveOff(); teach.bridge?.cancel() }
+        teach.bridge?.resetApps()
+    }
+
+    func setWatchAllApps(_ enabled: Bool) {
+        guard watchAllApps != enabled else { return }
+        resetTeachScope()
+        watchAllApps = enabled
+        UserDefaults.standard.set(enabled, forKey: "watchAllApps")
+        if watching { startBackend() }
+    }
+
     func setWatchedApps(_ text: String) {
         let clean = BackendPlan.cleanApps(text)
         guard !clean.isEmpty, clean != watchedApps else { return }
-        if teach.live && teach.session.isRecording { teach.cancelRecording() }
-        if teach.live { teach.waveOff(); teach.bridge?.cancel() }
+        resetTeachScope()
         watchedApps = clean
         UserDefaults.standard.set(clean, forKey: "watchedApps")
         if watching { startBackend() }   // changing the list restarts the watcher
@@ -986,7 +1004,7 @@ final class AppModel {
     var menuStatus: MenuStatus {
         MenuStatus(welcomed: welcomed, watching: watching, numbersOn: !tableFillPaused,
                    numbersDenied: access.numbers == .denied, mailOn: !remindersPaused,
-                   apps: watchedApps, backend: backend)
+                   apps: scopeLabel, backend: backend)
     }
 
     /// The newest reminder Undo can still take back (for the menu-bar menu).

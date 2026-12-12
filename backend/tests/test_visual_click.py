@@ -223,6 +223,7 @@ class Recording(unittest.TestCase):
         kit, ax, q, cf, mac = (MagicMock() for _ in range(5))
         front = kit.NSWorkspace.sharedWorkspace.return_value.frontmostApplication.return_value
         front.localizedName.return_value = "Canvas"
+        front.bundleIdentifier.return_value = "test.canvas"
         front.processIdentifier.return_value = 10
         mac.window.return_value = ("", 42)
         ax.AXUIElementCopyAttributeValue.return_value = (1, None)

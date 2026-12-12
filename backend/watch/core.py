@@ -19,6 +19,7 @@ from datetime import date
 from typing import Callable, Deque, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
+from backend.watch.app_scope import permitted
 from backend.watch.axtext import TextBounds, TextResult, fingerprint, preview, want_screenshot
 from backend.watch.offers import SourceReview, content_fingerprint, is_offer, outcome_verdict
 
@@ -89,16 +90,17 @@ def parse_apps(text: Optional[str]) -> List[str]:
 
 
 class AllowList:
-    """Case-insensitive exact app-name match. Empty list allows nothing."""
+    """Only an explicit flag broadens the app list. Wildcards in names have no effect."""
 
-    def __init__(self, apps: Iterable[str]):
+    def __init__(self, apps: Iterable[str], *, all_apps=False):
+        self.all_apps = all_apps is True
         self.apps = {a.strip().lower() for a in apps if a and a.strip()}
 
     def allows(self, app: Optional[str]) -> bool:
-        return bool(app) and app.strip().lower() in self.apps
+        return permitted(app, self.apps, self.all_apps)
 
     def __bool__(self) -> bool:
-        return bool(self.apps)
+        return self.all_apps or bool(self.apps)
 
 
 # ---------------------------------------------------------------- case id
@@ -461,6 +463,7 @@ class WatchConfig:
     no_screenshots: bool = False
     text_bounds: TextBounds = field(default_factory=TextBounds)
     hints: Dict[str, str] = field(default_factory=dict)  # app (lowercase, "" = any) -> routine id
+    all_apps: bool = False
 
 
 class Watcher:
@@ -502,10 +505,10 @@ class Watcher:
         self.reader = reader
         self.idle_ms = idle_ms
         self.clock_ms = clock_ms
-        self.allow = AllowList(config.apps)
+        self.allow = AllowList(config.apps, all_apps=config.all_apps)
         self.regex = compile_case_regex(config.case_regex)
         self.detector = MomentDetector(config.pause_ms, config.floor_ms, config.cooldown_ms)
-        self.screenshot = None if (config.dry_run or config.no_screenshots) else screenshot
+        self.screenshot = None if (config.dry_run or config.no_screenshots or config.all_apps) else screenshot
         self.read_text = getattr(reader, "window_text", None)
         self.poster = None if config.dry_run else poster
         self.sink = sink or CountingStepSink(log)
@@ -544,7 +547,8 @@ class Watcher:
         if not front:
             return None, False
         app, pid = front
-        if not self.allow.allows(app):
+        public = getattr(self.reader, "public_context", None)
+        if not self.allow.allows(app) or (public and not public(pid, all_apps=self.config.all_apps)):
             return WindowState(app=app, pid=pid), False  # never read titles of other apps
         title, window_id = self.reader.window(pid)
         return WindowState(app=app, title=title or "", pid=pid, window_id=window_id), True

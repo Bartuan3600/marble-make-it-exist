@@ -7,6 +7,7 @@ import sys
 import time
 from collections import deque
 
+from backend.watch.app_scope import secure_role, selected
 from backend.watch.macos import MacSystem, ScreencaptureShot
 from .models import UIElement, UISnapshot
 
@@ -63,12 +64,12 @@ class MacOSUIDriver:
         return tuple(round(x) for x in pair)
 
     def _secure(self, node):
-        return any("secure" in str(self._attr(node, key)).casefold() for key in ("AXRole", "AXSubrole"))
+        return secure_role(self._attr(node, "AXRole"), self._attr(node, "AXSubrole"))
 
     def _front(self):
         self._connect()
         front = self.workspace.frontmostApplication()
-        if not front or front.localizedName() != self.app_name:
+        if not selected(front, [self.app_name]):
             raise PermissionError("Unexpected foreground app")
         pid = front.processIdentifier()
         title, wid = self.mac.window(pid)

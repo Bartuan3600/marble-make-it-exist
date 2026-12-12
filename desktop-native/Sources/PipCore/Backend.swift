@@ -121,7 +121,8 @@ public enum PortPicker {
 public struct BackendPlan: Equatable, Sendable {
     public static let defaultAPIPort = 8000
     public static let defaultFeedPort = 8765
-    public static let defaultApps = "Mail"
+    public static let defaultApps = "Mail,Preview,Vorschau,Numbers,Microsoft Excel,Microsoft Word,Pages,Safari,Google Chrome,TextEdit"
+    public var watchAllApps = false
 
     public var python: String
     public var repo: URL
@@ -141,6 +142,15 @@ public struct BackendPlan: Equatable, Sendable {
         self.apps = apps
         self.paths = paths.root
         self.today = today
+    }
+
+    /// One switch per app, even when both names of Preview appear in Settings.
+    public static func uniqueApps(_ names: [String]) -> [String] {
+        var seen = Set<String>()
+        return names.filter { name in
+            let key = name.lowercased()
+            return seen.insert(key == "vorschau" ? "preview" : key).inserted
+        }
     }
 
     /// Only "YYYY-MM-DD" is passed on; anything else is dropped.
@@ -186,7 +196,7 @@ public struct BackendPlan: Equatable, Sendable {
     /// Text only (`--no-screenshots`: no Screen Recording prompt), feed on loopback, our API.
     public var watcherArguments: [String] {
         ["-m", "backend.watch", "--on", "--apps", apps, "--no-screenshots",
-         "--feed-port", String(feedPort), "--api", "http://127.0.0.1:\(apiPort)"]
+         "--feed-port", String(feedPort), "--api", "http://127.0.0.1:\(apiPort)"] + (watchAllApps ? ["--all-apps"] : [])
     }
 
     public var checkArguments: [String] { ["-m", "backend.watch", "--check"] }

@@ -50,6 +50,7 @@ NO_APPS_MSG = (
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python3 -m backend.watch", description=__doc__)
     p.add_argument("--on", action="store_true", help="turn watching on (or PIP_WATCH=1)")
+    p.add_argument("--all-apps", action="store_true", help="Local text only in eligible foreground apps")
     p.add_argument("--apps", default="", help='comma list of app names, e.g. "Safari,Numbers"')
     p.add_argument("--dry-run", action="store_true", help="print events; no screenshots, no posting")
     p.add_argument("--api", default=None, help="API base URL (default http://127.0.0.1:API_PORT+PORT_OFFSET)")
@@ -99,7 +100,7 @@ def main(
         log(OFF_MSG)
         return 0
     apps = parse_apps(args.apps)
-    if not apps:
+    if not apps and not args.all_apps:
         log(NO_APPS_MSG)
         return 2
     try:
@@ -107,6 +108,11 @@ def main(
     except ValueError as exc:
         log(f"Pip watch: {exc}")
         return 2
+    if args.all_apps:
+        if urlsplit(base_url).hostname not in LOOPBACK_HOSTS:
+            log("All-app watching requires a local API.")
+            return 2
+        args.no_screenshots = True
     if args.feed_port is not None and not 0 <= args.feed_port <= 65535:
         log("Pip watch: --feed-port must be 0..65535")
         return 2
@@ -133,7 +139,7 @@ def main(
         log("-> No Screen Recording and no Accessibility: app name only.")
 
     config = WatchConfig(
-        apps=apps,
+        apps=apps, all_apps=args.all_apps,
         pause_ms=args.pause_ms,
         floor_ms=args.floor_ms,
         cooldown_ms=args.cooldown_ms,
@@ -188,7 +194,8 @@ def main(
             on_feed(feed)
     mode = "dry-run (text read locally; no screenshots, no posting)" if args.dry_run else f"posting to {base_url}/api/v1/notice"
     extras = "".join([", notifications on" if notifier else "", ", feed on" if feed else ""])
-    log(f"Pip watch ON for {', '.join(apps)}; pause {watcher.detector.pause_ms} ms; {mode}{extras}. Ctrl-C stops.")
+    scope = "all eligible foreground apps" if args.all_apps else ", ".join(apps)
+    log(f"Pip watch ON for {scope}; pause {watcher.detector.pause_ms} ms; {mode}{extras}. Ctrl-C stops.")
     previous = stop_on_term()
     try:
         watcher.run(duration_s=args.duration)

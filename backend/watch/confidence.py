@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from backend.telemetry.langfuse_client import TelemetryClient
+from backend.watch.app_scope import key as app_key, selected
 
 MODES = ("instantAPI", "mouseAndKeys", "hybrid")
 
@@ -69,15 +70,15 @@ class ConfidenceMatcher:
         if blueprint.get("version") != 1 or blueprint.get("executionMode") not in MODES:
             return None
         steps = blueprint.get("steps") or []
-        apps = set(blueprint.get("apps") or ())
-        if not steps or not apps or not apps.issubset(context.open_apps):
+        apps = {app_key(a) for a in blueprint.get("apps") or ()}
+        if not steps or not apps or not apps.issubset(map(app_key, context.open_apps)):
             return None
         first = next((s for s in steps if s["kind"] in {"click", "focus", "copy"}), steps[0])
-        if context.active not in apps or first["app"] != context.active:
+        if app_key(context.active) not in apps or app_key(first["app"]) != app_key(context.active):
             return None
         window = first["anchor"]["window"]
         columns = {s["anchor"]["column"].casefold() for s in steps
-                   if s["app"] == context.active and s["anchor"]["window"] == window
+                   if app_key(s["app"]) == app_key(context.active) and s["anchor"]["window"] == window
                    and s["anchor"].get("column")}
         signals = [
             (25, "Required apps open and trigger app active", True),
@@ -120,6 +121,8 @@ class ConfidenceMatcher:
         workspace = NSWorkspace.sharedWorkspace()
         mac = MacSystem()
         front = workspace.frontmostApplication()
+        if not selected(front, [a for bp in saved.values() for a in bp.get("apps", [])]):
+            return
         pid = front.processIdentifier()
         apps = tuple(str(app.localizedName()) for app in workspace.runningApplications())
         title, _ = mac.window(pid)
