@@ -63,8 +63,8 @@ open dist/Etc.app --args \
 - A file that is open in Excel, Word or LibreOffice (a `~$` or `.~lock` file sits
   next to it) is not written. Close it and approve again.
 - Excel: text goes in as inline text, plain numbers as numbers; each cell keeps
-  its style. Rows with a formula in the written columns are refused. Added rows
-  have no style of their own; pre-formatted empty rows keep theirs.
+  its style. Rows with a formula in the written columns are refused. A cell in an
+  added row takes the format of the nearest cell above it (currency, date).
 - Word: a written cell keeps its cell, paragraph and character style. Tables with
   merged cells are skipped.
 

@@ -266,7 +266,7 @@ final class DocumentTableTests: XCTestCase {
             XCTAssertTrue(sheet.contains(#"<c r="C3" s="1"><v>85.5</v></c>"#), sheet)
             XCTAssertTrue(sheet.contains(#"<c r="D3" s="2" t="inlineStr"><is><t xml:space="preserve">2026-12-21</t></is></c>"#), "a date cell keeps the date as text")
             XCTAssertTrue(sheet.contains(#"<c r="F2" t="inlineStr"><is><t>keep me</t></is></c>"#))
-            XCTAssertTrue(sheet.contains(#"<row r="5"><c r="A5" t="inlineStr">"#), sheet)
+            XCTAssertTrue(sheet.contains(#"<row r="5"><c r="A5" s="0" t="inlineStr"><is><t xml:space="preserve">Elm Repairs</t></is></c><c r="B5" t="inlineStr"><is><t xml:space="preserve">INV-104</t></is></c><c r="C5" s="1"><v>60</v></c><c r="D5" s="2" t="inlineStr"><is><t xml:space="preserve">2026-12-23</t></is></c></row>"#), "an added row takes the formats above it")
         }
         XCTAssertEqual(undo, .removed)
         XCTAssertEqual(try entries(url), before, "every part of the workbook reads back as it was")

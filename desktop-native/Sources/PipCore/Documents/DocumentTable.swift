@@ -21,6 +21,12 @@ protocol DocumentCodec: Sendable {
     func append(_ values: [String], table: Int, in data: Data) throws -> Data
     /// Remove the last data row of table `table`. Only called for a blank row this adapter added.
     func removeLast(table: Int, in data: Data) throws -> Data
+    /// `set` can write any row number, creating it when needed (worksheets). Then `append` is not used.
+    var sparse: Bool { get }
+}
+
+extension DocumentCodec {
+    var sparse: Bool { false }
 }
 
 public enum DocumentFailure: Error, Equatable {
@@ -110,7 +116,7 @@ public struct FileTable: TableWriter {
 
         let target = row - 2
         let blank = [String](repeating: "", count: found.headers.count)
-        if target < found.rows.count {
+        if target < found.rows.count || codec.sparse {
             data = try codec.set(values, row: target, table: index, in: data)
         } else {
             for _ in found.rows.count..<target { data = try codec.append(blank, table: index, in: data) }

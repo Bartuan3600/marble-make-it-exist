@@ -184,7 +184,9 @@ struct SpreadsheetCodec: DocumentCodec {
             let line = c.cells[n] ?? [:]
             return (0..<width).map { col in line[col].map { value($0, c.x, book) } ?? "" }
         }
-        let last = c.cells.keys.filter { $0 >= 2 && row($0).contains { !$0.isEmpty } }.max() ?? 1
+        // A row is physical when it has a cell in the table's columns, even an empty, formatted one:
+        // like an empty line in a CSV file, it is a row the person prepared.
+        let last = c.cells.filter { $0.key >= 2 && $0.value.keys.contains { $0 < width } }.keys.max() ?? 1
         guard last - 1 <= FileTable.maxRows else { throw DocumentFailure.unsupported }
         return GridTable(sheet: sheet.name, name: sheet.name, headers: headers, rows: last >= 2 ? (2...last).map(row) : [])
     }
@@ -214,7 +216,8 @@ struct SpreadsheetCodec: DocumentCodec {
         for (col, v) in values.enumerated() {
             let old = existing[col]
             if let old, x.child(old, named: "f") != nil { throw DocumentFailure.unsupported }
-            let style = old.flatMap { x.attribute($0, "s") }
+            // A new cell takes the format of the nearest cell above it in the same column.
+            let style = old.flatMap { x.attribute($0, "s") } ?? (old == nil && !v.isEmpty ? inherited(col, below: n, c) : nil)
             let ref = Self.column(col) + String(n)
             let s = style.map { " s=\"\(XMLScan.escape($0))\"" } ?? ""
             if v.isEmpty {
@@ -261,6 +264,15 @@ struct SpreadsheetCodec: DocumentCodec {
         return try b.zip.data()
     }
 
+    private func inherited(_ col: Int, below n: Int, _ c: Cells) -> String? {
+        for r in stride(from: n - 1, through: 2, by: -1) {
+            if let cell = c.cells[r]?[col], let s = c.x.attribute(cell, "s") { return s }
+        }
+        return nil
+    }
+
+    var sparse: Bool { true }
+
     /// Digits we can store as a number and read back as the same text.
     static func plainNumber(_ v: String) -> Bool {
         v.count <= 15 && v.range(of: #"^-?(0|[1-9][0-9]*)(\.[0-9]*[1-9])?$"#, options: .regularExpression) != nil
@@ -271,9 +283,25 @@ struct SpreadsheetCodec: DocumentCodec {
         return try set(values, row: g.rows.count, table: table, in: data)
     }
 
+    /// Remove the last row's cells in the table's columns, and the row itself when nothing else is in it.
     func removeLast(table: Int, in data: Data) throws -> Data {
-        let (_, _, g) = try located(data, table)
+        var (b, sheet, g) = try located(data, table)
         guard !g.rows.isEmpty else { throw DocumentFailure.changed }
-        return try set(Array(repeating: "", count: g.headers.count), row: g.rows.count - 1, table: table, in: data)
+        let n = g.rows.count + 1
+        let c = try cells(b.zip.read(sheet.path))
+        let x = c.x
+        guard let r = c.rows[n] else { throw DocumentFailure.changed }
+        let width = g.headers.count
+        let mine = (c.cells[n] ?? [:]).filter { $0.key < width }.map(\.value)
+        let others = x.children(r, named: "c").filter { !mine.contains($0) }
+        let attributes = XMLScan.attributes(x.openTag(r))
+        let edit: (range: Range<Int>, with: [UInt8])
+        if others.isEmpty && x.nodes[r].children.count == mine.count && Set(attributes.keys).isSubset(of: ["r", "spans"]) {
+            edit = (x.nodes[r].start..<x.nodes[r].end, [])
+        } else {
+            edit = (x.nodes[r].openEnd..<x.nodes[r].closeStart, x.nodes[r].children.filter { !mine.contains($0) }.flatMap { x.raw($0) })
+        }
+        try b.zip.write(sheet.path, splice(x.bytes, [edit]))
+        return try b.zip.data()
     }
 }
