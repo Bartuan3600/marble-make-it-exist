@@ -8,7 +8,7 @@ import PipCore
 final class VoiceRoutineTests: XCTestCase {
     final class Speech: LocalVoice {
         var isAvailable: Bool { true }
-        private var reply: (@MainActor @Sendable (String?) -> Void)?
+        private(set) var reply: (@MainActor @Sendable (String?) -> Void)?
         func speak(_ cue: OfferCue) {}
         func begin(_ result: @escaping @MainActor @Sendable (String?) -> Void) -> Bool {
             reply = result
@@ -51,6 +51,9 @@ final class VoiceRoutineTests: XCTestCase {
         log.type(row: 0, invoices[0])
         let first = await batch.observe()
         controller.offer(try XCTUnwrap(first), from: batch)
+        XCTAssertTrue(controller.input?.status.listening == true)
+        XCTAssertNil(controller.input?.status.listenEndsAt)
+        XCTAssertFalse(controller.isTalking)
         try voice.say("Yes, but always skip Acme")
         try await waitFor { look?.pendingRule != nil }
         XCTAssertEqual(look?.confirmRuleAndRun, true)
@@ -61,10 +64,12 @@ final class VoiceRoutineTests: XCTestCase {
         XCTAssertEqual(log.snapshot.rows, [invoices[0], invoices[2], empty[2], empty[3]])
         XCTAssertTrue(look?.skippedSummary?.contains("Acme") == true)
         XCTAssertNotNil(look?.saveRoutineName)
+        XCTAssertTrue(controller.input?.status.listening == true)
         try voice.say("Save this as weekly invoices")
         XCTAssertEqual(book.all.first?.name, "weekly invoices")
         XCTAssertEqual(book.all.first?.rules.map { $0.lowercased() }, ["always skip acme"])
         XCTAssertNil(controller.candidate)
+        XCTAssertNil(voice.reply)
         XCTAssertEqual(look?.accessory, .undo)
         controller.undo()
         try await waitFor { controller.kept?.undone == true }
@@ -103,5 +108,40 @@ final class VoiceRoutineTests: XCTestCase {
         XCTAssertTrue(book.everywhere.isEmpty)
         XCTAssertEqual(log.snapshot, before)
         controller.withdraw()
+        XCTAssertNil(voice.reply)
+    }
+
+    func testLeavingNumbersCutsOffLateSpeechButKeepsUndo() async throws {
+        let voice = Speech(), book = SavedRoutineBook(url: nil)
+        let controller = TableRoutine()
+        controller.savedRoutines = book
+        controller.bringFront = { true }
+        controller.input = OfferInput(voice: voice)
+        controller.input?.listenAfterOffers = true
+        let invoices = [["INV-1", "Birch", "100"], ["INV-2", "Acme", "200"]]
+        let source = table("Inbox", invoices)
+        let log = table("Log", Array(repeating: ["", "", ""], count: 3))
+        let batch = TableBatch(table: log, source: source, key: "Invoice", savedRoutines: book)
+        _ = await batch.observe()
+        log.type(row: 0, invoices[0])
+        let first = await batch.observe()
+        let review = try XCTUnwrap(first)
+        controller.offer(review, from: batch)
+        let staleYes = try XCTUnwrap(voice.reply)
+        controller.leftVoiceWindow()
+        XCTAssertNil(voice.reply)
+        staleYes("Yes")
+        XCTAssertEqual(controller.stage, .review)
+        controller.offer(review, from: batch)
+        controller.accept()
+        try await waitFor { controller.stage == .result }
+        let staleSave = try XCTUnwrap(voice.reply)
+        controller.leftVoiceWindow()
+        XCTAssertNil(voice.reply)
+        staleSave("Save as repeat invoices")
+        XCTAssertTrue(book.all.isEmpty)
+        controller.undo()
+        try await waitFor { controller.kept?.undone == true }
+        XCTAssertEqual(log.snapshot.rows[1], ["", "", ""])
     }
 }

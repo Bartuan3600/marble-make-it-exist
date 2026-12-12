@@ -55,7 +55,7 @@ final class TableWatcher {
     private var place: TablePlace?
     private var watches: [Watch] = []
     private var lastClassified = Date.distantPast
-    private var lostFront = false
+    private var focusTask: Task<Void, Never>?
 
     /// The person's saved limit, read by the engine at every new offer.
     private let limit: @Sendable () -> AmountLimit?
@@ -79,6 +79,10 @@ final class TableWatcher {
         self.isOff = isOff
         self.routine = routine
         known = KnownWork(trail: trail, limit: limit, names: names, savedRoutines: routine.savedRoutines)
+        routine.canListen = { [weak self] in
+            guard let self else { return false }
+            return self.isRunning && self.source.isActive()
+        }
         routine.onFinished = { [weak self] batch in self?.renew(batch) }
     }
 
@@ -87,6 +91,13 @@ final class TableWatcher {
     func start() {
         guard task == nil else { return }
         Log.write("tables: watching")
+        focusTask = Task { [weak self] in
+            let events = NSWorkspace.shared.notificationCenter.notifications(named: NSWorkspace.didActivateApplicationNotification)
+            for await _ in events {
+                guard !Task.isCancelled, let self else { return }
+                if !self.source.isActive() { self.routine.leftVoiceWindow() }
+            }
+        }
         task = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.tick()
@@ -109,6 +120,9 @@ final class TableWatcher {
     /// Pause Watching: forget the tables and any review that is only an offer. A run in progress finishes.
     func stop() {
         guard let task else { return }
+        focusTask?.cancel()
+        focusTask = nil
+        routine.leftVoiceWindow()
         task.cancel()
         self.task = nil
         place = nil
@@ -135,21 +149,21 @@ final class TableWatcher {
     }
 
     private func tick() async {
-        guard routine.canObserve, !isSpokenTo() else { return }
+        guard !isSpokenTo() else { return }
         guard source.isActive() else {
-            // The person looked away (to read the pill, a message, Terminal). The offer stays:
-            // a yes brings Numbers back to the front first, and the engine checks the exact
-            // document, sheet, table and cells again before it writes anything.
-            lostFront = true
+            routine.leftVoiceWindow()
+            guard routine.canObserve else { return }
             await known.glance()
             guard !Task.isCancelled else { return }
             say()
             return
         }
-        lostFront = false
+        guard routine.canObserve || routine.watchingVoiceWindow else { return }
         let locate = source.locate
         let found = await Task.detached { locate() }.value
-        guard !Task.isCancelled, routine.canObserve, !isSpokenTo() else { return }
+        guard !Task.isCancelled, !isSpokenTo() else { return }
+        if found != place { routine.leftVoiceWindow() }
+        guard routine.canObserve, source.isActive() else { return }
         if found != place || (watches.isEmpty && !hasOpenTable && Date().timeIntervalSince(lastClassified) > 5) {
             await settle(on: found)
             return
