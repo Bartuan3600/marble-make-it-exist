@@ -14,14 +14,13 @@ xcrun swiftc -parse-as-library -swift-version 6 -strict-concurrency=complete \
     Sources/PipCore/NumbersDocument.swift Tests/NumbersCheck.swift -o "$work/check"
 
 echo "This creates one fictional workbook. No Mail, Reminders or microphone."
-echo "In the bottom table, enter K19 / Birch / Ira across row 2, in any order."
-echo "Finish the last cell and return to Terminal for the review and Undo steps."
+echo "Wait for the prompt in Terminal before typing into the saved workbook."
 printf "Press Return to open a fresh sheet in Numbers, or Ctrl-C to cancel. "
 read -r answer
-book="$work/Workshop.numbers"
-/usr/bin/osascript - "$book" <<'APPLESCRIPT'
+book=$(/usr/bin/osascript - "$work/" <<'APPLESCRIPT'
 on run argv
-    set bookPath to item 1 of argv
+    set workFolder to item 1 of argv
+    set bookPath to workFolder & "Workshop.numbers"
     tell application id "com.apple.Numbers"
         activate
         set trialDoc to make new document
@@ -54,8 +53,41 @@ on run argv
                 end repeat
             end repeat
         end tell
-        save trialDoc in bookPath
+        save trialDoc in (POSIX file bookPath)
+
+        -- Numbers can save a copy while leaving an auto-named iCloud original
+        -- active. Only the copy in this run's private folder may be tested.
+        set openedCopy to false
+        set previousPath to ""
+        set stableReads to 0
+        repeat 40 times
+            delay 0.25
+            set candidate to ""
+            try
+                set candidate to POSIX path of (file of trialDoc as alias)
+            end try
+            if candidate starts with workFolder and candidate ends with ".numbers" then
+                if candidate is previousPath then
+                    set stableReads to stableReads + 1
+                    if stableReads is 4 then return candidate
+                else
+                    set stableReads to 0
+                    set previousPath to candidate
+                end if
+            else
+                set stableReads to 0
+                if not openedCopy then
+                    try
+                        set localCopy to (POSIX file bookPath) as alias
+                        set trialDoc to open localCopy
+                        set openedCopy to true
+                    end try
+                end if
+            end if
+        end repeat
+        error "No stable local Numbers copy. Nothing approved."
     end tell
 end run
 APPLESCRIPT
+)
 exec "$work/check" "$book"

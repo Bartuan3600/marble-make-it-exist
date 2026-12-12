@@ -22,11 +22,12 @@ import time
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
+from .context import RecentContext
+
 KINDS = ("noticed", "offered", "held_back", "accepted", "waved_off", "edited", "answered", "finished", "undone",
          "learned", "note", "step", "teach", "warned", "dismissed", "stopped", "reminder_approved")
 STEP_KINDS = ("open", "read", "click", "type", "save", "switch")  # StepEvent.kind (contract PR #48)
 MAX_ROWS = int(os.environ.get("PIP_DIARY_MAX_ROWS", "") or 20000)  # cap for the in-memory diary
-MAX_SCREENS = 500
 OUTCOME_KINDS = ("accepted", "edited", "answered", "finished", "undone", "waved_off")
 MAX_TEXT = 160
 MAX_CASES = int(os.environ.get("PIP_DIARY_MAX_CASES", "") or 1000)
@@ -91,7 +92,7 @@ class SessionDiary:
         # Latest offers with their reply text, for learning. Memory only, never written to disk.
         self._recent: "OrderedDict[Tuple[str, str], dict]" = OrderedDict()
         # Last readable screen text per session + case (for suggested routines). Memory only.
-        self._screens: "OrderedDict[Tuple[str, str], dict]" = OrderedDict()
+        self.context = RecentContext()
         # Prepared decisions (model answers) keyed by session/case/text/card/overlay version. Memory only.
         self._decisions: "OrderedDict[str, dict]" = OrderedDict()
         # Past-case text and typed values (#55). Memory only, never written to disk.
@@ -430,19 +431,21 @@ class SessionDiary:
             return {k[1]: str(v.get("case_title") or "") for k, v in self._recent.items()
                     if k[0] == str(session_id or "") and v.get("case_title")}
 
-    def remember_screen(self, session_id: str, case_id: str, info: dict) -> None:
-        """Latest screen text (max 2000 chars) + app/window for one case. Memory only."""
-        with self._lock:
-            key = (str(session_id or ""), str(case_id or ""))
-            self._screens.pop(key, None)
-            self._screens[key] = dict(info, text=str(info.get("text") or "")[:2000])
-            while len(self._screens) > MAX_SCREENS:
-                self._screens.popitem(last=False)
+    def remember_screen(self, session_id: str, case_id: str, info: dict) -> Optional[object]:
+        """Existing watcher supplies scoped, readable text. Never accept pixels via this path."""
+        captured = self.context.clock()
+        if "ts_ms" in info:
+            stamp = info["ts_ms"]
+            now_ms = int(time.time() * 1000)
+            if type(stamp) is not int or not 0 <= stamp <= now_ms:
+                return None
+            captured -= (now_ms - stamp) / 1000
+        return self.context.put(session_id, case_id, info, captured=captured,
+                                allowed=info.get("allowed", True), complete=info.get("complete", True),
+                                relevant=info.get("relevant", True))
 
     def screen(self, session_id: str, case_id: str) -> Optional[dict]:
-        with self._lock:
-            info = self._screens.get((str(session_id or ""), str(case_id or "")))
-            return dict(info) if info else None
+        return self.context.get(session_id, case_id)
 
 
 _SHARED: Dict[str, SessionDiary] = {}
@@ -461,4 +464,6 @@ def shared_diary(path: Optional[str] = None) -> SessionDiary:
 def reset_shared() -> None:
     """Tests only: forget the process-wide diaries."""
     with _SHARED_LOCK:
+        for diary in _SHARED.values():
+            diary.context.suspend("reset")
         _SHARED.clear()
