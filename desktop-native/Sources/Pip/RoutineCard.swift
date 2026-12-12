@@ -7,7 +7,7 @@ import SwiftUI
 /// Voice: an item the person dropped ("only the first two") leaves the card; after "make it
 /// Tuesday" the values show by themselves, so what changed can be read.
 struct RoutineCardView: View {
-    let routine: RoutineFace
+    let routine: RoutineLook
     /// The why lines are open: every item shows its exact values, the reason stands below.
     let why: WhyLook?
     /// Nothing is written yet: every item is a proposal.
@@ -60,7 +60,7 @@ struct RoutineCardView: View {
 
     /// At most three items. The window follows the item that matters: the one in work, or after
     /// the run the one that failed or could not be checked.
-    private var shown: ArraySlice<RoutineFace.Item> {
+    private var shown: ArraySlice<RoutineLook.Item> {
         let items = routine.items
         guard items.count > Self.maxItems else { return items[...] }
         let start = min(max(0, (focus ?? 0) - 1), items.count - Self.maxItems)
@@ -103,7 +103,7 @@ struct RoutineCardView: View {
 
     /// One item: its name and its mark at the end; below it the exact values while the card is open.
     /// `waits`: not written and not in work, so it steps back a little.
-    private func line(_ item: RoutineFace.Item, waits: Bool) -> some View {
+    private func line(_ item: RoutineLook.Item, waits: Bool) -> some View {
         let mark = ItemMark(item.state, runs: runs)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
@@ -173,7 +173,7 @@ enum ItemMark: Equatable {
     case failed
     case unchecked    // written, but it could not be read back
 
-    init(_ state: RoutineFace.ItemState, runs: Bool) {
+    init(_ state: RoutineLook.ItemState, runs: Bool) {
         switch state {
         case .pending: self = .none
         case .written: self = runs ? .none : .unchecked

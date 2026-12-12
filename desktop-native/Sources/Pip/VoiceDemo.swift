@@ -60,7 +60,7 @@ struct VoiceScene: Equatable {
     static let stopWords = ["stop"]
 
     /// The pill's line for what Eti understood. The backend's job later (`intentSummary`).
-    static func summary(_ answer: Answer, _ kind: RoutineDemo.Kind, _ routine: RoutineFace) -> String {
+    static func summary(_ answer: Answer, _ kind: RoutineDemo.Kind, _ routine: RoutineLook) -> String {
         let total = routine.items.count
         switch answer {
         case .approve: return total == 1 ? "Yes" : "Yes, all \(total)"

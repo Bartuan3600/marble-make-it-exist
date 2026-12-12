@@ -3,10 +3,11 @@ import SwiftUI
 
 /// What the pill view draws: PipCore's `PillFace`, plus the routine card, the Stop control and the mic.
 ///
-/// PREVIEW: PipCore has no `PillFace.routine` and no voice fields yet. Until they land, `RoutineFace`
-/// and `VoiceFace` below are local copies of those shapes and only the demo flags fill them
-/// (RoutineDemo.swift). When PipCore has them, map them in `init(_ face:)` and delete what is
-/// marked PREVIEW. The views do not change.
+/// `init(_ face:)` maps PipCore's `PillFace` and its read-only `RoutineFace` (`face.routine`).
+/// `RoutineLook` is the view's copy of that routine, because the demos (RoutineDemo.swift) build
+/// and change their made-up items, which PipCore's read-only face does not allow. Its item states
+/// are PipCore's own (`TablePreview.Row.State`).
+/// PREVIEW: `VoiceFace` is still a local shape; only the demo flags fill it.
 struct PillLook: Equatable {
     enum Accessory: Equatable {
         case none
@@ -24,12 +25,12 @@ struct PillLook: Equatable {
     var why: WhyLook?
     /// A click on the pill means yes.
     var clickAccepts: Bool
-    var routine: RoutineFace?
+    var routine: RoutineLook?
     /// The microphone and what was heard. nil: this pill has nothing to do with voice.
     var voice: VoiceFace?
 
     init(text: String, accessory: Accessory, dog: DogState, demo: Bool, why: WhyLook? = nil,
-         clickAccepts: Bool = false, routine: RoutineFace? = nil, voice: VoiceFace? = nil) {
+         clickAccepts: Bool = false, routine: RoutineLook? = nil, voice: VoiceFace? = nil) {
         self.text = text
         self.accessory = accessory
         self.dog = dog
@@ -44,15 +45,21 @@ struct PillLook: Equatable {
         switch face.accessory {
         case .none: accessory = .none
         case .key(let yes): accessory = .key(yes: yes)
-        case .progress(let step, let of): accessory = .progress(step: step, of: of, stop: false)
+        case .progress(let step, let of): accessory = .progress(step: step, of: of, stop: face.canStop)
         case .undo: accessory = .undo
         }
         text = face.text
         dog = DogState(face.mood)
         demo = face.demo
-        why = face.why.map { WhyLook(what: $0.what, reason: $0.reason, source: $0.source) }
+        let routine = face.routine.map(RoutineLook.init)
+        why = face.why.map { card in
+            // The engine names the destination with the document's full path. Show its name only.
+            let what = face.routine.map { card.what.replacingOccurrences(of: $0.destination,
+                                                                          with: RoutineLook.place($0.destination)) }
+            return WhyLook(what: what ?? card.what, reason: card.reason, source: card.source)
+        }
         clickAccepts = face.clickAccepts
-        routine = nil   // PREVIEW: becomes `face.routine` once PipCore carries it
+        self.routine = routine
         voice = nil     // PREVIEW: becomes the voice fields of `face` once PipCore carries them
     }
 
@@ -64,7 +71,7 @@ struct PillLook: Equatable {
 
     /// The card says what Eti will touch: where, and the items' names. With one item the pill
     /// says it all, so the card stays away until the why lines are open (they open inside it).
-    var card: RoutineFace? {
+    var card: RoutineLook? {
         guard let routine, routine.items.count >= 2 || why != nil || valuesChanged else { return nil }
         return routine
     }
@@ -137,17 +144,12 @@ struct WhyLook: Equatable {
     var source: String
 }
 
-/// PREVIEW copy of the planned `PillFace.routine`: where a routine's work goes and how far each
-/// item is. The same shape for every routine: rows in Numbers, reminders, calendar events, mail drafts.
-struct RoutineFace: Equatable {
-    enum ItemState: Equatable {
-        case pending
-        /// It is in the app, but not read back yet.
-        case written
-        /// Read back and equal to what was proposed. Only these count as progress.
-        case verified
-        case failed
-    }
+/// The view's copy of PipCore's `RoutineFace`: where a routine's work goes and how far each item is.
+/// The same shape for every routine: rows in Numbers, reminders, calendar events, mail drafts.
+struct RoutineLook: Equatable {
+    /// PipCore's states: pending; written (in the app, not read back yet); verified (read back and
+    /// equal to what was proposed; only these count as progress); failed.
+    typealias ItemState = TablePreview.Row.State
 
     struct Item: Equatable, Identifiable {
         var id: String
@@ -170,13 +172,34 @@ struct RoutineFace: Equatable {
     var elapsedMS: Int?
 }
 
+extension RoutineLook {
+    /// The engine's review as the card draws it. Nothing is copied that the face does not carry.
+    init(_ face: RoutineFace) {
+        self.init(destination: "Numbers · " + Self.place(face.destination),
+                  destinationDetail: face.destinationDetail,
+                  items: face.items.map { Item(id: $0.id, label: $0.label, detail: $0.detail, state: $0.state) },
+                  remainingCount: face.remainingCount, learnedFrom: face.learnedFrom,
+                  verifiedRunCount: face.verifiedRunCount, verifiedCount: face.verifiedCount,
+                  elapsedMS: face.elapsedMS)
+    }
+
+    /// "/path/Workshop.numbers › Workshop › Desk" → "Workshop › Workshop › Desk". The path stays off screen.
+    static func place(_ destination: String) -> String {
+        var parts = destination.components(separatedBy: " › ")
+        if let first = parts.first, first.hasPrefix("/") {
+            parts[0] = URL(fileURLWithPath: first).deletingPathExtension().lastPathComponent
+        }
+        return parts.joined(separator: " › ")
+    }
+}
+
 /// PREVIEW copy of the planned voice fields of `PillFace`: is the microphone on, how loud is it,
 /// what was heard, and what Eti made of it. The backend fills these; the views only draw them.
 ///
 /// When an offer appears Eti listens by itself for a few seconds (`listening`, `listenEndsAt`).
 /// Words arrive in `heard` while they are spoken; `heardFinal` closes them; then `intent` and
 /// `intentSummary` say what Eti understood ("Yes, all 3", "Only INV-205, INV-206", "Tuesday instead").
-/// Narrowing changes `RoutineFace.items`, added info changes their `detail`.
+/// Narrowing changes `RoutineLook.items`, added info changes their `detail`.
 struct VoiceFace: Equatable {
     enum Intent: Equatable {
         case approve
