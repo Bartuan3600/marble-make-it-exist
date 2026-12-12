@@ -308,6 +308,8 @@ struct DogHead: View {
     var level: CGFloat = 0
     /// Drawn on a plain surface (the window): no glass and no outline, only the figure and its shadow.
     var plain = false
+    /// How big the head is drawn, 1 = the 84-point box. The pill's dog is smaller (PillMetrics.dogScale).
+    var scale: CGFloat = 1
     /// Counts up for every treat the person throws (Treat.swift).
     var treats = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -330,11 +332,11 @@ struct DogHead: View {
             let treat = treatTime(at: timeline.date)
             let pose = pose(for: mode, at: timeline.date)
             DogFigure(state: state, pose: pose, solid: solid, contrast: contrast,
-                      still: reduceMotion, plain: plain, eyes: treat.map(Treat.eyes))
-                .overlay { if let treat { TreatInFlight(t: treat, pose: pose) } }
+                      still: reduceMotion, plain: plain, eyes: treat.map(Treat.eyes), scale: scale)
+                .overlay { if let treat { TreatInFlight(t: treat, pose: pose).scaleEffect(scale) } }
         }
         .overlay {
-            if stillTreat { TreatStill().transition(.opacity) }
+            if stillTreat { TreatStill().scaleEffect(scale).transition(.opacity) }
         }
         .onChange(of: mode) { old, _ in
             let now = Date()
@@ -356,7 +358,7 @@ struct DogHead: View {
         .onChange(of: awake) { _, up in
             if !up { treatAt = nil; stillTreat = false }
         }
-        .frame(width: DogPart.box, height: DogPart.box)
+        .frame(width: DogPart.box * scale, height: DogPart.box * scale)
         .accessibilityHidden(true)           // decoration: VoiceOver reads the pill, not the dog
     }
 
@@ -409,6 +411,9 @@ struct DogFigure: View {
     var plain = false
     /// The eyes for a moment, whatever the state says (a treat: wide open, then happy).
     var eyes: DogEyes? = nil
+    /// How big the figure is drawn, 1 = the 84-point box. Everything inside is laid out in that box
+    /// and scaled as one; the glass outline gets the smaller frame, so it scales with it.
+    var scale: CGFloat = 1
     /// The treat (TreatReward.swift): open mouth, happy eyes, blush and sparkles. At rest everywhere but the pill.
     @Environment(\.treatBeat) private var treat
 
@@ -431,6 +436,8 @@ struct DogFigure: View {
         .frame(width: DogPart.box, height: DogPart.box)
         .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: DogPart.neck.x / DogPart.box, y: DogPart.neck.y / DogPart.box))
         .offset(x: pose.x, y: pose.y)
+        .scaleEffect(scale)
+        .frame(width: DogPart.box * scale, height: DogPart.box * scale)
         .modifier(DogBody(outline: DogPart(kind: .outline, pose: pose, moved: true), solid: solid, contrast: contrast,
                           plain: plain))
     }

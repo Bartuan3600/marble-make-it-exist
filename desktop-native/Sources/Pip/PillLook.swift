@@ -77,6 +77,9 @@ struct PillLook: Equatable {
         case .undo: accessory = .undo
         }
         text = face.text
+        // While rows are written the pill says only how far it is, in Eti's word for it. The rows
+        // themselves are on the card, under the pointer.
+        if case .progress = face.accessory, text.hasPrefix("Row ") { text = "Filling " + text.dropFirst(4) }
         dog = DogState(face.mood)
         demo = face.demo
         let routine = face.routine.map(RoutineLook.init)

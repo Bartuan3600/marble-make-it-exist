@@ -546,6 +546,10 @@ public final class SavedRoutineBook: @unchecked Sendable {
     }
 
     public var all: [SavedRoutine] { lock.withLock { storage.items.filter { !$0.columns.isEmpty } } }
+    public func contains(_ candidate: RoutineCandidate) -> Bool {
+        lock.withLock { storage.items.contains { !$0.columns.isEmpty && $0.tables == candidate.tables } }
+    }
+
     public var unsaved: [SavedRoutine] { lock.withLock { storage.items.filter { $0.columns.isEmpty } } }
     public var everywhere: [String] { lock.withLock { storage.everywhere } }
 

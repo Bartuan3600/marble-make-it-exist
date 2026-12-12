@@ -28,18 +28,43 @@ final class PillScene {
     var hovering = false
     /// The result on the pill has been read: its item card steps back.
     var resultRested = false
-    /// A finished result keeps only the pill on screen. The item card comes back under the pointer.
-    /// The save card is not an item card: it needs an answer and stays.
-    var hidesItemCard: Bool { face?.dismissable == true && resultRested && !hovering }
+    /// Eti takes as little room as it can: at rest the pill holds one line (and the mic dot). The
+    /// key chips, the ×, the rows, the place and the reasons come under the pointer.
+    /// Teach Eti's pills are not part of this: they keep everything on screen.
+    var compact: Bool {
+        guard let face, !hovering else { return false }
+        return face.confidence == nil && face.review == nil && face.teach == nil && face.teachVoice == nil
+    }
+    /// The item card is away: always at rest, except that a result shows it for a moment first
+    /// and a spoken change shows what it became. The small cards that read something back or ask
+    /// (heard words, a rule, "Save as …?") are not item cards and stay.
+    var hidesItemCard: Bool {
+        guard compact, let face else { return false }
+        if face.dismissable { return resultRested }
+        // An offer keeps its rows on screen: a yes must be a yes to rows the person can see.
+        if case .progress = face.accessory { return true }
+        return false
+    }
+    /// Heard words stay 1.5 s after the last one, then their card fades (PillController counts it).
+    var heardFaded = false
+    /// The small card to draw now. Faded heard words are no card.
+    var shownPrompt: RoutinePromptLook? {
+        guard let prompt = face?.prompt else { return nil }
+        if case .heard = prompt, heardFaded { return nil }
+        return prompt
+    }
+    /// A finished run shows its result first; the save question comes a moment later, on the same
+    /// pill. True once that moment is over (PillController counts it).
+    var saveQuestionDue = false
+    /// The pill asks "Save as …?" right now: one line, one Save button. Before that, and after the
+    /// answer, the yes key is not a Save.
+    var asksSave: Bool { saveQuestionDue && face?.saveRoutineName != nil && face?.pendingRule == nil }
     /// Counts up for every treat (Treat.swift).
     var treats = 0
     /// A click on Eti's head while a finished routine is on the pill.
     var onReward: () -> Void = {}
     /// A finished routine is on the pill: Eti takes a treat. Never while something is offered or running.
     var canReward: Bool { pillOpen && dogUp && face?.dog == .done && dog == .done }
-
-    /// Where the yes button is and what the treat is doing (TreatReward.swift).
-    let treat = TreatStage()
 
     var onAccept: () -> Void = {}
     var onWaveOff: () -> Void = {}
@@ -66,15 +91,17 @@ enum PillMetrics {
     /// Room for the dog, the widest pill and the tallest card (three items with their values, the why lines).
     /// Only one card is ever up, so there is no second card to make room for.
     static let panelSize = CGSize(width: 600, height: 360)
-    static let dogSize: CGFloat = 84
-    static let dogRest: CGFloat = 26      // translateY while visible: ear tips level with the pill's top, chin below the edge
-    static let dogHidden: CGFloat = 90
-    static let dogNod: CGFloat = 6
-    static let pillHeight: CGFloat = 44
-    static let pillLift: CGFloat = 14     // the pill floats this far above the edge
+    /// The dog on the pill is drawn at 70 % of its 84-point box (Kai, 12 Dec): Eti takes less of the screen.
+    static let dogScale: CGFloat = 0.7
+    static let dogSize: CGFloat = 84 * dogScale
+    static let dogRest: CGFloat = 26 * dogScale     // translateY while visible: ear tips level with the pill's top, chin below the edge
+    static let dogHidden: CGFloat = 90 * dogScale
+    static let dogNod: CGFloat = 4
+    static let pillHeight: CGFloat = 34
+    static let pillLift: CGFloat = 8      // the pill floats this far above the edge
     /// The pill starts close to the dog's cheek, inside the dog's box, so it grows out from beside the head.
-    static let gap: CGFloat = -4
-    static let closedWidth: CGFloat = 44
+    static let gap: CGFloat = -3
+    static let closedWidth: CGFloat = 34
     static let cardWidth: CGFloat = 340
     /// The dog's left edge inside the panel. PillPlacement decides where that lands on screen.
     static let dogLeft: CGFloat = 8
@@ -106,7 +133,7 @@ struct PillRootView: View {
                     // One card at a time. When Eti reads a rule back or asks to save a routine, that
                     // small card takes the place of the item card.
                     if let face = scene.face, scene.pillOpen {
-                        if let prompt = face.prompt {
+                        if let prompt = scene.shownPrompt {
                             RoutinePrompt(prompt: prompt, scene: scene, solid: solid, strong: contrast == .increased)
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scene.routineFrame = $0 }
                                 .onDisappear { scene.routineFrame = .zero }
@@ -144,34 +171,28 @@ struct PillRootView: View {
             .padding(.leading, PillMetrics.dogLeft)
         }
         .frame(width: PillMetrics.panelSize.width, height: PillMetrics.panelSize.height)
-        .coordinateSpace(.named(TreatMetrics.stage))
-        .overlay(alignment: .topLeading) { TreatFlightLayer(treat: scene.treat, reduceMotion: reduceMotion) }
         .environment(\.colorScheme, .light)   // white surface and ink text look the same in Light and Dark Mode
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.why)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.card?.items.count)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.plan?.title)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.valuesChanged)
-        .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.prompt?.kind)
+        .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.shownPrompt?.kind)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.pillOpen)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.hidesItemCard)
-        // Every yes nods the dog; it also gets a treat for it.
-        .onChange(of: scene.nods) { _, _ in scene.treat.give() }
-        .onChange(of: scene.pillOpen) { _, open in
-            if !open { scene.treat.reset() }
-        }
+        .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.compact)
     }
 
     // MARK: Dog
 
     private var dog: some View {
-        dogFigure.modifier(TreatDogReaction(treat: scene.treat, reduceMotion: reduceMotion))
+        dogFigure
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scene.dogFrame = $0 }
     }
 
     /// A click on the head gives Eti a treat. It is its own target: it never reaches the pill or Undo.
     private func head(spin: CGFloat = 0, level: CGFloat = 0) -> some View {
         DogHead(state: scene.dog, awake: scene.dogUp, solid: solid, contrast: contrast == .increased, spin: spin,
-                listening: scene.dogListens, level: level, treats: scene.treats)
+                listening: scene.dogListens, level: level, scale: PillMetrics.dogScale, treats: scene.treats)
             .contentShape(Rectangle())
             .onTapGesture { if scene.canReward { scene.onReward() } }
     }
@@ -195,7 +216,7 @@ struct PillRootView: View {
                     MoveKeyframe(0)
                 }
                 KeyframeTrack(\.lift) {
-                    SpringKeyframe(-PillMetrics.dogRest - 14, duration: Theme.saltoSeconds * 0.5)
+                    SpringKeyframe(-PillMetrics.dogRest - 10, duration: Theme.saltoSeconds * 0.5)
                     SpringKeyframe(0, duration: Theme.saltoSeconds * 0.5, spring: .bouncy)
                 }
             }
@@ -220,7 +241,7 @@ struct PillRootView: View {
                 PillLabel(face: face, scene: scene, strong: contrast == .increased)
                     .fixedSize()
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
-                    .id(Self.labelID(face))
+                    .id(Self.labelID(face) + (scene.asksSave ? "?" : ""))
                     .transition(.opacity)
                     .opacity(open ? 1 : 0)
             }
@@ -303,8 +324,12 @@ struct PillLabel: View {
 
     private let ink = Theme.ink
 
+    /// At rest: the line and the mic dot only. The yes key, the ×, Stop come under the pointer;
+    /// the keys work all the same. A result keeps Undo and its ×, a note keeps its ×.
+    private var compact: Bool { scene.compact }
+
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             if face.mic != .none {
                 MicChip(mic: face.mic, scene: scene, strong: strong)
                     .padding(.trailing, -2)
@@ -321,6 +346,40 @@ struct PillLabel: View {
                 // Teach Eti records: the apps in use and the Done chip instead of a key.
                 TeachPillAccessory(teach: teach, strong: strong, onDone: scene.onTeachDone)
                     .transition(.opacity)
+            } else if scene.asksSave {
+                // One question, one button. Not now is the ×, Esc, or no answer; Undo and the ×
+                // come under the pointer.
+                Button(action: scene.onSaveRoutine) {
+                    Text("Save")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(ink)
+                        .padding(.horizontal, 12)
+                        .frame(height: 24)
+                        .modifier(Chip(strong: strong))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("After 3 verified runs, Eti can fill this workbook automatically. Turn this off in Routines.")
+                .accessibilityLabel("Save routine")
+                .accessibilityHint("\(PillKey.yes.spoken) saves. Automatic after 3 verified runs. Escape keeps the rows without saving a routine.")
+                if !compact {
+                    if face.accessory == .undo {
+                        Button(action: scene.onUndo) {
+                            Text("Undo")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Theme.quietInk)
+                                .padding(.horizontal, 4)
+                                .frame(height: 24)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .transition(.opacity)
+                    }
+                    closeButton
+                        .padding(.leading, -6)
+                        .transition(.opacity)
+                        .accessibilityLabel("Not now")
+                }
             } else {
             switch face.accessory {
             case .none:
@@ -330,20 +389,31 @@ struct PillLabel: View {
                     Color.clear.frame(width: 2, height: 1)
                 }
             case .key(let yes):
-                if !face.answered {
-                    // Once Eti understood a spoken answer, yes is no longer a question. The × stays.
-                    // Idle: the honey chip. Under the pointer it opens into the Leckerli bucket (TreatReward.swift).
-                    TreatKeyChip(label: yes ? "\(PillKey.yes.label) yes" : PillKey.yes.label, strong: strong, treat: scene.treat)
-                        .accessibilityHidden(true)
+                if compact {
+                    Color.clear.frame(width: 6, height: 1)
+                } else {
+                    if !face.answered {
+                        // Once Eti understood a spoken answer, yes is no longer a question. The × stays.
+                        Text(yes ? "\(PillKey.yes.label) yes" : PillKey.yes.label)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(ink)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .modifier(Chip(strong: strong))
+                            .transition(.opacity)
+                            .accessibilityHidden(true)
+                    }
+                    closeButton
+                        .padding(.leading, -6)
+                        .transition(.opacity)
                 }
-                closeButton
-                    .padding(.leading, -6)
             case .dismiss:
                 closeButton
                     .padding(.leading, -6)
             case .progress(let step, let of, let stop):
+                if compact { Color.clear.frame(width: 6, height: 1) }
                 // A routine says how far it is in words, and its card ticks the items off: no bar on top of that.
-                if face.routine == nil {
+                if face.routine == nil, !compact {
                     ZStack(alignment: .leading) {
                         Capsule().fill(ink.opacity(0.2))
                         Capsule().fill(ink).frame(width: 40 * CGFloat(min(step, max(1, of))) / CGFloat(max(1, of)))
@@ -353,14 +423,14 @@ struct PillLabel: View {
                     .animation(.linear(duration: 0.3), value: step)
                     .accessibilityHidden(true)
                 }
-                if stop {
+                if stop, !compact {
                     // The same chip as the yes key, but a button: a click or the wave-off key stops the run.
                     Button(action: scene.onWaveOff) {
                         Text(face.confidence == nil ? "\(PillKey.waveOff.label) stop" : "Esc stop")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(ink)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
                             .modifier(Chip(strong: strong))
                             .contentShape(Capsule())
                     }
@@ -371,10 +441,10 @@ struct PillLabel: View {
             case .undo:
                 Button(action: scene.onUndo) {
                     Text("Undo")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(ink)
-                        .padding(.horizontal, 14)
-                        .frame(height: 30)
+                        .padding(.horizontal, 12)
+                        .frame(height: 24)
                         .modifier(Chip(strong: strong))
                         .contentShape(Capsule())
                 }
@@ -390,14 +460,16 @@ struct PillLabel: View {
         .padding(.trailing, 8)
         .frame(height: PillMetrics.pillHeight)
         .animation(Theme.fade, value: face.mic == .none)
+        .animation(Theme.fade, value: compact)
     }
 
-    /// The line starts 18 in. A mic dot stands 11 in, the wider talk chip and Teach Eti's mic 9.
+    /// The line starts 14 in. A mic dot stands 7 in (the same room as above and below it), the
+    /// wider talk chip and Teach Eti's mic 6.
     private var leading: CGFloat {
         switch face.mic {
-        case .live, .settling: return 11
-        case .talk: return 9
-        case .none: return face.teachVoice == nil ? 18 : 9
+        case .live, .settling: return 7
+        case .talk: return 6
+        case .none: return face.teachVoice == nil ? 14 : 6
         }
     }
 
@@ -406,7 +478,7 @@ struct PillLabel: View {
             Image(systemName: "xmark")
                 .font(.system(size: 9, weight: .bold))
                 .foregroundStyle(ink.opacity(0.75))
-                .frame(width: 24, height: 24)
+                .frame(width: 22, height: 22)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -419,6 +491,9 @@ struct PillLabel: View {
     private var line: some View {
         var shown = face.text
         if case .eti(let words) = face.line { shown = words }
+        // The save question takes the result's line, unless Eti is answering something just said.
+        let asks = scene.asksSave && face.says == nil && face.voice?.intent == nil
+        if asks, let name = face.saveRoutineName { shown = "Save as “\(PillLook.shortName(name))”?" }
         return Text(shown)
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(ink)
@@ -426,7 +501,7 @@ struct PillLabel: View {
             .monospacedDigit()
             .contentTransition(reduceMotion ? .opacity : .numericText())
             .animation(reduceMotion ? Theme.fade : .snappy(duration: 0.35), value: shown)
-            .frame(maxWidth: face.teach != nil ? 176 : (face.says != nil ? 300 : (face.voice != nil ? 210 : (face.confidence != nil ? 280 : nil))),
+            .frame(maxWidth: face.teach != nil ? 176 : (asks ? 330 : face.says != nil ? 300 : (face.voice != nil ? 210 : (face.confidence != nil ? 280 : nil))),
                    alignment: .leading)
             .accessibilityAddTraits(face.clickAccepts ? .isButton : [])
             .accessibilityHint(face.clickAccepts ? "\(PillKey.yes.spoken) says yes." : "")
@@ -452,7 +527,7 @@ struct MicChip: View {
     @State private var inside = true
     @State private var size = CGSize.zero
 
-    static let dot: CGFloat = 22
+    static let dot: CGFloat = 20
 
     private var isLive: Bool {
         if case .live = mic { return true }
@@ -472,7 +547,7 @@ struct MicChip: View {
         .foregroundStyle(Theme.ink)
         .padding(.horizontal, mic == .talk ? 10 : 2)
         .frame(minWidth: Self.dot)
-        .frame(height: mic == .talk ? 26 : Self.dot)
+        .frame(height: mic == .talk ? 24 : Self.dot)
         // Only a press darkens it. An open mic has no end either, and must not look held.
         .background(Theme.ink.opacity(held ? 0.12 : 0), in: Capsule())
         .modifier(Chip(strong: strong || held))
