@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+from copy import deepcopy
+from pathlib import Path
 import json
 import re
 import subprocess
@@ -70,6 +72,51 @@ def is_offer(result: Dict[str, object]) -> bool:
 # ---------------------------------------------------------------- offers: current + parked
 
 
+def _trace_sources() -> Dict[str, List[str]]:
+    """Only bundled, synthetic Marble examples cited by the same routine. No user metrics."""
+    backend = Path(__file__).resolve().parents[1]
+    fixtures = backend.parent / "docs" / "marble-reference" / "upstream" / "data"
+    sources = {}
+    for card in (backend / "recall" / "routines").glob("*.json"):
+        try:
+            routine = json.loads(card.read_text(encoding="utf-8"))
+            if routine.get("id") != card.stem:
+                continue
+            referenced = routine.get("learned_from") or []
+            for trace in sorted((fixtures / card.stem / "rollouts").glob("*.json")):
+                if trace.stem not in referenced:
+                    continue
+                sample = json.loads(trace.read_text(encoding="utf-8"))
+                if (sample.get("workflow_id") == card.stem and sample.get("rollout_id") == trace.stem
+                        and sample.get("provenance") == "synthetic" and sample.get("events")):
+                    sources.setdefault(card.stem, []).append(trace.stem)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    return sources
+
+
+_TRACE_SOURCES = _trace_sources()
+
+
+def _repeat_targets(result):
+    raw = result.get("repeat_targets")
+    if (result.get("action_type") != "none" or result.get("ghost_fields") or not result.get("proposal_id")
+            or not result.get("case_id") or not result.get("workflow_id") or not isinstance(raw, list)):
+        return []
+    if not isinstance(result["case_id"], str):
+        return []
+    seen = {result["case_id"]}
+    targets = []
+    for row in raw:
+        cid = row.get("case_id") if isinstance(row, dict) else None
+        if not isinstance(cid, str) or not re.fullmatch(r"[\w.-]{1,100}", cid) or cid in seen:
+            return []
+        seen.add(cid)
+        # Recall's public repeat label is the case ID. Never carry extra source text.
+        targets.append({"case_id": cid, "label": cid})
+    return targets
+
+
 class OfferBoard:
     """Offers the brain made, each bound to its window + case + content fingerprint.
 
@@ -101,6 +148,7 @@ class OfferBoard:
         self.current_id: Optional[str] = None
         self.closed = False
         self.approve_reminder = None
+        self._repeat_origin = None
         self.outcomes: List[Tuple[str, str, str]] = []  # (case_id, proposal_id, mode): ids only
         self._cond = threading.Condition()
 
@@ -126,12 +174,17 @@ class OfferBoard:
             self._drop(oid, "too_many_parked")
 
     # -- writes
-    def publish(self, result: Dict[str, object], app: str, title: str, content_fp: str, front: bool) -> str:
+    def publish(self, result: Dict[str, object], app: str, title: str, content_fp: str, front: bool,
+                verify: Optional[Callable[[dict], bool]] = None) -> str:
         """Store a brain offer for window (app, title) with this content. -> offer_id ('' if refused)."""
         if not is_offer(result):
             return ""
         case_id = str(result.get("case_id") or "")
+        workflow = str(result.get("workflow_id") or "")
         proposal = {
+            "workflow_id": workflow,
+            "action_type": str(result.get("action_type") or ""),
+            "learned_from": list(_TRACE_SOURCES.get(workflow, [])),
             "proposal_id": str(result.get("proposal_id") or ""),
             "case_id": case_id,
             "decision": str(result.get("decision")),
@@ -148,6 +201,14 @@ class OfferBoard:
             ][:4],
             # evidence_quote is left out on purpose: it quotes the window, which stays in the window.
         }
+        if proposal["kind"] == "repeat_offer":
+            targets = _repeat_targets(result)
+            if not targets:
+                return ""
+            proposal.update(repeat_targets=targets, remaining_count=len(targets))
+        count = result.get("verified_run_count")
+        if type(count) is int and count >= 0:
+            proposal["verified_run_count"] = count
         with self._cond:
             if self.closed:
                 return ""
@@ -163,6 +224,7 @@ class OfferBoard:
                 "case_id": case_id,
                 "window_key": (app, title),
                 "content_fp": content_fp,
+                "verify": verify,  # private window check, never included in the feed
                 "window": window_binding(app, title, content_fp),
                 "since_s": self.clock_s(),
                 "proposal": proposal,
@@ -263,17 +325,47 @@ class OfferBoard:
         with self._cond:
             off = self.offers.get(offer_id)
             if off is None or off["revision"] != revision or self.closed:
-                live = self.revision
-                off = None
-            else:
-                self._drop(offer_id, mode)
-                proposal = dict(off["proposal"])
-                live = self.revision
-        if off is None:
-            self.log(f"[feed] {action} {offer_id} rev={revision} refused: stale")
-            return 409, {"error": "stale", "revision": live}
-        return 200, {"ok": True, "revision": live, "mode": mode, "offer_id": offer_id,
-                     "case_id": proposal["case_id"], "proposal_id": proposal["proposal_id"]}
+                return 409, {"error": "stale", "revision": self.revision}
+            proposal = off["proposal"]
+            feedback_only = proposal["action_type"] not in ("", "schedule_followup")
+            native = mode == "accepted" and self.approve_reminder is not None and not feedback_only
+            if native and self.current_id != offer_id:
+                return 409, {"error": "stale", "revision": self.revision}
+
+        # Never wait for the Mac reader with the board locked. A tick, a dismissal
+        # or a second click can retire this offer while the read is in progress.
+        if native:
+            if not off["verify"] or not off["verify"](off):
+                self.invalidate(offer_id, "source_changed")
+                return 409, {"error": "stale", "revision": self.revision}
+            self.expire()
+        with self._cond:
+            if self.offers.get(offer_id) is not off or (native and self.current_id != offer_id):
+                return 409, {"error": "stale", "revision": self.revision}
+            self._drop(offer_id, mode)
+            live = self.revision
+            self._repeat_origin = None
+            if mode == "accepted":
+                self._repeat_origin = live, offer_id, off["window_key"], off["content_fp"], proposal["workflow_id"]
+        claim = {"ok": True, "revision": live, "mode": mode, "offer_id": offer_id,
+                 "case_id": proposal["case_id"], "proposal_id": proposal["proposal_id"]}
+        if feedback_only:
+            claim["feedback_only"] = True
+        if proposal["kind"] == "repeat_offer":
+            claim["advisory"] = True
+        return 200, claim
+
+    def follow_up(self, claim, result) -> bool:
+        """An outcome may return one new offer. Recheck its window before it becomes visible."""
+        with self._cond:
+            origin = self._repeat_origin
+            if (not origin or origin[:2] != (self.revision, claim.get("offer_id"))
+                    or claim.get("revision") != self.revision or claim.get("advisory")
+                    or result.get("kind") != "repeat_offer" or result.get("case_id") != claim.get("case_id")
+                    or result.get("workflow_id") != origin[4] or result.get("proposal_id") == claim.get("proposal_id")):
+                return False
+            self._repeat_origin = None
+            return bool(self.publish(result, *origin[2], origin[3], front=False))
 
     def close(self, reason: str = "quit") -> None:
         with self._cond:
@@ -303,7 +395,7 @@ class OfferBoard:
                     "age_s": age,
                     "expires_in_s": round(max(0.0, self.max_age_s - age), 1),
                     "state": {"mode": "offer", "watching": True, "executes": False,
-                              "proposal": dict(off["proposal"])},
+                              "proposal": deepcopy(off["proposal"])},
                 }
             else:
                 p = off["proposal"]
@@ -396,7 +488,7 @@ def outcome_verdict(api_status: Optional[int], body: Dict[str, object],
 
 
 class OutcomePoster:
-    """POST /api/v1/outcome (contracts OutcomeEvent). -> HTTP status, or None if unreachable.
+    """POST /api/v1/outcome. Return the status, optionally paired with a repeat, or None if unreachable.
 
     The API answers 200 when it recorded the feedback and 409 when the proposal is no longer the
     session's live one (stale approval). A 404 (older API without the route) is tolerated."""
@@ -406,7 +498,7 @@ class OutcomePoster:
         self.timeout_s = timeout_s
         self.log = log
 
-    def __call__(self, session_id: str, case_id: str, proposal_id: str, mode: str) -> Optional[int]:
+    def __call__(self, session_id: str, case_id: str, proposal_id: str, mode: str):
         body = {"session_id": session_id, "case_id": case_id, "kind": OUTCOME_KIND.get(mode, mode)}
         if proposal_id:
             body["proposal_id"] = proposal_id
@@ -415,6 +507,14 @@ class OutcomePoster:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:  # noqa: S310 (loopback checked)
                 status = resp.status
+                if status == 200 and mode == "accepted":
+                    try:
+                        response = json.loads(resp.read(65536))
+                        follow = response.get("next_proposal") if isinstance(response, dict) else None
+                        if isinstance(follow, dict) and follow.get("kind") == "repeat_offer":
+                            return status, follow
+                    except (ValueError, OSError, http.client.HTTPException):
+                        pass  # The outcome succeeded. An unreadable follow-up grants nothing.
         except urllib.error.HTTPError as exc:
             status = exc.code
         except (OSError, ValueError) as exc:
@@ -545,7 +645,7 @@ def make_handler(board: OfferBoard, on_act: Callable[[int, Dict[str, object]], V
             if status == 200:
                 claim = out
                 try:
-                    if board.approve_reminder and claim["mode"] == "accepted":
+                    if board.approve_reminder and claim["mode"] == "accepted" and not claim.get("feedback_only"):
                         verdict = board.approve_reminder(claim, body["revision"])
                     else:
                         verdict = on_act(status, claim)

@@ -1,0 +1,152 @@
+# Etc. on macOS
+
+Open a fictional invoice reply in Apple Mail. Etc. can suggest a follow-up day.
+A click or Control–Return approves one Reminder. After the item is read back, switch
+messages and use Undo. History keeps the original item ID across restarts.
+
+## Check without personal data
+
+Run from the repository root with Python 3.9 or later.
+
+```sh
+sh desktop-native/verify.sh
+```
+
+Every platform replays six fictional messages against the local watcher and API.
+The window reader and saved-item reports are simulated. No mailbox, microphone or
+real Reminders are needed. On macOS the script also builds the app and runs the
+Swift tests with a fake store. The full package requires Xcode 26, Swift 6.2 and
+macOS 26. The Command Line Tools alone may lack XCTest.
+
+## Try the real Numbers connection
+
+On a Mac with Numbers and Swift 6, open [NumbersCheck.command](NumbersCheck.command)
+in Finder. Terminal may ask to control Numbers. The check creates a new fictional
+workbook in a private temporary folder. It leaves the workbook open for inspection.
+
+1. In the lower table, enter `K19`, `Birch` and `Ira` across row 2 in any order.
+   Commit the last cell, then return to Terminal and press Return.
+2. Review the three proposed rows. Type `SAVE` to approve them. Once the first
+   row is verified, press Return to test Stop or type `MORE` to finish.
+3. Type `UNDO` and check that only your example remains. Run again with a
+   different column order. The suggestions should change with your example.
+
+The check uses the live table adapter with Terminal controls. It does not test
+the floating pill, voice or the app’s own permissions. The app’s
+`--demo-numbers` flag plays a scripted example.
+
+## One example, two possible column orders
+
+The table trial runs without a spreadsheet app. Two runs use the same booking data
+and headings. Only the first completed row changes. Putting the room before the host
+predicts `R77 / Ash / Lee`. Reversing them predicts `R77 / Lee / Ash`. The test
+supplies confirmation, checks the saved rows and verifies that Undo restores the file.
+
+```sh
+cd desktop-native
+trial=$(mktemp -d)
+swiftc -swift-version 6 -strict-concurrency=complete -warnings-as-errors -parse-as-library \
+  Sources/PipCore/TableTransfer.swift Tests/TransferCheck.swift -o "$trial/check"
+"$trial/check"
+```
+
+[TableBatch](Sources/PipCore/TableTransfer.swift) needs a selected source, unique ID
+column and destination. It infers exact copies from an unambiguous example. It waits
+on conflicting values or headers. Each approval belongs to a single preview. A stop
+takes effect between rows. Undo requires unchanged verified rows.
+
+The trial also exercises `TableShadow`, a read-only experiment. After explicit selection,
+it checks a prediction against the next complete row. A switch cancels the pending
+comparison. Earlier rows from outside this session cannot teach it. The caller must
+discard it on pause or loss of consent. It retains only row offsets and temporary
+hashes. It has no desktop listener, suggestion display or write path.
+
+[NumbersDocument](Sources/PipCore/NumbersDocument.swift) connects to a named table in
+the selected, saved foreground document on macOS. It accepts a single header row,
+no footer or formulas, text body cells and up to 512 cells. The file trial does
+not exercise Apple Events, live user input or the app interface.
+
+## Return to a waiting review
+
+The optional `ReviewReminder` starts off. Pass `await batch.pendingReviewID` and
+the current away and pause flags to `update` on each change and timer tick.
+It can nudge once after 45 seconds away. Snooze requests another check in five
+minutes. A review expires for nudges after 30 minutes. Dismissal leaves the
+work untouched. This measures absence from a review, not distraction or time in
+other apps. The host supplies presence and decides how to present the notice.
+
+## Correct a preview
+
+[OfferInput](Sources/PipCore/OfferInput.swift) starts silent with automatic
+listening off. Press and release work independently of the automatic setting.
+
+1. Connect `onStatus` to the visible microphone indicator. After explicit opt-in
+   and permission, set `listenAfterOffers`. Changing the setting starts no capture.
+2. When a new offer is visible, call `show(target, cue: .rows(count))` or use
+   `.followUp`. If spoken hints are on, capture waits for Eti to finish speaking.
+   One final utterance or five seconds ends automatic capture. A further three
+   seconds allow on-device processing with the mic off. Silence does nothing.
+3. Use `show(target)` without a cue for edits. Call `cancel()` on typing or
+   manual mic stop. Call `show(nil)` when hiding, pausing, accepting or switching.
+   Remove the status observer when the indicator disappears.
+
+Partial text is for display only. Keep transcripts out of logs. A spoken “yes”
+asks for manual confirmation. Only an explicit click or key saves a reviewed change.
+
+[MacVoice](Sources/PipCore/MacVoice.swift) requires the microphone and speech
+usage descriptions in the app bundle, both permissions and on-device US English
+recognition. The app must request access separately from a press. If unavailable,
+use typing. Unit tests use a fake microphone and never request access.
+
+Both paths produce an [Instruction](Sources/PipCore/Steering.swift) tied to the
+original offer. For three rows, “Yes, but skip the last one and use Wednesday”
+previews two rows. “Only the first two” also narrows a review. The revised
+items and their read-back state are in `TableRun.face.routine`. A date change
+requires one unambiguous ISO date column named Date, Due
+or Due date. A weekday means its next occurrence. The same weekday as today
+needs clarification. A new review invalidates the old approval. Only a fresh
+click or key can save.
+
+For Mail, `PillDriver.respond` answers why locally and sends corrections to the
+[watcher](../backend/watch/README.md) using the note protocol from #120. A
+pending correction can be stopped. No correction request can authorize a write.
+The watcher, app controls and Mac permissions must all be connected for a live run.
+
+## Run on a recording Mac
+
+1. Use a test account with an empty default Reminders list and only the fictional
+   mail visible. Run `sh desktop-native/build.sh`, then
+   `open -n --env PIP_TODAY=2026-12-12 desktop-native/dist/Etc.app`.
+   The display name is `Etc.`. Existing executable and support folder names remain `Pip`.
+   Keep the checkout with the app. It launches `/usr/bin/python3` from that checkout.
+2. Allow Accessibility for the signed app if needed. The default watcher reads text
+   from Mail using Accessibility. Screenshots are off. Pause Watching to stop it.
+   `--demo-offer` adds a synthetic offer. It does **not** disable Watching or simulate
+   a Reminder save.
+3. Open `fixtures/01-clear-promise.eml` in its own Mail window. While typing there
+   should be no offer. Pause. Payment on Tuesday, December 15 gives a Wednesday,
+   December 16 follow-up. Check the list is unchanged before approving.
+4. Approve once. If requested, grant Reminders access to the test account. Check
+   exactly one all-day `Follow up INV-204` in the default list. Open the already-paid
+   message, then Undo. Check only the first item disappears.
+5. Repeat with a fresh offer. Edit the Reminder title in Reminders. Restart Etc.
+   and try Undo from History. The changed item must stay. Denied access or a
+   read-back mismatch must never report success.
+
+The other examples cover an already-paid invoice, a withdrawn promise, an old
+quote, a mismatched invoice ID and an uncertain date. None should create a dated
+offer. A draft is not sent. Use Control–Escape to dismiss and Control–/ to inspect
+the reason on a US keyboard.
+
+## What counts as a save
+
+The [local protocol](../backend/watch/REMINDERS.md) reserves the exact offer and
+revision. Only the native app creates an item. It checks its ID, list, title,
+completion and date before reporting success. Lost acknowledgements retry the
+receipt only. If the item's identity is unknown, check Reminders manually. Etc.
+does not claim ownership from matching text.
+
+Receipts are in `~/Library/Application Support/Pip/receipts.json`. The backend
+diary counts verified saves minus verified removals. A synthetic demo offer never
+earns a backend run. The app and its logs use the same private support folder.
+A passing replay does not certify permissions, live Mail focus or EventKit.
