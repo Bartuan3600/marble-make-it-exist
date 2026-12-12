@@ -147,6 +147,27 @@ final class FeedDecodingTests: XCTestCase {
         XCTAssertEqual(second, .stale)
     }
 
+    func testEveryQuestionToTheHelpersCarriesTheLaunchToken() async throws {
+        let http = FakeHTTP(replies: [(200, Samples.current), (200, Samples.actForwarded), (409, "{}"), (200, "[]"),
+                                      (200, "[]"), (200, #"{"status":"ok"}"#), (200, "{}"), (200, "{}")])
+        let feed = FeedClient(port: 8765, token: "launch", http: http)
+        _ = try await feed.poll(after: 0, wait: 25, session: "abc")
+        _ = await feed.act(.accept, offerID: "offer-999cfe87710f", revision: 1)
+        _ = await feed.steer("Make it Friday", id: "offer-999cfe87710f", revision: 1)
+        let api = LocalAPI(port: 8042, token: "launch", http: http)
+        _ = try await api.routines()
+        _ = try await api.learned()
+        _ = await api.healthy()
+        _ = await api.modelStatus()
+        _ = await api.answer(learned: "x", keep: true)
+        XCTAssertEqual(http.requests.count, 8)
+        for request in http.requests {
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer launch", request.url?.path ?? "")
+        }
+        XCTAssertEqual(http.requests[7].value(forHTTPHeaderField: "Content-Type"), "application/json")
+        XCTAssertEqual(api.helperAccess, ["url": "http://127.0.0.1:8042", "token": "launch"])
+    }
+
     func testActWithoutAConnectionIsUnknownNotOK() async {
         let client = FeedClient(port: 8765, http: FakeHTTP(replies: []))
         let answer = await client.act(.accept, offerID: "o", revision: 1)

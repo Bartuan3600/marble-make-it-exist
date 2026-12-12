@@ -68,6 +68,9 @@ public final class BackendSupervisor {
 
     public var apiPort: Int? { server?.isRunning == true ? plan?.apiPort : nil }
     public var feedPort: Int? { watcher?.isRunning == true ? plan?.feedPort : nil }
+    /// The running helpers, asked with this launch's token.
+    public var localAPI: LocalAPI? { apiPort.map { LocalAPI(port: $0, token: launchAPI?.token) } }
+    public var feed: FeedClient? { feedPort.map { FeedClient(port: $0, token: launchAPI?.token) } }
 
     /// Starts the server (if it is not running) and the watcher. Safe to call again.
     public func start(repo: URL?, apps: String, today: String?) async {
@@ -130,7 +133,7 @@ public final class BackendSupervisor {
                 return
             }
             writePids()
-            let api = LocalAPI(port: apiPort)
+            let api = LocalAPI(port: apiPort, token: launchAPI?.token)
             var up = false
             for _ in 0..<60 where !up {            // up to 15 s
                 try? await Task.sleep(for: .milliseconds(250))

@@ -28,7 +28,7 @@ final class TeachBridge {
     }
 
     /// The local API, while it may ask a model where a renamed button went. nil: the replay stops there.
-    var assistURL: () -> String? = { nil }
+    var assist: () -> [String: String] = { [:] }
 
     private struct Approval: Decodable { let id, title, detail: String }
 
@@ -271,8 +271,6 @@ final class TeachBridge {
             process.arguments = ["-B", "-s", "-u", "-m", "backend.watch.teach_host", String(decoding: json, as: UTF8.self)]
             process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory(),
                                    "PYTHONUTF8": "1", "MOCK_MODE": ["record", "match", "replay"].contains(action) ? "false" : "true"]
-            // A renamed button may be looked up through the local API. The key itself never comes here.
-            if action == "replay", let url = assistURL() { process.environment?["PIP_ASSIST_URL"] = url }
             process.standardInput = commands
             process.standardOutput = stream
             process.standardError = FileHandle.nullDevice
@@ -281,7 +279,8 @@ final class TeachBridge {
         child = process
         input = commands
         if action == "replay" {
-            do { try write(["values": values], to: commands) }
+            // A renamed button may be looked up through the local API. The OpenAI key itself never goes there.
+            do { try write(["values": values, "assist": assist()], to: commands) }
             catch { fail("Could not send this run’s inputs."); return }
         }
         // Keep draining even after Cancel, so the recorder can finish deleting its temporary files.

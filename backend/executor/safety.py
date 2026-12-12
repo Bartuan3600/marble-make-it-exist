@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Iterable, Optional, Tuple
 
@@ -14,6 +15,30 @@ DEFAULT_REVIEW_TERMS: Tuple[str, ...] = (
     "abschicken", "absenden", "löschen", "loeschen", "entfernen", "bezahlen", "zahlen", "senden", "kaufen",
     "bestellen", "überweisen", "ueberweisen",
 )
+# Beginnings of words on buttons that commit something. Used when a model may pick a renamed control: a wrong pick must
+# never be one of these, so harmless look-alikes ("Payment date") are left out too and the replay stops for the person.
+COMMIT_STEMS: Tuple[str, ...] = (
+    "send", "pay", "delet", "remov", "submit", "submission", "purchas", "buy", "checkout", "transfer", "publish",
+    "post", "sign", "order", "eras", "format", "uninstall", "releas", "approv", "reject", "confirm", "wire", "wiring",
+    "refund", "issu", "authoris", "authoriz", "accept", "cancel", "clos", "archiv", "void", "declin", "deny", "denied", "proceed", "envoy", "supprim", "dismiss",
+    "discard", "revok", "revers", "terminat", "withdraw", "settl", "execut", "disburs", "finalis", "finaliz", "final",
+    "commit", "agree", "book", "clear", "reset", "overwrit", "replac", "shar", "forward", "reply", "invit", "writ",
+    "senden", "sende", "absend", "abschick", "schick", "versend", "verschick", "lösch", "loesch", "entfern", "bezahl",
+    "zahl", "auszahl", "einzahl", "kauf", "bestell", "überweis", "ueberweis", "freigeb", "freigab", "genehmig",
+    "ablehn", "bestätig", "bestaetig", "stornier", "storno", "erstatt", "rückerstatt", "rueckerstatt", "annehm",
+    "akzeptier", "abbrech", "abbruch", "schließ", "schliess", "abschließ", "abschliess", "archivier", "veröffentlich",
+    "veroeffentlich", "buch", "verbuch", "unterschreib", "unterzeichn", "signier", "ausführ", "ausfuehr", "kündig",
+    "kuendig", "verwerf", "zurückweis", "zurueckweis", "widerruf", "teilen", "weiterleit", "antwort", "erteil",
+)
+_COMMIT = re.compile(r"(?<!\w)(?:" + "|".join(sorted({t.casefold() for t in COMMIT_STEMS}, key=len, reverse=True)) +
+                     r"|(?:ok|okay|yes|ja)(?!\w))")
+
+
+def commits(label: str) -> bool:
+    """True when a button's label may send, pay, approve, refuse, close or delete something."""
+    return bool(_COMMIT.search(unicodedata.normalize("NFKC", label or "").casefold()))
+
+
 # Hotkeys that close, delete or submit without a visible target.
 REVIEW_HOTKEYS = ({"alt", "f4"}, {"ctrl", "w"}, {"delete"}, {"shift", "delete"}, {"ctrl", "enter"},
                   {"ctrl", "shift", "delete"}, {"win", "r"}, {"ctrl", "alt", "delete"})
