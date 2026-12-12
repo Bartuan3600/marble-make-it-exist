@@ -62,7 +62,8 @@ struct UtteranceEnd {
         // A recognizer can revise or drop words at the end. Once we saw a correction,
         // a question or a refusal, a shorter final "yes" cannot authorize this capture.
         let prefix = Instruction.answer(words)
-        if !Instruction.approvals.contains(where: { $0.hasPrefix(prefix) }) { canApprove = false }
+        if !Instruction.approvals.contains(where: { $0.hasPrefix(prefix) }) &&
+            !Instruction.tableApprovals.contains(where: { $0.hasPrefix(prefix) }) { canApprove = false }
     }
 
     /// Extend only for a recent word or a level clearly above this capture's noise floor.
@@ -124,6 +125,9 @@ public extension LocalVoice {
         case inputUnavailable, engineStartFailed, analyzerFailed, recognizerFailed, captureFailed
         case noUsableAnswer, retrying, inactiveWindow, automaticStarted, automaticStopped
         case installingVoiceModel, modelReady, modelInstallFailed, usingAnalyzer, usingRecognizer
+        case targetCleared, targetReplaced, silentStreamEnded, restartingSilentStream, waitingForFinal
+        case analyzerEndedEmpty, analyzerUncertain, recognizerEndedEmpty
+        case intentApprove, intentStop, intentWhy, intentRule, intentEdit, intentSave, intentName, rejectedAnswer
     }
     public var onDiagnostic: ((Diagnostic) -> Void)?
     /// The host revalidates the foreground document before a deferred microphone restart.
@@ -200,6 +204,7 @@ public extension LocalVoice {
     /// corrections of the same review must never start another microphone session.
     public func show(_ target: ReviewTarget?, cue: OfferCue? = nil) {
         guard current != target else { return }
+        if current != nil { onDiagnostic?(target == nil ? .targetCleared : .targetReplaced) }
         current = target
         cancel()
         guard current == target, let target else { return }
@@ -276,7 +281,7 @@ public extension LocalVoice {
         start(automatic: true)
     }
 
-    private func start(automatic: Bool, pending: PendingYes? = nil, retries: Int = 0) {
+    private func start(automatic: Bool, pending: PendingYes? = nil, retries: Int = 0, silentEnds: Int = 0) {
         guard let target = current, state != .listening, state != .finishing else { return }
         if automatic {
             guard listenAfterOffers else { onDiagnostic?(.listeningOff); return }
@@ -377,14 +382,21 @@ public extension LocalVoice {
                 }
                 return
             }
-            // A recognizer can close a long silent stream on its own. Renew only an unanswered,
-            // still-visible prompt. Never loop on an immediate device failure or a dropped correction.
-            if continuous, self.voice.lastCaptureFailure == nil, self.state == .listening, self.finalDeadline == nil,
-               self.now() - start >= .seconds(5), self.status.heard == nil,
-               !self.utterance.interrupted, text?.isEmpty != false {
+            // Some analyzer streams end without a single word, even after 1–3 s.
+            // Silence consumes no failed-answer budget. Retire this generation before
+            // restarting and back off if the service keeps ending early.
+            if continuous, self.voice.lastCaptureFailure == nil, self.state == .listening,
+               self.finalDeadline == nil, pending == nil, !self.utterance.interrupted,
+               self.utterance.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                self.onDiagnostic?(.silentStreamEnded)
                 self.cancel()
                 guard self.current == target, self.listenWhileVisible, self.generation == token &+ 1 else { return }
-                self.start(automatic: true)
+                if self.now() - start >= .seconds(5) {
+                    self.start(automatic: true)
+                } else {
+                    self.renewSilentStream(target, count: silentEnds)
+                }
                 return
             }
             // New work is only ever offered, never done, on these words: less sure words are good enough.
@@ -400,7 +412,8 @@ public extension LocalVoice {
             guard valid, let text, let note = Instruction(text, for: target),
                   self.utterance.accepts(note.intent),
                   note.intent != .approve || !automatic ||
-                      Instruction.handsFreeApprovals.contains(Instruction.answer(text)) else {
+                      Instruction.canAnswerHandsFree(text, for: target) else {
+                if text != nil { self.onDiagnostic?(.rejectedAnswer) }
                 // Retry a low-confidence or interrupted answer on the same visible prompt.
                 // Two fresh attempts at most, including a recognizer that fails synchronously.
                 if continuous, valid, retries < 2, self.voice.isAvailable {
@@ -451,6 +464,18 @@ public extension LocalVoice {
         let finished = generation
         status = Status(heard: text, intent: note.intent, micAvailable: voice.isAvailable)
         guard current == note.target, generation == finished else { return }
+        let event: Diagnostic
+        switch note.intent {
+        case .approve: event = .intentApprove
+        case .stop: event = .intentStop
+        case .why: event = .intentWhy
+        case .rule: event = .intentRule
+        case .edit: event = .intentEdit
+        case .save: event = .intentSave
+        case .name: event = .intentName
+        }
+        onDiagnostic?(event)
+        guard current == note.target, generation == finished else { return }
         onInstruction?(note)
     }
 
@@ -465,6 +490,7 @@ public extension LocalVoice {
         guard state == .listening, finalDeadline == nil else { return }
         let token = generation
         finalDeadline = .now + .seconds(3)
+        if automatic { onDiagnostic?(.waitingForFinal) }
         // A provider can finish synchronously. Keep the indicator until the mic is off.
         voice.end()
         guard generation == token else { return }
@@ -489,6 +515,22 @@ public extension LocalVoice {
             self.status = Status(micAvailable: available)
             guard self.generation == token, available || reason == .recognizerUnavailable else { return }
             self.retryWhenVisible(target, attempt: 0)
+        }
+    }
+
+    /// Recheck consent, exact prompt and foreground window after every delay.
+    /// A fast failing stream backs off to one attempt per four seconds, never a busy loop.
+    private func renewSilentStream(_ target: ReviewTarget, count: Int) {
+        let delay = Duration.milliseconds(250 << min(count, 4))
+        let token = generation
+        automatic = true
+        timeout = Task { [weak self, sleep] in
+            do { try await sleep(delay) } catch { return }
+            guard !Task.isCancelled, let self, self.generation == token, self.current == target,
+                  self.listenWhileVisible, self.listenAfterOffers, self.onStatus != nil else { return }
+            guard self.canResumeListening() else { self.onDiagnostic?(.inactiveWindow); return }
+            self.onDiagnostic?(.restartingSilentStream)
+            self.start(automatic: true, silentEnds: min(count + 1, 4))
         }
     }
 

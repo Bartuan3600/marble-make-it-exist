@@ -30,7 +30,9 @@ public struct TableState: Codable, Hashable, Sendable {
     }
 
     func verifies(_ values: [String], at index: Int, replacing old: Self) -> Bool {
-        guard sameTable(as: old), rows.indices.contains(index), rows[index].count == values.count,
+        let appended = index == old.rows.count && rows.count == index + 1 &&
+            documentID == old.documentID && sheet == old.sheet && table == old.table && headers == old.headers
+        guard (appended || sameTable(as: old)), rows.indices.contains(index), rows[index].count == values.count,
               rows.indices.allSatisfy({ $0 == index || sameRow($0, as: old) }) else { return false }
         return values.indices.allSatisfy { c in
             CellAmount.matches(values[c], nil, rows[index][c], numbers?[index]?[c])
@@ -134,13 +136,17 @@ public struct AmountLimit: Codable, Hashable, Sendable {
 
 /// Only the adapter knows whether a write started. A generic timeout, partial write
 /// or unknown Apple Event failure must never be treated as safe to retry.
-public enum TableFocusLoss: Error, Sendable { case beforeWrite, afterWrite }
+public enum TableFocusLoss: Error, Sendable { case beforeWrite, afterWrite, partial(Int) }
 
 public protocol TableReader: Sendable {
     func read() throws -> TableState
 }
 
 public protocol TableWriter: TableReader {
+    var canAppendRows: Bool { get }
+    func removeLastRow(expected: TableState) throws -> TableState
+    func resumeAndRead(row: Int, expected: TableState, with values: [String],
+                       checking source: (reader: any TableReader, state: TableState), after columns: Int) throws -> TableState
     /// Opt in only for reversible row fills with checked read-back and Undo.
     var allowsVoiceApproval: Bool { get }
     /// A form: one record whose empty fields may be completed from the source row its ID names,
@@ -155,6 +161,12 @@ public protocol TableWriter: TableReader {
 }
 
 public extension TableWriter {
+    var canAppendRows: Bool { false }
+    func removeLastRow(expected: TableState) throws -> TableState { throw TableError.changed }
+    func resumeAndRead(row: Int, expected: TableState, with values: [String],
+                       checking source: (reader: any TableReader, state: TableState), after columns: Int) throws -> TableState {
+        throw TableError.changed
+    }
     var allowsVoiceApproval: Bool { false }
     var completesRows: Bool { false }
 
@@ -202,11 +214,12 @@ private struct CopyPattern {
         return source.headers.firstIndex(of: key)
     }
 
-    init?(source: TableState, target: TableState, key: String, selected: String? = nil, limit: AmountLimit? = nil, names: [String] = []) {
+    init?(source: TableState, target: TableState, key: String, selected: String? = nil, limit: AmountLimit? = nil, names: [String] = [], tailOnly: Bool = false) {
         let width = target.headers.count
         let empty = [String](repeating: "", count: width)
+        let start = tailOnly ? target.rows.lastIndex(where: { $0 != empty }).map { $0 + 1 } : target.rows.firstIndex(of: empty)
         guard let keyIndex = Self.keyColumn(source, target, key),
-              let first = target.rows.firstIndex(of: empty), first > 0,
+              let first = start, first > 0,
               target.rows[first...].allSatisfy({ $0 == empty }),
               target.rows[first - 1].allSatisfy(Self.safe) else { return nil }
 
@@ -277,7 +290,7 @@ private struct CopyPattern {
     /// is complete. A row that names a source ID with other values is the person's: it is never
     /// written, and it is named in `leftOut`.
     init?(known mapping: [TablePreview.Column], source: TableState, target: TableState, key: String,
-          limit: AmountLimit?, names: [String]) {
+          limit: AmountLimit?, names: [String], tailOnly: Bool = false) {
         guard let keyIndex = Self.keyColumn(source, target, key), mapping.count == target.headers.count else { return nil }
         let ordered = target.headers.compactMap { header in mapping.first { $0.destination == header } }
         let from = ordered.compactMap { source.headers.firstIndex(of: $0.source) }
@@ -307,7 +320,8 @@ private struct CopyPattern {
             }
             used.insert(id)
         }
-        guard let first = target.rows.firstIndex(of: empty),
+        let start = tailOnly ? (target.rows.lastIndex(where: { $0 != empty }).map { $0 + 1 } ?? 0) : target.rows.firstIndex(of: empty)
+        guard let first = start,
               let fill = Self.fill(source, keyIndex, from, skipping: used, at: first,
                                    room: target.rows[first...].prefix { $0 == empty }.count, limit: limit, names: names)
         else { return nil }
@@ -642,6 +656,7 @@ public actor TableBatch {
     }
 
     /// A reminder can only refer to the current unapproved review.
+    public var visibleReviewID: TableRun.ID? { current?.phase == .review ? current?.id : nil }
     public var pendingReviewID: TableRun.ID? { current?.phase == .review && current?.needsClarification == false ? current?.id : nil }
 
     func canApproveByVoice(_ id: TableRun.ID) -> Bool {
@@ -663,7 +678,13 @@ public actor TableBatch {
     private func review(requireNewRow: Bool) -> TableRun? {
         nothingLeftSummary = nil
         guard current == nil || current?.phase == .review else { return nil }
-        guard let base = try? table.read(), let data = try? source.read() else {
+        let base: TableState, data: TableState
+        do {
+            base = try table.read()
+            data = try source.read()
+        } catch is TableFocusLoss {
+            return nil
+        } catch {
             original = nil
             inputs = nil
             current = nil
@@ -692,7 +713,12 @@ public actor TableBatch {
         } else if requireNewRow {
             // The row the person just finished (a table) or just started (a form) is the only change.
             let typed = pattern.completing ? pattern.first : pattern.first - 1
-            guard sameInput, let previous, previous.sameTable(as: base),
+            guard sameInput, var previous else { return nil }
+            if table.canAppendRows, !pattern.completing, typed == previous.rows.count,
+               base.rows.count == typed + 1 {
+                previous.rows.append(Array(repeating: "", count: base.headers.count))
+            }
+            guard previous.sameTable(as: base),
                   pattern.completing ? !previous.sameRow(typed, as: base) : previous.rows[typed].contains(""),
                   base.rows.indices.allSatisfy({ $0 == typed || previous.sameRow($0, as: base) })
             else { return nil }
@@ -743,13 +769,30 @@ public actor TableBatch {
         return (bound, exclusions)
     }
 
-    private func pattern(_ data: TableState, _ base: TableState, limit: AmountLimit?, names: [String]) -> CopyPattern? {
+    /// Plan only against the reversible tail. The adapter checks the real snapshot again
+    /// on each write. Never create physical rows just to display a preview.
+    private static func withRoom(_ base: TableState, for source: TableState) -> TableState {
+        guard (2...26).contains(base.headers.count) else { return base }
+        let count = min(source.rows.count, 512 / base.headers.count - 1 - base.rows.count)
+        guard count > 0 else { return base }
+        var result = base
+        result.rows += Array(repeating: Array(repeating: "", count: base.headers.count), count: count)
+        return result
+    }
+
+    public static func canLearn(source: TableState, target: TableState, key: String) -> Bool {
+        guard let demo = CopyPattern(source: source, target: withRoom(target, for: source), key: key, tailOnly: true) else { return false }
+        return !demo.rows.isEmpty
+    }
+
+    private func pattern(_ data: TableState, _ originalTarget: TableState, limit: AmountLimit?, names: [String]) -> CopyPattern? {
+        let base = table.canAppendRows && !table.completesRows ? Self.withRoom(originalTarget, for: data) : originalTarget
         if let mapping {
             if table.completesRows { return nil }   // a form has no empty rows to fill
-            return CopyPattern(known: mapping, source: data, target: base, key: key, limit: limit, names: names)
+            return CopyPattern(known: mapping, source: data, target: base, key: key, limit: limit, names: names, tailOnly: table.canAppendRows)
         }
         if table.completesRows { return CopyPattern(completing: data, target: base, key: key, limit: limit, names: names) }
-        return CopyPattern(source: data, target: base, key: key, limit: limit, names: names)
+        return CopyPattern(source: data, target: base, key: key, limit: limit, names: names, tailOnly: table.canAppendRows)
     }
 
     func reviewForInput(_ id: TableRun.ID) -> TableRun? {
@@ -903,6 +946,7 @@ public actor TableBatch {
             let values = run.preview.rows[index].values
             do {
                 let live: TableState
+                var prefix: Int?
                 while true {
                     do {
                         if run.waitingForNumbers {
@@ -910,6 +954,11 @@ public actor TableBatch {
                             try await Task.sleep(for: .milliseconds(350))
                             guard !stopRequested else { throw CancellationError() }
                             guard try source.read() == inputs else { throw TableError.changed }
+                            if let completed = prefix {
+                                live = try table.resumeAndRead(row: target + 2, expected: expected, with: values,
+                                                              checking: (source, inputs), after: completed)
+                                break
+                            }
                             let restored = try table.read()
                             if run.preview.rows[index].state == .written {
                                 // The write already happened. Only read back, never submit it again.
@@ -926,7 +975,16 @@ public actor TableBatch {
                                                         checking: (source, inputs))
                         break
                     } catch let loss as TableFocusLoss {
-                        if loss == .afterWrite { run.preview.rows[index].state = .written }
+                        switch loss {
+                        case .beforeWrite: break
+                        case .afterWrite:
+                            prefix = nil
+                            run.preview.rows[index].state = .written
+                        case .partial(let n):
+                            guard n >= (prefix ?? 0), n < values.count else { throw TableError.changed }
+                            prefix = n
+                            run.preview.rows[index].state = .written
+                        }
                         if !run.waitingForNumbers {
                             run.waitingForNumbers = true
                             current = run
@@ -974,8 +1032,19 @@ public actor TableBatch {
             var live = try table.read()
             guard base.sameTable(as: live),
                   owned.allSatisfy({ live.sameRow(first + $0, as: base) }) else { return .refused }
+            // Appended rows must still form the exact tail, before making any change.
+            if let last = owned.last, before[last].isEmpty, first + last != live.rows.count - 1 { return .refused }
             for index in owned.reversed() {
                 let target = first + index
+                if before[index].isEmpty {
+                    guard table.canAppendRows, target == live.rows.count - 1 else { return .refused }
+                    let after = try table.removeLastRow(expected: live)
+                    live.rows.removeLast()
+                    live.numbers?[target] = nil
+                    if live.numbers?.isEmpty == true { live.numbers = nil }
+                    guard after == live else { throw TableError.changed }
+                    continue
+                }
                 let restore = before.indices.contains(index) && before[index].count == empty.count ? before[index] : empty
                 let after = try table.replaceAndRead(row: target + 2, expected: live, with: restore, checking: nil)
                 live.rows[target] = restore
