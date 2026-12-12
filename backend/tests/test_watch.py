@@ -1424,12 +1424,14 @@ class ParkedOfferApiTests(unittest.TestCase):
         base = f"http://127.0.0.1:{self.api.server_port}"
         self.notices, self.forwards, self.logs = [], [], []
         notice, forward = HttpPoster(base), OutcomePoster(base, log=self.logs.append)
+        self.cancel = notice.cancel
         self.poster = lambda ev: self.notices.append(ev["case_id"]) or notice(ev)
         self.outcome = lambda *a: self.forwards.append(a) or forward(*a)
 
     def start(self, windows, cooldown_ms=0, max_age_s=1800.0):
         self.desk, self.clock = Desk(windows), FakeClock(1_000)
-        self.board = OfferBoard(clock_s=lambda: self.clock.t / 1000, max_age_s=max_age_s, log=self.logs.append)
+        self.board = OfferBoard(clock_s=lambda: self.clock.t / 1000, max_age_s=max_age_s, log=self.logs.append,
+                                cancel=self.cancel)
         self.w, wlogs, _ = make_watcher(self.desk, self.clock, apps=("TextEdit",), cooldown_ms=cooldown_ms,
                                         hint="TextEdit=invoice-follow-up", board=self.board,
                                         poster=self.poster, outcome=self.outcome)
@@ -1552,7 +1554,29 @@ class ParkedOfferApiTests(unittest.TestCase):
         self.tick(1)
         self.assertNotIn(a["offer_id"], self.board.offers)
         self.assertEqual(self.act("accept", a)[0], 409)
+        self.assertFalse(self.api_has(a["state"]["proposal"]["proposal_id"]))
         self.assertEqual(self.forwards, [])
+        self.assert_feedback_only()
+
+    def test_expired_click_between_ticks_revokes_only_the_old_proposal(self):
+        self.start({"Fern letter.rtf": DEFINITE}, max_age_s=60)
+        a = self.offer_in("Fern letter.rtf")
+        pid = a["state"]["proposal"]["proposal_id"]
+        self.assertTrue(self.api_has(pid))
+        self.clock.t += 61_000
+        self.assertEqual(self.act("accept", a)[0], 409)
+        self.assertFalse(self.api_has(pid))
+        self.assertNotIn(pid, self.app.executor.offers)
+        self.assert_feedback_only()
+
+    def test_feed_close_retires_unanswered_proposal_even_if_api_is_unavailable(self):
+        self.start({"Fern letter.rtf": DEFINITE})
+        a = self.offer_in("Fern letter.rtf")
+        self.board.cancel = unittest.mock.Mock(side_effect=TimeoutError("private message"))
+        self.board.close()
+        self.board.cancel.assert_called_once_with(a["state"]["proposal"]["proposal_id"])
+        self.assertEqual(self.act("accept", a)[0], 409)
+        self.assertNotIn("private message", " ".join(self.logs))
         self.assert_feedback_only()
 
     def test_expiry_ends_the_offer_without_forwarding(self):
@@ -1596,6 +1620,14 @@ class ParkedOfferApiTests(unittest.TestCase):
         self.assertEqual((status, body["error"]), (409, "stale"))
         self.assertEqual(self.forwards, [])
         self.assertEqual(self.notices, ["INV-204"])  # no extra notice during the cooldown
+        pid = a["state"]["proposal"]["proposal_id"]
+        self.assertFalse(self.api_has(pid))
+        status, receipt = self.app.handle("POST", "/api/v1/execute", {
+            "proposal_id": pid, "case_id": "INV-204", "workflow_id": "invoice-follow-up",
+            "action_type": "schedule_followup",
+        })
+        self.assertEqual((status, receipt["status"]), (200, "failed"))
+        self.assertNotIn(pid, self.app.executor.offers)
         while self.clock.t - fired_at < 20_000:
             self.tick(1)
             self.assertEqual(self.notices, ["INV-204"])

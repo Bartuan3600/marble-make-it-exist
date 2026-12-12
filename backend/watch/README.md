@@ -58,7 +58,10 @@ at the notice. At most one is **current** (its window is in front and you are no
 - While an offer is current, its window is re-read once after each mouse or key input has
   settled (600 ms). If a click shows other content (another case in the same window and title),
   the offer ends at once: its revision gets `409`, even inside the notice cooldown. This sends no
-  notice; the cooldown still decides when the next one may go out.
+  extra notice. The cooldown still decides when the next one may go out.
+- When the contents change, an offer expires or the feed closes, the watcher also posts the
+  proposal ID to the local `/api/v1/cancel` endpoint. A failed cancellation logs only the error
+  type. The feed still refuses the old revision. The API must be reachable to revoke its ID.
 - The API keeps ONE live proposal per watcher session and replaces it on every notice (also when
   the answer is silent). So every offer, current or parked, ends the moment the watcher posts a
   new notice. Parked offers therefore survive switches that send no notice (other apps, the

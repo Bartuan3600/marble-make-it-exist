@@ -88,8 +88,10 @@ class OfferBoard:
 
     def __init__(self, session: Optional[str] = None, clock_s: Callable[[], float] = time.monotonic,
                  max_age_s: float = DEFAULT_MAX_AGE_S, max_parked: int = DEFAULT_MAX_PARKED,
-                 log: Callable[[str], None] = print):
+                 log: Callable[[str], None] = print,
+                 cancel: Optional[Callable[[str], None]] = None):
         self.session = session or str(uuid.uuid4())
+        self.cancel = cancel
         self.clock_s = clock_s
         self.max_age_s = max(1.0, float(max_age_s))
         self.max_parked = max(0, int(max_parked))
@@ -203,9 +205,22 @@ class OfferBoard:
                     return dict(off)
         return None
 
+    def _cancel_stale(self, offer: Optional[Dict[str, object]]) -> None:
+        # Always drop the revision first. Never block feed reads on a loopback request.
+        if not offer or not self.cancel:
+            return
+        pid = offer["proposal"]["proposal_id"]
+        if pid:
+            try:
+                self.cancel(pid)
+            except Exception as exc:
+                self.log(f"[feed] cancellation not confirmed: {type(exc).__name__}")
+
     def invalidate(self, offer_id: str, reason: str) -> bool:
         with self._cond:
-            return self._drop(offer_id, reason) is not None
+            offer = self._drop(offer_id, reason)
+        self._cancel_stale(offer)
+        return offer is not None
 
     def retire_all(self, reason: str) -> int:
         """End every offer (current and parked). -> how many.
@@ -230,8 +245,9 @@ class OfferBoard:
         now = self.clock_s()
         with self._cond:
             old = [oid for oid, off in self.offers.items() if now - float(off["since_s"]) > self.max_age_s]
-            for oid in old:
-                self._drop(oid, "max_age")
+            expired = [self._drop(oid, "max_age") for oid in old]
+        for offer in expired:
+            self._cancel_stale(offer)
         return len(old)
 
     def act(self, action: object, offer_id: object, revision: object) -> Tuple[int, Dict[str, object]]:
@@ -242,6 +258,7 @@ class OfferBoard:
         mode = ACTIONS.get(action) if isinstance(action, str) else None
         if mode is None or not isinstance(offer_id, str) or type(revision) is not int:
             return 400, {"error": "expected {action: accept|dismiss, offer_id: str, revision: int}"}
+        self.expire()  # A click can arrive between watcher ticks.
         with self._cond:
             off = self.offers.get(offer_id)
             if off is None or off["revision"] != revision or self.closed:
@@ -259,10 +276,11 @@ class OfferBoard:
 
     def close(self, reason: str = "quit") -> None:
         with self._cond:
-            for oid in list(self.offers):
-                self._drop(oid, reason)
+            pending = [self._drop(oid, reason) for oid in list(self.offers)]
             self.closed = True
             self._cond.notify_all()
+        for offer in pending:
+            self._cancel_stale(offer)
 
     # -- reads
     def snapshot(self) -> Dict[str, object]:

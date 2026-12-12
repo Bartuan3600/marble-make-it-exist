@@ -314,7 +314,15 @@ class HttpPoster:
 
     def __init__(self, base_url: str, timeout_s: float = 20.0):
         self.url = base_url.rstrip("/") + "/api/v1/notice"
+        self.cancel_url = base_url.rstrip("/") + "/api/v1/cancel"
         self.timeout_s = timeout_s
+
+    def cancel(self, proposal_id: str) -> None:
+        """Retire only this proposal. A later notice can already be live in the same session."""
+        req = urllib.request.Request(self.cancel_url, data=json.dumps({"proposal_id": proposal_id}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=min(2.0, self.timeout_s)):  # noqa: S310 (loopback checked)
+            pass
 
     def __call__(self, event: Dict[str, object]) -> Dict[str, object]:
         data = json.dumps(event).encode("utf-8")
