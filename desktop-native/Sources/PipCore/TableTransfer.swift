@@ -88,8 +88,8 @@ struct CellAmount: Equatable, Encodable {
         return lhs == rhs
     }
 
-    // A manually entered currency can stay text in a different locale. Only the
-    // demonstration may use this equivalence. Saved text must read back exactly.
+    // A manually entered currency can stay text in a different locale. Only rows
+    // that were there before may use this equivalence. Saved text must read back exactly.
     static func matchesExample(_ a: String, _ x: Double?, _ b: String, _ y: Double?) -> Bool {
         if x == nil, y == nil, a != b {
             guard let amount = CellAmount(a), amount.unit != nil else { return false }
@@ -184,17 +184,23 @@ private struct CopyPattern {
         }
     }
 
-    init?(source: TableState, target: TableState, key: String, selected: String? = nil, limit: AmountLimit? = nil, names: [String] = []) {
-        let width = target.headers.count
-        let empty = [String](repeating: "", count: width)
+    /// Where the key column is. nil: one of the two tables cannot be used.
+    private static func keyColumn(_ source: TableState, _ target: TableState, _ key: String) -> Int? {
         for t in [source, target] {
             guard Self.safe(t.documentID), Self.safe(t.sheet), Self.safe(t.table),
                   (2...26).contains(t.headers.count), t.headers.allSatisfy(Self.safe),
                   Set(t.headers.map { $0.lowercased() }).count == t.headers.count,
                   t.rows.allSatisfy({ $0.count == t.headers.count }) else { return nil }
         }
-        guard source.documentID != target.documentID || source.sheet != target.sheet || source.table != target.table,
-              let keyIndex = source.headers.firstIndex(of: key),
+        guard source.documentID != target.documentID || source.sheet != target.sheet || source.table != target.table
+        else { return nil }
+        return source.headers.firstIndex(of: key)
+    }
+
+    init?(source: TableState, target: TableState, key: String, selected: String? = nil, limit: AmountLimit? = nil, names: [String] = []) {
+        let width = target.headers.count
+        let empty = [String](repeating: "", count: width)
+        guard let keyIndex = Self.keyColumn(source, target, key),
               let first = target.rows.firstIndex(of: empty), first > 0,
               target.rows[first...].allSatisfy({ $0 == empty }),
               target.rows[first - 1].allSatisfy(Self.safe) else { return nil }
@@ -234,6 +240,59 @@ private struct CopyPattern {
                named != mapping[index] { return nil }
         }
 
+        guard let fill = Self.fill(source, keyIndex, mapping, skipping: used, selected: selected,
+                                   at: first, room: target.rows.count - first, limit: limit, names: names) else { return nil }
+        leftOut = fill.leftOut
+        columns = mapping.indices.map { .init(source: source.headers[mapping[$0]], destination: target.headers[$0]) }
+        self.first = first
+        self.example = last[anchor]
+        self.rows = fill.rows
+    }
+
+    /// A known process: the columns are given, so no row has to show them. Every row already there
+    /// is complete, and one with a source ID agrees with the source.
+    init?(known mapping: [TablePreview.Column], source: TableState, target: TableState, key: String,
+          limit: AmountLimit?, names: [String]) {
+        guard let keyIndex = Self.keyColumn(source, target, key), mapping.count == target.headers.count else { return nil }
+        let ordered = target.headers.compactMap { header in mapping.first { $0.destination == header } }
+        let from = ordered.compactMap { source.headers.firstIndex(of: $0.source) }
+        guard from.count == target.headers.count, Set(from).count == from.count,
+              let anchor = from.firstIndex(of: keyIndex) else { return nil }
+        let keys = source.rows.map { $0[keyIndex] }
+        let folded = Set(keys.map { $0.lowercased() })
+        guard keys.allSatisfy(Self.safe), folded.count == keys.count else { return nil }
+
+        let empty = [String](repeating: "", count: target.headers.count)
+        var used = Set<String>()
+        for (r, row) in target.rows.enumerated() where row != empty {
+            guard !row.contains(where: Self.blank) else { return nil }   // the person is still typing
+            func agrees(_ input: Int, _ c: Int) -> Bool {
+                let value = source.rows[input][from[c]], x = source.numbers?[input]?[from[c]], y = target.numbers?[r]?[c]
+                return c == anchor ? CellAmount.matches(value, x, row[c], y) : CellAmount.matchesExample(value, x, row[c], y)
+            }
+            guard let input = keys.indices.first(where: { agrees($0, anchor) }) else {
+                // Never add a source ID again that is there in another column or another spelling.
+                guard !row.contains(where: { folded.contains(Self.trimmed($0).lowercased()) }) else { return nil }
+                continue
+            }
+            guard row.indices.allSatisfy({ agrees(input, $0) }) else { return nil }
+            used.insert(keys[input])
+        }
+        guard let first = target.rows.firstIndex(of: empty),
+              let fill = Self.fill(source, keyIndex, from, skipping: used, at: first,
+                                   room: target.rows[first...].prefix { $0 == empty }.count, limit: limit, names: names)
+        else { return nil }
+        example = ""
+        rows = fill.rows
+        leftOut = fill.leftOut
+        columns = ordered
+        self.first = first
+    }
+
+    /// The source rows to offer, placed from row `first` on. nil: none, too many or an unsafe value.
+    private static func fill(_ source: TableState, _ keyIndex: Int, _ mapping: [Int], skipping used: Set<String>,
+                             selected: String? = nil, at first: Int, room: Int, limit: AmountLimit?,
+                             names: [String]) -> (rows: [TablePreview.Row], leftOut: [TablePreview.LeftOut])? {
         var remaining: [[String]] = []
         var left: [TablePreview.LeftOut] = []
         for (index, row) in source.rows.enumerated() {
@@ -246,19 +305,15 @@ private struct CopyPattern {
             case .unclear: left.append(.init(caseID: id, unclear: true))
             }
         }
-        guard !remaining.isEmpty, remaining.count <= target.rows.count - first else { return nil }
+        guard !remaining.isEmpty, remaining.count <= room else { return nil }
         var rows: [TablePreview.Row] = []
         for (i, input) in remaining.enumerated() {
             let values = mapping.map { input[$0] }
             guard values.allSatisfy(Self.safe) else { return nil }
             let id = input[keyIndex]
-            rows.append(.init(caseID: id, label: id, range: TablePreview.range(first + i, width: width), values: values))
+            rows.append(.init(caseID: id, label: id, range: TablePreview.range(first + i, width: mapping.count), values: values))
         }
-        leftOut = left
-        columns = mapping.indices.map { .init(source: source.headers[mapping[$0]], destination: target.headers[$0]) }
-        self.first = first
-        self.example = last[anchor]
-        self.rows = rows
+        return (rows, left)
     }
 }
 
@@ -278,14 +333,7 @@ extension CopyPattern {
     /// A form: the person typed one source ID into the last record; its empty fields take the source
     /// row's values for fields of the same name. A filled field that disagrees with that row stops it.
     init?(completing source: TableState, target: TableState, key: String, limit: AmountLimit? = nil, names: [String] = []) {
-        for t in [source, target] {
-            guard Self.safe(t.documentID), Self.safe(t.sheet), Self.safe(t.table),
-                  (2...26).contains(t.headers.count), t.headers.allSatisfy(Self.safe),
-                  Set(t.headers.map { $0.lowercased() }).count == t.headers.count,
-                  t.rows.allSatisfy({ $0.count == t.headers.count }) else { return nil }
-        }
-        guard source.documentID != target.documentID || source.sheet != target.sheet || source.table != target.table,
-              let keyIndex = source.headers.firstIndex(of: key),
+        guard let keyIndex = Self.keyColumn(source, target, key),
               let r = target.rows.lastIndex(where: { $0.contains { !Self.blank($0) } }) else { return nil }
         let keys = source.rows.map { $0[keyIndex] }
         guard keys.allSatisfy(Self.safe), Set(keys.map { $0.lowercased() }).count == source.rows.count else { return nil }
@@ -486,7 +534,10 @@ public struct TableRun: Equatable, Sendable {
     public let id: ID
     public internal(set) var phase: Phase
     public internal(set) var preview: TablePreview
+    /// The ID in the row the person typed. Empty for a known process.
     public let example: String
+    /// The columns came from a known process, not from a row the person typed.
+    public internal(set) var isKnown = false
     public internal(set) var needsClarification = false
 }
 
@@ -494,11 +545,16 @@ private enum TableError: Error { case changed }
 public enum TableUndo: Equatable, Sendable { case removed, refused, unverified }
 
 /// A session is scoped to an explicitly chosen source, key column and destination.
-/// The caller forwards changes to observe(). Merely opening the table produces no offer.
+/// The caller forwards changes to observe(). Merely opening the table produces no offer,
+/// unless the caller gives the mapping of a known process.
 public actor TableBatch {
     private let table: any TableWriter
     private let source: any TableReader
     private let key: String
+    /// The columns of a known process. nil: learn them from a typed row.
+    private let mapping: [TablePreview.Column]?
+    /// The tables of a known offer the person stopped or undid. They are not offered again as they are.
+    private var quiet: (table: TableState, source: TableState)?
     private var original: TableState?
     private var inputs: TableState?
     private var first = 0
@@ -514,6 +570,7 @@ public actor TableBatch {
     private let names: @Sendable () -> [String]
 
     public init(table: any TableWriter, source: any TableReader, key: String,
+                mapping: [TablePreview.Column]? = nil,
                 limit: @escaping @Sendable () -> AmountLimit? = { nil },
                 names: @escaping @Sendable () -> [String] = { [] },
                 today: @escaping @Sendable () -> String) {
@@ -523,6 +580,7 @@ public actor TableBatch {
         self.table = table
         self.source = source
         self.key = key
+        self.mapping = mapping
     }
 
     /// A reminder can only refer to the current unapproved review.
@@ -559,7 +617,9 @@ public actor TableBatch {
         original = base
         inputs = data
         guard dismissedOn != today(), let pattern = pattern(data, base, limit: limit(), names: names()) else { return nil }
-        if requireNewRow {
+        if mapping != nil {
+            if requireNewRow, let quiet, quiet == (base, data) { return nil }
+        } else if requireNewRow {
             // The row the person just finished (a table) or just started (a form) is the only change.
             let typed = pattern.completing ? pattern.first : pattern.first - 1
             guard sameInput, let previous, previous.sameTable(as: base),
@@ -575,12 +635,16 @@ public actor TableBatch {
         preview.sourceTable = data.table
         preview.key = key
         preview.limit = limit()
-        let run = TableRun(id: TableRun.ID(), phase: .review, preview: preview, example: pattern.example)
+        let run = TableRun(id: TableRun.ID(), phase: .review, preview: preview, example: pattern.example, isKnown: mapping != nil)
         current = run
         return run
     }
 
     private func pattern(_ data: TableState, _ base: TableState, limit: AmountLimit?, names: [String]) -> CopyPattern? {
+        if let mapping {
+            if table.completesRows { return nil }   // a form has no empty rows to fill
+            return CopyPattern(known: mapping, source: data, target: base, key: key, limit: limit, names: names)
+        }
         if table.completesRows { return CopyPattern(completing: data, target: base, key: key, limit: limit, names: names) }
         return CopyPattern(source: data, target: base, key: key, limit: limit, names: names)
     }
@@ -603,7 +667,7 @@ public actor TableBatch {
         }
         let next = edit(run.preview)
         let updated = TableRun(id: .init(), phase: .review, preview: next ?? run.preview,
-                               example: run.example, needsClarification: next == nil)
+                               example: run.example, isKnown: run.isKnown, needsClarification: next == nil)
         current = updated
         return updated
     }
@@ -632,7 +696,7 @@ public actor TableBatch {
                                       values: shown[row.caseID]?.values ?? row.values))
         }
         guard !preview.rows.isEmpty else { stop(); return nil }
-        let updated = TableRun(id: .init(), phase: .review, preview: preview, example: run.example)
+        let updated = TableRun(id: .init(), phase: .review, preview: preview, example: run.example, isKnown: run.isKnown)
         current = updated
         return updated
     }
@@ -655,7 +719,11 @@ public actor TableBatch {
     /// Call on user intervention or a change of source while a run is pending.
     public func stop() {
         stopRequested = true
-        if current?.phase == .review { current = nil; original = nil }
+        if current?.phase == .review {
+            if let original, let inputs { quiet = (original, inputs) }
+            current = nil
+            original = nil
+        }
     }
 
     @discardableResult
@@ -723,6 +791,7 @@ public actor TableBatch {
                 if live.numbers?.isEmpty == true { live.numbers = nil }
                 guard after == live else { throw TableError.changed }
             }
+            if let inputs { quiet = (live, inputs) }
             current = nil
             original = nil
             return .removed
