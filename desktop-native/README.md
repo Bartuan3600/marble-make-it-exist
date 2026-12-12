@@ -18,6 +18,23 @@ real Reminders are needed. On macOS the script also builds the app and runs the
 Swift tests with a fake store. The full package requires Xcode 26, Swift 6.2 and
 macOS 26. The Command Line Tools alone may lack XCTest.
 
+## Try the real Numbers connection
+
+On a Mac with Numbers and Swift 6, open [NumbersCheck.command](NumbersCheck.command)
+in Finder. Terminal may ask to control Numbers. The check creates a new fictional
+workbook in a private temporary folder. It leaves the workbook open for inspection.
+
+1. In the lower table, enter `K19`, `Birch` and `Ira` across row 2 in any order.
+   Commit the last cell, then return to Terminal and press Return.
+2. Review the three proposed rows. Type `SAVE` to approve them. Once the first
+   row is verified, press Return to test Stop or type `MORE` to finish.
+3. Type `UNDO` and check that only your example remains. Run again with a
+   different column order. The suggestions should change with your example.
+
+The check uses the live table adapter with Terminal controls. It does not test
+the floating pill, voice or the app’s own permissions. The app’s
+`--demo-numbers` flag plays a scripted example.
+
 ## One example, two possible column orders
 
 The table trial runs without a spreadsheet app. Two runs use the same booking data
