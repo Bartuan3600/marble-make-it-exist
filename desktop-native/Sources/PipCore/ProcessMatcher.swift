@@ -64,18 +64,19 @@ public struct ProcessMatcher {
     /// With a title but too few labels it passes, so that the missing field can be named.
     static func isKind(_ process: KnownProcess, _ text: String) -> Bool {
         var text = text
-        if !DocumentReading(text, library: ProcessLibrary.all).hasTitle {   // "COMMISSION   STATEMENT": not two columns
+        let library = ProcessLibrary.around(process)
+        if !DocumentReading(text, library: library).hasTitle {   // "COMMISSION   STATEMENT": not two columns
             text = text.split(whereSeparator: \.isNewline)
                 .map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }.joined(separator: "\n")
         }
         let now = Date()
         let file = ActivitySignal(at: now, bundleID: "", what: .document(file: URL(fileURLWithPath: "/"), text: text))
-        switch recognise([file], now: now) {
+        switch recognise([file], now: now, in: library) {
         case .known(let match): return match.process.id == process.id
         case .unsure(let all) where all.count > 1: return false
         case .unsure, .nothing:
-            let title = DocumentReading(text, library: ProcessLibrary.all).clearTitle()
-            return title.map { ProcessLibrary.all[$0.process].id } == process.id
+            let title = DocumentReading(text, library: library).clearTitle()
+            return title.map { library[$0.process].id } == process.id
         }
     }
 
@@ -168,7 +169,10 @@ private struct DocumentReading {
         lines = text.split(whereSeparator: \.isNewline).flatMap { Line.parts(of: $0) }
         self.library = library
 
-        var phrases: [Phrase] = Self.otherKinds.map { Phrase(words: Self.words($0), process: nil) }
+        // A kind the person taught Eti is no longer a kind it does not know.
+        let taught = Set(library.filter(\.isLearned).flatMap(\.documentPhrases).map(KnownProcess.Field.plain))
+        var phrases: [Phrase] = Self.otherKinds.filter { !taught.contains(KnownProcess.Field.plain($0)) }
+            .map { Phrase(words: Self.words($0), process: nil) }
         phrases += Self.otherOpenings.map { Phrase(words: Self.words($0), process: nil, onlyTitle: true, onlyAtStart: true) }
         var hints: [Int: Set<String>] = [:]
         var labels: [Label] = []
@@ -243,7 +247,9 @@ private struct DocumentReading {
     /// "This document cancels and credits our invoice 7", "wird die Rechnung 7 storniert". Not "API credits".
     /// Looked for in the whole text, as a sentence may go over two lines.
     private func cancelsAnInvoice(_ process: Int) -> Bool {
-        guard library[process].id == "supplier-invoices" else { return false }
+        let process = library[process]
+        guard process.id == "supplier-invoices" || (process.isLearned && process.documentPhrases.contains {
+            !Set(Self.words($0)).isDisjoint(with: ["invoice", "rechnung"]) }) else { return false }
         let words = lines.flatMap { $0.words.map(\.plain) }
         return words.indices.contains { at in
             guard Self.cancels.contains(words[at]) else { return false }
