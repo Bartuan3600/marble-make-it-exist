@@ -79,6 +79,7 @@ extension KnownProcess {
     /// The columns that keep this table from being the log of this work. nil: it is not its log, or it
     /// has no such column. The ID and one more column must be there, and the name fits or most columns do.
     func unknownColumns(in headers: [String], of table: String) -> [String]? {
+        guard !isLearned else { return nil }      // learned for one table: others are simply other tables
         let found = headers.map { field(for: $0)?.name }
         let known = Set(found.compactMap { $0 })
         let unknown = zip(found, headers).filter { $0.0 == nil }.map(\.1)

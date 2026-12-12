@@ -47,6 +47,9 @@ final class AppModel {
     var tableRuns: [TableRecord] = []
     /// The table pairs the person taught by example, newest first.
     var learnedRoutines: [LearnedRoutine] = []
+    /// Work learned from rows the person typed from a document.
+    var habits: [Habit] = []
+    var learnsHabits = true
     /// The person's own sentences, newest first. Eti follows the ones that name something; the rest are notes.
     var ownRules: [OwnRule] = []
     /// The person's limit for table offers.
@@ -146,6 +149,7 @@ final class AppModel {
     @ObservationIgnored private var runBook = TableRunBook(url: nil)
     @ObservationIgnored private var ruleBook = RuleBook(url: nil)
     @ObservationIgnored private var routineBook = RoutineBook(url: nil)
+    @ObservationIgnored private var habitBook = HabitBook(url: nil)
     @ObservationIgnored private var ownRuleBook = OwnRuleBook(url: nil)
     /// The run that last taught a routine. Each run teaches once, so a forgotten routine stays forgotten.
     @ObservationIgnored private var taughtBy: String?
@@ -217,6 +221,7 @@ final class AppModel {
             runBook = TableRunBook(url: paths.tableRuns)
             ruleBook = RuleBook(url: paths.rules)
             routineBook = RoutineBook(url: paths.learnedRoutines)
+            habitBook = HabitBook(url: paths.habits)
             ownRuleBook = OwnRuleBook(url: paths.ownRules)
         }
         documentFiles = tableDemo ? nil : DocumentSource.current(CommandLine.arguments)
@@ -226,6 +231,7 @@ final class AppModel {
         tableRuns = runBook.all
         rule = ruleBook.rule
         learnedRoutines = routineBook.all
+        showHabits()
         ownRules = ownRuleBook.all
         actions = ActionService(target: ReminderTarget(store: store), book: book)
         driver = PillDriver(actions: actions) { [weak self] action, offer in
@@ -391,7 +397,7 @@ final class AppModel {
         }
         tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments)
                                   ?? documentFiles.map(DocumentSource.make) ?? NumbersSource.make(),
-                              trail: trail, routine: tableRoutine, limit: { rules.limit }, names: { own.names }, isOff: { routines.isOff($0) })
+                              trail: trail, routine: tableRoutine, limit: { rules.limit }, names: { own.names }, isOff: { routines.isOff($0) }, habits: habitBook)
         connectTables()
         tell.onChange = { [weak self] look in self?.tellChanged(look) }
         tell.onTold = { [weak self] words in self?.tellEti(words) }
@@ -760,7 +766,8 @@ final class AppModel {
         guard !teach.ownsPill, routineOnScreen == nil, !tableRoutine.isBusy else { return }
         tableRoutine.endNudge()
         if tableRoutine.isOnScreen { tableRoutine.stage == .review ? tableRoutine.withdraw() : tableRoutine.waveOff() }
-        let work = SpokenWork(words)
+        let library = habitBook.library(for: trail.log.recent())
+        let work = SpokenWork(words, in: library)
         guard let tables, tables.isRunning else { return tell.say("Filling tables is off. Turn it on in Etc.") }
         guard tableDemo || AXIsProcessTrusted() else { return tell.say("Allow Accessibility in Settings first") }
         if work.what == .nothing { return stopTelling() }
@@ -768,7 +775,7 @@ final class AppModel {
             Log.write("told: not known work")
             return tell.say("I can’t do that yet. Teach me in Etc.")
         }
-        switch ProcessMatcher.recognise(trail.log.recent(), for: work, now: Date()) {
+        switch ProcessMatcher.recognise(trail.log.recent(), for: work, now: Date(), in: library) {
         case .nothing:
             Log.write("told: no document for it")
             guard case .named(let all) = work.what, let one = all.first else {
@@ -830,6 +837,12 @@ final class AppModel {
     }
 
     private func connectTables() {
+        tables?.onLearned = { [weak self] in self?.showHabits() }
+        tableRoutine.onAnswer = { [weak self] process, answer in
+            guard let self, process.isLearned else { return }
+            self.habitBook.answer(answer, to: process.id)
+            self.showHabits()
+        }
         tables?.onTold = { [weak self] offered in self?.toldWork(isOffered: offered) }
         tables?.isSpokenTo = { [weak self] in self?.tell.stage == .listening }
     }
@@ -990,7 +1003,7 @@ final class AppModel {
         tableRoutine.bringFront = spec == nil ? { await TableRoutine.bringNumbersFront() } : { true }
         let rules = ruleBook, routines = routineBook, own = ownRuleBook
         tables = TableWatcher(source: spec.map(DocumentSource.make) ?? NumbersSource.make(), trail: trail, routine: tableRoutine,
-                              limit: { rules.limit }, names: { own.names }, isOff: { routines.isOff($0) })
+                              limit: { rules.limit }, names: { own.names }, isOff: { routines.isOff($0) }, habits: habitBook)
         connectTables()
         Log.write(spec == nil ? "documents: back to Numbers" : "documents: \(spec!.sources.count) source file(s)")
         syncTables()
@@ -1069,6 +1082,36 @@ final class AppModel {
         guard routineBook.forget(routine.id) else { return Log.write("learned routine: not saved") }
         learnedRoutines = routineBook.all
         Log.write("learned routine forgotten")
+    }
+
+    // MARK: Work learned from typed rows
+
+    private func showHabits() {
+        habits = habitBook.all
+        learnsHabits = habitBook.isOn
+    }
+
+    func setHabit(_ habit: Habit, on: Bool) {
+        if !habitBook.set(habit.id, on: on) { Log.write("habit: not saved") }
+        if !on { withdrawHabit(habit) }
+        showHabits()
+    }
+
+    func forgetHabit(_ habit: Habit) {
+        if !habitBook.forget(habit.id) { Log.write("habit: not saved") }
+        withdrawHabit(habit)
+        showHabits()
+    }
+
+    func learnHabits(_ on: Bool) {
+        if !habitBook.learns(on) { Log.write("habits: not saved") }
+        if !on { habits.forEach(withdrawHabit) }
+        showHabits()
+    }
+
+    /// An offer for this work leaves the pill. Nothing was written.
+    private func withdrawHabit(_ habit: Habit) {
+        if tableRoutine.stage == .review, tableRoutine.offered?.id == habit.process?.id { tableRoutine.withdraw() }
     }
 
     // MARK: The rule and the lessons

@@ -83,7 +83,7 @@ public extension TablePreview {
 // MARK: Files
 
 /// One private JSON file. An unreadable file is moved aside, never overwritten.
-private struct PrivateFile<Value: Codable> {
+struct PrivateFile<Value: Codable> {
     let url: URL?
 
     func load() -> Value? {
