@@ -160,7 +160,7 @@ struct RunStory: Equatable {
         case .finished where troubleCount > 0:
             let rows = (items(.unverified) + items(.failed)).map { [$0.key, $0.name].filter { !$0.isEmpty }.joined(separator: " ") }
             parts.append("Eti couldn’t confirm \(rows.joined(separator: ", ")).")
-        case .finished where verifiedCount > 0:
+        case .finished where verifiedCount > 0 && source != .demo:   // made-up items: nothing was read back
             parts.append(verifiedCount == 1 ? "Read back and checked." : "Every \(words.one) was read back and checked.")
         default:
             break
@@ -182,7 +182,7 @@ struct RunStory: Equatable {
     /// One line instead of the rows: the IDs and how they ended, then what still matters.
     var foldedLines: [String] {
         let allChecked = phase == .finished && verifiedCount == items.count
-        var parts = [keysLine + (allChecked ? " · all checked" : "")]
+        var parts = [keysLine + (allChecked ? (source == .demo ? " · sample" : " · all checked") : "")]
         if !allChecked { return parts + lines }
         if demo { parts[0] += " · demo" }
         return parts + [leftOut, note].compactMap { $0 }

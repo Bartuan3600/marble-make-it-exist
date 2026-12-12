@@ -1,5 +1,7 @@
 # Etc. on macOS
 
+[What Etc. is, what it can do and what is untested](../README.md) · [Known work, the main flow](#known-work)
+
 Open a fictional invoice reply in Apple Mail. Etc. can suggest a follow-up day.
 A click or Control–Return approves one Reminder. After the item is read back, switch
 messages and use Undo. History keeps the original item ID across restarts.
@@ -24,8 +26,9 @@ The Command Line Tools alone may lack XCTest.
 
 ## Teach Eti on Home
 
-Preview runs use made-up steps. Choose **On this Mac** to review one of the four
-bundled file sets. Drop unchanged inputs from the demo kit on the card or choose
+Preview runs use made-up steps, marked "Sample": nothing is read, written or checked. Choose **On this Mac** to review one of the four
+bundled file sets. Their card says "Bundled example · exact files" because only files identical to the
+kit are accepted; that is not a computed match. Drop unchanged inputs from the demo kit on the card or choose
 **Review files**. Confirm with Control-Return. Escape dismisses the offer.
 
 * PDF and notes produce new copies in Application Support/Pip/Teach. Each copy
@@ -44,7 +47,7 @@ images stay under Application Support/Pip/Teach.
 
 Open **Saved routines** to select a recording. Alternatively **Match recording**
 listens for the first click or copy in selected apps for up to 45 seconds. A
-unique match at or above 70% opens the same routine on Home. The matching click
+unique match at or above 70% (the sum of the signals that fit) opens the same routine on Home. The matching click
 has already happened, so it is skipped. Use the example picker separately for
 the bundled files.
 
@@ -59,8 +62,8 @@ change, which cannot verify delivery to an external service.
 For recordings with named next-row columns, choose a CSV, TSV or XLSX file with
 matching headers. For a plain unnamed editor in a TXT or Markdown recording,
 choose a text file. Eti writes a verified copy and offers Undo. Unsupported
-anchors and mixed table/UI flows require manual review. Spoken refinements are
-notes and never authorize an action.
+anchors and mixed table/UI flows require manual review. The microphone for notes appears only in
+Preview runs. Such a note is saved as a note, not applied, and never authorizes an action.
 
 ## Make a download
 
@@ -114,7 +117,7 @@ in the temporary folder printed by Terminal. The check leaves the files open.
 
 The check uses the live table adapter with Terminal controls. It does not test
 the floating pill, voice or the app’s own permissions. The app’s
-`--demo-numbers` flag plays a scripted example.
+`--demo-numbers` flag plays a scripted example. It writes nothing, so its window entry claims no read-back.
 
 ## Saved files: Excel, Word, CSV, text and PDF
 

@@ -128,16 +128,21 @@ struct TeachRecordingSession: Equatable, Codable, Sendable {
 
 /// How sure Eti is that a learned routine fits what is on screen now, and how it would do it.
 struct BlueprintConfidence: Equatable, Codable, Sendable {
-    /// 0...100
-    var percent: Int
+    /// 0...100, only when the local matcher computed it from a saved recording. nil: there is no score to show.
+    var percent: Int?
+    /// What the card says instead of a score: "Sample · Instant", "Bundled example · exact files".
+    var label: String?
     var executionMode: ExecutionPath
     /// The signals that were true, in the person's words: "Excel + PDF open", "Amount column header".
     var matchedSignals: [String]
 
-    /// "88% match · Instant"
-    var badge: String { "\(percent)% match · \(executionMode.short)" }
-    /// "Why 88%?"
-    var whyTitle: String { "Why \(percent)%?" }
+    /// "85% match · Instant", or the label when nothing was scored.
+    var badge: String {
+        guard let percent else { return label ?? executionMode.short }
+        return "\(percent)% match · \(executionMode.short)"
+    }
+    /// "Why 85%?"
+    var whyTitle: String { percent.map { "Why \($0)%?" } ?? "Why?" }
 }
 
 /// After a run, Eti looks at the result once more and fixes what is off (mouse and keys, at most twice).
@@ -162,6 +167,17 @@ enum CompletionReviewState: Equatable, Sendable {
         case .verified(_, let healed):
             return healed == 0 ? "Done & checked" : "Checked & fixed \(healed)"
         case .needsUndo: return "Couldn't fix it"
+        }
+    }
+
+    /// The same line in a preview, where no document is open: never "checked".
+    var sampleLine: String {
+        switch self {
+        case .idle: return ""
+        case .checking: return "Sample check…"
+        case .selfHealing(_, let attempt, let maxAttempts): return "Sample fix (\(attempt)/\(maxAttempts))…"
+        case .verified: return "Sample finished"
+        case .needsUndo: return "Sample stopped"
         }
     }
 
@@ -329,13 +345,13 @@ enum TeachEtiDemoFixtures {
     static func confidence(_ scenario: Scenario) -> BlueprintConfidence {
         switch scenario {
         case .pdfToTable:
-            return BlueprintConfidence(percent: 88, executionMode: .instantAPI,
+            return BlueprintConfidence(label: "Sample · Instant", executionMode: .instantAPI,
                                        matchedSignals: ["Excel + PDF open", "Amount column", "1st click matched"])
         case .notesToWord:
-            return BlueprintConfidence(percent: 81, executionMode: .instantAPI,
+            return BlueprintConfidence(label: "Sample · Instant", executionMode: .instantAPI,
                                        matchedSignals: ["Word + notes open", "{{summary}} found", "Same template"])
         case .openForm:
-            return BlueprintConfidence(percent: 84, executionMode: .mouseAndKeys,
+            return BlueprintConfidence(label: "Sample · Mouse & keys", executionMode: .mouseAndKeys,
                                        matchedSignals: ["Safari form open", "Receipt in Preview", "Crop matched"])
         }
     }
@@ -369,20 +385,23 @@ enum TeachEtiDemoFixtures {
     }
 
     /// The review after the run, step by step. The PDF scenario shows one self-healed cell.
+    /// No app is open and no file is read, so no line may claim that something was checked.
     static func review(_ scenario: Scenario) -> [CompletionReviewState] {
         switch scenario {
         case .pdfToTable:
-            return [.checking(summary: "Reading back 4 rows in Excel"),
-                    .selfHealing(issue: "1 cell", attempt: 1, maxAttempts: 2),
-                    .verified(summary: "4 rows checked", healedCount: 1)]
+            return [.checking(summary: "Sample · Eti would read the rows back here"),
+                    .selfHealing(issue: "1 sample cell", attempt: 1, maxAttempts: 2),
+                    .verified(summary: sampleEnd, healedCount: 0)]
         case .notesToWord:
-            return [.checking(summary: "Reading back the report"),
-                    .verified(summary: "2 parts checked", healedCount: 0)]
+            return [.checking(summary: "Sample · Eti would read the report back here"),
+                    .verified(summary: sampleEnd, healedCount: 0)]
         case .openForm:
-            return [.checking(summary: "Comparing the form with the screenshot"),
-                    .verified(summary: "3 fields checked", healedCount: 0)]
+            return [.checking(summary: "Sample · Eti would check the form here"),
+                    .verified(summary: sampleEnd, healedCount: 0)]
         }
     }
+
+    static let sampleEnd = "Sample run · nothing was written or checked"
 
     /// The item the PDF scenario fixes: the amount went into the date column on the first try.
     static let healedItemID = "INV-902"
@@ -415,7 +434,7 @@ final class TeachEtiModel {
     var whyOpen = false
     /// The pill belongs to Teach Eti right now: its clicks come here, not to the mail or table routine.
     private(set) var ownsPill = false
-    /// Spoken improvements and corrections for this routine, oldest first ("skip rows under €100").
+    /// Spoken notes on a preview, oldest first ("skip rows under €100"). Saved as notes, not applied to anything.
     /// Shown as note chips on the card; kept when the pill leaves, cleared by a new recording.
     var refinements: [String] = []
     /// The mic is on because the person clicked it.
@@ -480,8 +499,6 @@ final class TeachEtiModel {
     /// PipCore's on-device speech (MacVoice). Made on the first mic click only; never listens by itself.
     @ObservationIgnored private var speech: (any LocalVoice)?
 
-    /// A spoken improvement was saved. Maxi's backend reads it here and updates the blueprint.
-    @ObservationIgnored var onVoiceImprovement: ((String) -> Void)?
     /// Another routine holds the microphone right now (mail offer, table review): the click does nothing.
     @ObservationIgnored var micBusy: () -> Bool = { false }
 
@@ -489,9 +506,10 @@ final class TeachEtiModel {
 
     // MARK: Click-to-talk improvements (never automatic)
 
-    /// The mic chip is on the pill: a Teach Eti offer, or a review after the run.
+    /// The mic chip is on the pill: a preview's offer, or its review after the run. Never on a live
+    /// routine: a spoken note changes nothing there, so a mic would promise what Eti can't do.
     var voiceOffered: Bool {
-        guard ownsPill, !session.isRecording, confidence != nil else { return false }
+        guard preview, ownsPill, !session.isRecording, confidence != nil else { return false }
         if review == .idle { return script == nil && !waitingForRun }
         return true
     }
@@ -559,7 +577,6 @@ final class TeachEtiModel {
         voiceLevel = 0
         if !text.isEmpty {
             refinements.append(text)
-            if !preview { onVoiceImprovement?(text) }
         }
         redraw()
     }
@@ -882,6 +899,7 @@ final class TeachEtiModel {
         ownsPill = true
         var look = Self.reviewLook(review, routine: routine, confidence: confidence)
         look?.demo = preview
+        if preview { look?.text = review.sampleLine }
         present(look, nod: false)
     }
 
