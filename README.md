@@ -211,6 +211,16 @@ This paid off. Our first fix for nagging brought false nudges from 13 to 0, and 
 mistakes showed that the same fix had also cut the promises Eti catches from 33 to 14. We repaired it and turned the
 comparison into [Langfuse experiments](docs/langfuse-reference/when-to-speak.md).
 
+**Seen in Langfuse**, from test runs with fictional data:
+
+<p align="center"><img src="docs/readme/langfuse-dashboard.png" alt="Langfuse dashboard: paid replies left alone rose from 0 to 0.6, requests for an invoice copy from 0 to 1" width="100%"></p>
+
+After the first update, Eti stayed quiet on 3 of 5 "we already paid" replies. The dashboard showed the gap. Today it is 5 of 5.
+
+<p align="center"><img src="docs/readme/langfuse-trace.png" alt="Langfuse trace of a test run: a cell changes during the read-back, then a verified undo" width="80%"></p>
+
+In this run a cell changes while Eti is writing. Eti notices on the read-back, stops and undoes its row.
+
 | Version | Promises caught | False nudges | Only the 40 blind replies |
 |---|---:|---:|---|
 | Before the fix | 33/46 | 13/58 | 13/20 caught, 3/20 false |
