@@ -526,6 +526,8 @@ public struct TablePreview: Equatable, Sendable {
     }
 
     var routineTables: RoutineTables?
+    var routineSourceHeaders: [String]?
+    var routineCopy = false
     var manuallySkipped = 0
     public internal(set) var fromRoutine: String?
     public let destination: String
@@ -572,6 +574,7 @@ public struct TableRun: Equatable, Sendable {
     /// The ID in the row the person typed. Empty for a known process.
     public let example: String
     public var fromRoutine: String? { preview.fromRoutine }
+    public var isRoutineCopy: Bool { preview.routineCopy }
     /// The columns came from a known process or saved routine.
     public internal(set) var isKnown = false
     public internal(set) var needsClarification = false
@@ -668,16 +671,20 @@ public actor TableBatch {
         }
         let previous = original
         let sameInput = inputs == data
-        let discovered = discoverSavedKey ? savedRoutines?.preferredKey(source: data, target: base, fallback: requestedKey) : nil
-        let tables = RoutineTables(data, base, key: discovered ?? requestedKey)
-        let match = savedRoutines?.match(tables)
-        if current != nil, previous == base, sameInput, matched == match { return nil }
+        let match = savedRoutines?.match(source: data, target: base, key: requestedKey, discover: discoverSavedKey)
+        let tables = match?.saved?.tables ?? RoutineTables(data, base, key: requestedKey)
+        let unchanged = previous == base && sameInput && matched == match
+        if current != nil, unchanged { return nil }
         matched = match
         beforeRule = nil
         once = nil
         current = nil
         original = base
         inputs = data
+        if match?.ambiguous == true {
+            if !unchanged { nothingLeftSummary = "Several routines match. Show me one row." }
+            return nil
+        }
         guard dismissedOn != today(), let filters = filters(),
               let pattern = pattern(data, base, limit: filters.limit, names: filters.names) else { return nil }
         if mapping != nil {
@@ -699,6 +706,8 @@ public actor TableBatch {
         preview.key = key
         preview.limit = filters.limit
         preview.routineTables = tables
+        preview.routineSourceHeaders = data.headers
+        preview.routineCopy = matched?.isCopy == true
         preview.fromRoutine = matched?.saved?.name
         guard !preview.rows.isEmpty else {
             nothingLeftSummary = preview.skippedSummary
@@ -819,7 +828,7 @@ public actor TableBatch {
         guard let run = current, run.id == id, run.phase == .review, let original, let inputs else { return nil }
         let prior = beforeRule ?? run.preview
         beforeRule = nil
-        let match = savedRoutines?.match(RoutineTables(inputs, original, key: key))
+        let match = savedRoutines?.match(source: inputs, target: original, key: requestedKey, discover: discoverSavedKey)
         guard match?.saved?.id == matched?.saved?.id, matchesReview() else { stop(); return nil }
         matched = match
         guard let filters = filters(),
@@ -877,7 +886,7 @@ public actor TableBatch {
     public func approve(_ id: TableRun.ID, progress: @Sendable (TableRun) async -> Void = { _ in }) async -> TableRun? {
         guard var run = current, run.id == id, run.phase == .review, !run.needsClarification, changing != id,
               beforeRule == nil, var expected = original, let inputs,
-              matched == savedRoutines?.match(RoutineTables(inputs, expected, key: key)) else { return nil }
+              matched == savedRoutines?.match(source: inputs, target: expected, key: requestedKey, discover: discoverSavedKey) else { return nil }
         stopRequested = false
         before = run.preview.rows.indices.map { expected.rows.indices.contains(first + $0) ? expected.rows[first + $0] : [] }
         let clock = ContinuousClock.now

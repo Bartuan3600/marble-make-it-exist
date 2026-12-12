@@ -443,6 +443,7 @@ struct RoutineTables: Codable, Equatable, Sendable {
 
 public struct RoutineCandidate: Equatable, Sendable {
     let tables: RoutineTables
+    var sourceHeaders: [String]?
     public let columns: [TablePreview.Column]
     public var key: String { tables.key }
     public var sourceTable: String { tables.sourceTable }
@@ -456,6 +457,9 @@ public struct SavedRoutine: Codable, Equatable, Identifiable, Sendable {
     public fileprivate(set) var name: String
     public fileprivate(set) var columns: [TablePreview.Column]
     public fileprivate(set) var rules: [String]
+    fileprivate var sourceHeaders: [String]?
+    fileprivate var copiesEnabled: Bool?
+    public var allowsCopies: Bool { copiesEnabled ?? true }
     public var sourceTable: String { tables.sourceTable }
     public var table: String { tables.table }
     public var key: String { tables.key }
@@ -497,7 +501,7 @@ public extension TableRun {
               let tables = preview.routineTables, !preview.columns.isEmpty,
               preview.columns.count == preview.headers.count,
               preview.columns.contains(where: { $0.source == tables.key }) else { return nil }
-        return RoutineCandidate(tables: tables, columns: preview.columns)
+        return RoutineCandidate(tables: tables, sourceHeaders: preview.routineSourceHeaders, columns: preview.columns)
     }
 }
 
@@ -524,22 +528,47 @@ public final class SavedRoutineBook: @unchecked Sendable {
     struct Match: Equatable, Sendable {
         let saved: SavedRoutine?
         let rules: [String]
+        var isCopy = false
+        var ambiguous = false
     }
 
-    /// Only automatic discovery may replace its guessed ID column. Explicit keys are binding.
-    func preferredKey(source: TableState, target: TableState, fallback: String) -> String {
+    /// The watcher can discover a saved key. Other callers explicitly select a key.
+    /// Full path precedence keeps a different routine or its exclusions from leaking
+    /// into a workbook that already has a binding. Only an untouched copy may inherit.
+    func match(source: TableState, target: TableState, key: String, discover: Bool) -> Match {
         lock.withLock {
-            let choices = storage.items.filter { !$0.columns.isEmpty &&
-                $0.tables == RoutineTables(source, target, key: $0.key) }
-            return choices.count == 1 ? choices[0].key : fallback
+            let exact = storage.items.filter { item in
+                (discover || item.key == key) && item.tables == RoutineTables(source, target, key: item.key)
+            }
+            if let local = exact.first(where: { $0.key == key }) ?? exact.first {
+                return Match(saved: local.columns.isEmpty ? nil : local, rules: storage.everywhere + local.rules)
+            }
+            let none = Match(saved: nil, rules: storage.everywhere)
+            guard discover, source.documentID == target.documentID, source.sheet == target.sheet,
+                  target.documentID.lowercased().hasSuffix(".numbers"),
+                  !target.rows.isEmpty, target.rows.allSatisfy({ $0.allSatisfy(\.isEmpty) }) else { return none }
+            let copies = storage.items.filter { item in
+                item.allowsCopies && !item.columns.isEmpty && item.document != target.documentID &&
+                item.sourceDocument == item.document && item.document.lowercased().hasSuffix(".numbers") &&
+                item.sheet == target.sheet && item.sourceSheet == source.sheet &&
+                item.table == target.table && item.sourceTable == source.table &&
+                item.columns.map(\.destination) == target.headers &&
+                (item.sourceHeaders ?? item.columns.map(\.source)) == source.headers &&
+                source.headers.contains(item.key)
+            }
+            guard copies.count == 1, let copy = copies.first else {
+                return Match(saved: nil, rules: storage.everywhere, ambiguous: copies.count > 1)
+            }
+            return Match(saved: copy, rules: storage.everywhere + copy.rules, isCopy: true)
         }
     }
 
-    func match(_ tables: RoutineTables) -> Match {
-        lock.withLock {
-            let item = storage.items.first { $0.tables == tables }
-            return Match(saved: item?.columns.isEmpty == false ? item : nil,
-                         rules: storage.everywhere + (item?.rules ?? []))
+    @discardableResult
+    public func setCopies(_ id: String, allowed: Bool) -> Bool {
+        change { state in
+            guard let index = state.items.firstIndex(where: { $0.id == id && !$0.columns.isEmpty }) else { return false }
+            state.items[index].copiesEnabled = allowed
+            return true
         }
     }
 
@@ -566,7 +595,8 @@ public final class SavedRoutineBook: @unchecked Sendable {
             let old = state.items.first { $0.tables == candidate.tables }
             state.items.removeAll { $0.tables == candidate.tables }
             state.items.insert(SavedRoutine(id: old?.id ?? UUID().uuidString, tables: candidate.tables,
-                                            name: name, columns: candidate.columns, rules: old?.rules ?? []), at: 0)
+                                            name: name, columns: candidate.columns, rules: old?.rules ?? [],
+                                            sourceHeaders: candidate.sourceHeaders), at: 0)
             return true
         }
     }

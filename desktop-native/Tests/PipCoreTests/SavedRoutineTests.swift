@@ -332,4 +332,103 @@ final class SavedRoutineTests: XCTestCase {
         XCTAssertFalse(CellAmount.matches("€1,840.00", nil, "1840", 1840))
         XCTAssertFalse(CellAmount.matchesExample("€1,840.00", nil, "1840", 1840))
     }
+
+    func testFreshCopyOffersTheSameRoutineButNeverWritesWithoutApproval() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let book = SavedRoutineBook(url: file)
+        let log = table("Log", [invoices[0], blank, blank, blank])
+        let first = batch(book, log)
+        let prepared = await first.prepare()
+        let shown = try XCTUnwrap(prepared)
+        XCTAssertTrue(book.confirm("Always skip Acme", scope: .routine, for: shown))
+        let narrowed = await first.applyLimit(shown.id)
+        let done = await first.approve(try XCTUnwrap(narrowed).id)
+        XCTAssertTrue(book.save(try XCTUnwrap(done?.candidate), name: "Weekly invoices"))
+        let restarted = SavedRoutineBook(url: file)
+        let routine = try XCTUnwrap(restarted.all.first)
+        let fresh = "/tmp/Payables copy.numbers"
+        let source = Memory(TableState(documentID: fresh, sheet: "Work", table: "Invoices",
+                                       headers: headers, rows: invoices))
+        let target = Memory(TableState(documentID: fresh, sheet: "Work", table: "Log",
+                                       headers: headers, rows: Array(repeating: blank, count: 4)))
+        func watch() -> TableBatch {
+            TableBatch(table: target, source: source, key: "Invoice", savedRoutines: restarted,
+                       discoverSavedKey: true, today: { "today" })
+        }
+        let original = target.state
+        let passive = batch(restarted, target, source: source)
+        let explicit = await passive.observe()
+        XCTAssertNil(explicit)
+        let engine = watch()
+        let offered = await engine.observe()
+        let review = try XCTUnwrap(offered)
+        XCTAssertTrue(review.isRoutineCopy)
+        XCTAssertEqual(review.fromRoutine, routine.name)
+        XCTAssertEqual(review.skippedSummary, "1 skipped · Acme")
+        XCTAssertTrue(review.preview.destination.contains(fresh))
+        XCTAssertEqual(target.state, original)
+        XCTAssertTrue(restarted.setCopies(routine.id, allowed: false))
+        let revoked = await engine.approve(review.id)
+        XCTAssertNil(revoked)
+        let noCopy = await watch().observe()
+        XCTAssertNil(noCopy)
+        XCTAssertFalse(try XCTUnwrap(SavedRoutineBook(url: file).all.first).allowsCopies)
+        XCTAssertTrue(restarted.setCopies(routine.id, allowed: true))
+        let active = watch()
+        let newOffer = await active.observe()
+        let id = try XCTUnwrap(newOffer).id
+        let result = await active.approve(id)
+        XCTAssertEqual(result?.phase, .done)
+        XCTAssertEqual(target.state.rows, [invoices[0], invoices[2], invoices[3], blank])
+        let undo = await active.undo(id)
+        XCTAssertEqual(undo, .removed)
+        XCTAssertEqual(target.state, original)
+    }
+
+    func testCopyRefusesDifferentHeadersSheetsExistingDataAndAmbiguousNames() async throws {
+        let book = SavedRoutineBook(url: nil)
+        func make(_ file: String, _ target: Bool, sheet: String = "Work",
+                  columns: [String]? = nil, existing: Bool = false) -> Memory {
+            let rows = existing ? [invoices[0], blank, blank, blank] : [blank, blank, blank, blank]
+            return Memory(TableState(documentID: "/tmp/\(file).numbers", sheet: sheet,
+                                     table: target ? "Log" : "Invoices", headers: columns ?? headers,
+                                     rows: target ? rows : invoices))
+        }
+        func teach(_ file: String) async throws {
+            let first = batch(book, make(file, true, existing: true), source: make(file, false))
+            let prepared = await first.prepare()
+            let done = await first.approve(try XCTUnwrap(prepared).id)
+            XCTAssertTrue(book.save(try XCTUnwrap(done?.candidate), name: file))
+        }
+        func watch(_ from: Memory, _ to: Memory) -> TableBatch {
+            TableBatch(table: to, source: from, key: "Invoice", savedRoutines: book,
+                       discoverSavedKey: true, today: { "today" })
+        }
+        try await teach("First")
+        for (from, to) in [
+            (make("Next", false), make("Other", true)),
+            (make("Next", false, sheet: "Other"), make("Next", true, sheet: "Other")),
+            (make("Next", false, columns: headers.reversed()), make("Next", true)),
+            (make("Next", false), make("Next", true, columns: headers.reversed())),
+            (make("Next", false), make("Next", true, existing: true))
+        ] {
+            let invalid = await watch(from, to).observe()
+            XCTAssertNil(invalid)
+        }
+        try await teach("Second")
+        let ambiguous = watch(make("Next", false), make("Next", true))
+        let none = await ambiguous.observe()
+        let ask = await ambiguous.nothingLeftSummary
+        XCTAssertNil(none)
+        XCTAssertNotNil(ask)
+        let again = await ambiguous.observe()
+        let quiet = await ambiguous.nothingLeftSummary
+        XCTAssertNil(again)
+        XCTAssertNil(quiet)
+        let bound = watch(make("First", false), make("First", true))
+        let exact = await bound.observe()
+        XCTAssertEqual(exact?.fromRoutine, "First")
+        XCTAssertEqual(exact?.isRoutineCopy, false)
+    }
 }
