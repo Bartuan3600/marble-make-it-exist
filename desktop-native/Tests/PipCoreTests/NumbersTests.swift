@@ -74,6 +74,37 @@ final class NumbersTests: XCTestCase {
         }
     }
 
+    func testReminderTracksRealReviewAndLosesAuthorityOnChange() async throws {
+        var reminder = ReviewReminder<TableRun.ID>()
+        reminder.isEnabled = true
+        let now = ContinuousClock.now
+        for action in ["approve", "dismiss", "stop", "edit"] {
+            let t = table()
+            let batch = session(t)
+            let pending = await batch.prepare()
+            let id = try XCTUnwrap(pending?.id)
+            let waiting = await batch.pendingReviewID
+            XCTAssertEqual(waiting, id)
+            _ = reminder.update(waitingFor: waiting, away: true, now: now)
+            let visible = reminder.update(waitingFor: waiting, away: true, now: now + .seconds(45))
+            XCTAssertNotNil(visible)
+            XCTAssertTrue(t.writes.isEmpty)
+            switch action {
+            case "approve": await batch.approve(id)
+            case "dismiss": _ = await batch.dismiss(id)
+            case "stop": await batch.stop()
+            default:
+                t.state.rows[1][2] = "In progress"
+                _ = await batch.observe()
+            }
+            let after = await batch.pendingReviewID
+            XCTAssertNil(after)
+            XCTAssertNil(reminder.update(waitingFor: after, away: true, now: now + .seconds(46)))
+            XCTAssertNil(reminder.visible)
+            if action != "approve" { XCTAssertTrue(t.writes.isEmpty) }
+        }
+    }
+
     func testEveryColumnOrderAndRoundTrip() async throws {
         var count = 0
         for a in 0..<4 {

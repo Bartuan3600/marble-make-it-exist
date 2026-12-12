@@ -172,6 +172,9 @@ public actor TableBatch {
         self.key = key
     }
 
+    /// A reminder can only refer to the current unapproved review.
+    public var pendingReviewID: TableRun.ID? { current?.phase == .review ? current?.id : nil }
+
     public func observe() -> TableRun? { review(requireNewRow: true) }
 
     /// Manual review of the most recently filled row, when explicitly requested.

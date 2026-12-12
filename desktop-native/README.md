@@ -43,6 +43,15 @@ the selected, saved foreground document on macOS. It accepts a single header row
 no footer or formulas, text body cells and up to 512 cells. The file trial does
 not exercise Apple Events, live user input or the app interface.
 
+## Return to a waiting review
+
+The optional `ReviewReminder` starts off. Pass `await batch.pendingReviewID` and
+the current away and pause flags to `update` on each change and timer tick.
+It can nudge once after 45 seconds away. Snooze requests another check in five
+minutes. A review expires for nudges after 30 minutes. Dismissal leaves the
+work untouched. This measures absence from a review, not distraction or time in
+other apps. The host supplies presence and decides how to present the notice.
+
 ## Run on a recording Mac
 
 1. Use a test account with an empty default Reminders list and only the fictional
