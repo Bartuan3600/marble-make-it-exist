@@ -54,7 +54,10 @@ final class PillController {
     /// saved, and the question no longer holds the keys. The pointer on the pill pauses it; a name
     /// being said starts it again.
     static let saveSeconds = 10.0
-    private var saveAsked: RoutinePromptLook?
+    private var saveAsked: String?
+    /// The result stands alone this long before the pill asks to save it.
+    static let saveQuestionWait = 2.5
+    private var saveRun = 0
     private var saveLeft = saveSeconds
     private var saveTick = Date()
 
@@ -77,6 +80,19 @@ final class PillController {
                     DispatchQueue.main.asyncAfter(deadline: .now() + Self.cardRestSeconds) { [weak self] in
                         guard let self, run == self.restRun, self.scene.face?.dismissable == true else { return }
                         self.scene.resultRested = true
+                    }
+                }
+            }
+            if (face.saveRoutineName != nil) != (scene.face?.saveRoutineName != nil) {
+                // A run with something to save just finished (or the question was answered). The
+                // result stands alone first; then the same pill asks. One question at a time.
+                saveRun += 1
+                scene.saveQuestionDue = false
+                if face.saveRoutineName != nil {
+                    let run = saveRun
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Self.saveQuestionWait) { [weak self] in
+                        guard let self, run == self.saveRun, self.scene.face?.saveRoutineName != nil else { return }
+                        self.scene.saveQuestionDue = true
                     }
                 }
             }
@@ -162,6 +178,8 @@ final class PillController {
         scene.face = nil
         scene.hovering = false
         scene.resultRested = false
+        scene.saveQuestionDue = false
+        saveRun += 1
         restRun += 1
         scene.slowSink = false
     }
@@ -225,10 +243,11 @@ final class PillController {
     private func countSaveQuestion() {
         let now = Date()
         defer { saveTick = now }
-        guard scene.pillOpen, let asked = scene.face?.prompt, case .save = asked else {
+        guard scene.pillOpen, scene.asksSave, let name = scene.face?.saveRoutineName else {
             saveAsked = nil
             return
         }
+        let asked = name + "\n" + (scene.face?.heardWords ?? "")
         if asked != saveAsked {
             // A new question, or the words of a name are coming in: the full time again.
             saveAsked = asked

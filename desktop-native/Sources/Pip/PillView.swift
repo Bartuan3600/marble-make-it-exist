@@ -43,6 +43,12 @@ final class PillScene {
         if face.dismissable { return resultRested }
         return !(face.valuesChanged || face.voice?.intent == .narrow)
     }
+    /// A finished run shows its result first; the save question comes a moment later, on the same
+    /// pill. True once that moment is over (PillController counts it).
+    var saveQuestionDue = false
+    /// The pill asks "Save as …?" right now: one line, one Save button. Before that, and after the
+    /// answer, the yes key is not a Save.
+    var asksSave: Bool { saveQuestionDue && face?.saveRoutineName != nil && face?.pendingRule == nil }
     /// Counts up for every treat (Treat.swift).
     var treats = 0
     /// A click on Eti's head while a finished routine is on the pill.
@@ -225,7 +231,7 @@ struct PillRootView: View {
                 PillLabel(face: face, scene: scene, strong: contrast == .increased)
                     .fixedSize()
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
-                    .id(Self.labelID(face))
+                    .id(Self.labelID(face) + (scene.asksSave ? "?" : ""))
                     .transition(.opacity)
                     .opacity(open ? 1 : 0)
             }
@@ -330,6 +336,39 @@ struct PillLabel: View {
                 // Teach Eti records: the apps in use and the Done chip instead of a key.
                 TeachPillAccessory(teach: teach, strong: strong, onDone: scene.onTeachDone)
                     .transition(.opacity)
+            } else if scene.asksSave {
+                // One question, one button. Not now is the ×, Esc, or no answer; Undo and the ×
+                // come under the pointer.
+                Button(action: scene.onSaveRoutine) {
+                    Text("Save")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(ink)
+                        .padding(.horizontal, 12)
+                        .frame(height: 24)
+                        .modifier(Chip(strong: strong))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Save routine")
+                .accessibilityHint("\(PillKey.yes.spoken) saves. Escape keeps the rows without saving a routine.")
+                if !compact {
+                    if face.accessory == .undo {
+                        Button(action: scene.onUndo) {
+                            Text("Undo")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Theme.quietInk)
+                                .padding(.horizontal, 4)
+                                .frame(height: 24)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .transition(.opacity)
+                    }
+                    closeButton
+                        .padding(.leading, -6)
+                        .transition(.opacity)
+                        .accessibilityLabel("Not now")
+                }
             } else {
             switch face.accessory {
             case .none:
@@ -441,14 +480,18 @@ struct PillLabel: View {
     private var line: some View {
         var shown = face.text
         if case .eti(let words) = face.line { shown = words }
+        // The save question takes the result's line, unless Eti is answering something just said.
+        let asks = scene.asksSave && face.says == nil && face.voice?.intent == nil
+        if asks, let name = face.saveRoutineName { shown = "Save as “\(name)”?" }
         return Text(shown)
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(ink)
             .lineLimit(1)
+            .truncationMode(asks ? .middle : .tail)
             .monospacedDigit()
             .contentTransition(reduceMotion ? .opacity : .numericText())
             .animation(reduceMotion ? Theme.fade : .snappy(duration: 0.35), value: shown)
-            .frame(maxWidth: face.teach != nil ? 176 : (face.says != nil ? 300 : (face.voice != nil ? 210 : (face.confidence != nil ? 280 : nil))),
+            .frame(maxWidth: face.teach != nil ? 176 : (asks ? 330 : face.says != nil ? 300 : (face.voice != nil ? 210 : (face.confidence != nil ? 280 : nil))),
                    alignment: .leading)
             .accessibilityAddTraits(face.clickAccepts ? .isButton : [])
             .accessibilityHint(face.clickAccepts ? "\(PillKey.yes.spoken) says yes." : "")

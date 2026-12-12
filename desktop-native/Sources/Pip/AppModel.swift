@@ -350,7 +350,13 @@ final class AppModel {
                 return
             case .table:
                 switch key {
-                case .yes: if self.tableRoutine.takesTreat { self.reward() } else { self.tableRoutine.accept() }
+                case .yes:
+                    // A finished run: the yes key is a treat, until the pill asks "Save as …?". From
+                    // then on it is the Save button. Never a save before the question is on screen.
+                    if TableRoutine.yesKeyIsTreat(takesTreat: self.tableRoutine.takesTreat,
+                                                  saveWaits: self.tableRoutine.candidate != nil,
+                                                  asked: self.pill.scene.asksSave) { self.reward() }
+                    else { self.tableRoutine.accept() }
                 case .waveOff:
                     if self.tableRoutine.isTalking { self.tableRoutine.talk(.cancel) }
                     else if self.tableRoutine.candidate != nil { self.tableRoutine.declineSave() }   // the save card: Not now

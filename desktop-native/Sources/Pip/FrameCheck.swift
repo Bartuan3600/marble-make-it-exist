@@ -84,13 +84,23 @@ enum FrameCheck {
                                demo: false, routine: workingRows)
 
         // Left: at rest. Right: the same look under the pointer.
-        let shown: [(String, PillLook)] = [("Offer", looks[0]), ("Working", working), ("Words heard", talking),
-                                           ("Save question", save), ("Result", done), ("Stopped", failed)]
-        func cell(_ face: PillLook, hovering: Bool) -> some View {
+        // After a run: the result alone, then the one question on the same pill, then the result again.
+        var longName = save
+        longName.saveRoutineName = "Invoices to Invoice Log by Invoice ID"
+        save.dismissable = true
+        longName.dismissable = true
+        naming.dismissable = true
+        let shown: [(String, PillLook, Bool)] = [
+            ("Offer", looks[0], false), ("Working", working, false), ("Words heard", talking, false),
+            ("Run finished · first 2.5 s", save, false), ("Then the one question", save, true),
+            ("A long name", longName, true), ("A name is said", naming, true),
+            ("Answered · result", done, false), ("Stopped", failed, false)]
+        func cell(_ face: PillLook, asks: Bool, hovering: Bool) -> some View {
             let scene = PillScene()
             scene.face = face
             scene.hovering = hovering
             scene.resultRested = true
+            scene.saveQuestionDue = asks
             return HStack(alignment: .bottom, spacing: PillMetrics.gap) {
                 DogHead(state: face.dog, awake: false, solid: true, contrast: false, scale: PillMetrics.dogScale)
                     .offset(y: PillMetrics.dogRest)
@@ -110,21 +120,21 @@ enum FrameCheck {
                 .padding(.bottom, PillMetrics.pillLift)
             }
             .padding(.leading, PillMetrics.dogLeft)
-            .frame(width: 400, height: 250, alignment: .bottomLeading)
+            .frame(width: 460, height: 230, alignment: .bottomLeading)
             .clipped()                         // the screen's bottom edge cuts the chin
             .background(Color(white: 0.86))
         }
         let strip = VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Text("At rest").frame(width: 400, alignment: .leading)
-                Text("Under the pointer").frame(width: 400, alignment: .leading)
+                Text("At rest").frame(width: 460, alignment: .leading)
+                Text("Under the pointer").frame(width: 460, alignment: .leading)
             }
             .font(.system(size: 13, weight: .semibold))
             ForEach(Array(shown.enumerated()), id: \.offset) { _, state in
                 HStack(spacing: 10) {
-                    cell(state.1, hovering: false)
+                    cell(state.1, asks: state.2, hovering: false)
                         .overlay(alignment: .topLeading) { Text(state.0).font(.system(size: 11)).padding(6) }
-                    cell(state.1, hovering: true)
+                    cell(state.1, asks: state.2, hovering: true)
                 }
             }
         }

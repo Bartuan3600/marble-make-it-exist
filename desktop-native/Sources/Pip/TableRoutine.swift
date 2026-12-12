@@ -172,6 +172,12 @@ final class TableRoutine {
     /// A finished run is on the pill and nothing is asked: the yes key is a treat for Eti (Treat.swift).
     /// Never while "Save as a routine?" is up: there the yes key saves.
     var takesTreat: Bool { stage == .result && candidate == nil && run?.face.mood == .done }
+    /// What the yes key is on a finished run. `saveWaits`: there is something to save; `asked`: the
+    /// pill shows the question. With the question up it is always Save, never a treat.
+    static func yesKeyIsTreat(takesTreat: Bool, saveWaits: Bool, asked: Bool) -> Bool {
+        if saveWaits { return !asked }
+        return takesTreat
+    }
     /// Eti heard praise while the microphone was on anyway. UI only.
     var onPraise: () -> Void = {}
     /// The talk key or the chip is held: the wave-off key then forgets the words instead.
@@ -717,11 +723,44 @@ final class TableRoutine {
         leaveResultLater()
     }
 
+    /// A name the book will take: `name` itself, or with the next free number after it when a saved
+    /// routine has it (two documents with the same table names suggest the same name). nil: no such name.
+    static func freeName(_ name: String, in book: SavedRoutineBook) -> String? {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 80 else { return nil }
+        let taken = Set(book.all.map { $0.name.lowercased() })
+        guard taken.contains(name.lowercased()) else { return name }
+        for number in 2...99 {
+            let next = String(name.prefix(80 - " \(number)".count)) + " \(number)"
+            if !taken.contains(next.lowercased()) { return next }
+        }
+        return nil
+    }
+
     /// Stays on the verified result so saving (or declining) never takes Undo away.
     func saveRoutine(named name: String? = nil) {
         guard stage == .result, let candidate, let savedRoutines else { return }
         let chosen = name ?? suggestedName ?? candidate.suggestedName
         guard savedRoutines.save(candidate, name: chosen) else {
+            if Self.freeName(chosen, in: savedRoutines) == chosen {
+                // The name is fine and free, so the book said no for the other reason it has: this
+                // work is saved already. No name can change that: the question ends, the rows stay.
+                self.candidate = nil
+                suggestedName = nil
+                input?.show(nil)
+                voice = nil
+                let note = "This is already a saved routine."
+                routineNotice = note
+                publish()
+                leaveResultLater()
+                Task {
+                    try? await Task.sleep(for: .seconds(Self.noteSeconds))
+                    guard self.stage == .result, self.routineNotice == note else { return }
+                    self.routineNotice = nil
+                    self.publish()
+                }
+                return
+            }
             routineNotice = "Could not save. Try another short name."
             publish()
             listenAgain()
@@ -856,6 +895,12 @@ final class TableRoutine {
         stage = .result
         candidate = savedRoutines != nil && result.preview.destination.lowercased().contains(".numbers › ")
             ? result.candidate : nil
+        // The yes key and the Save button save under the name on the card. A name that is taken
+        // can never be saved, so the card never suggests one.
+        if let candidate, let savedRoutines, let free = Self.freeName(candidate.suggestedName, in: savedRoutines),
+           free != candidate.suggestedName {
+            suggestedName = free
+        }
         understood = nil
         if result.phase == .done, let process { onAnswer(process, .yes) }
         publish(nod: nodNext)

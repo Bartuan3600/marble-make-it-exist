@@ -63,8 +63,10 @@ extension PillLook {
             }
             return .rule(rule, scope: fromRoutine.map { "for \($0)" } ?? "for this table", heard: heardWords)
         }
-        if let name = saveRoutineName {
-            return .save(name: name, canSay: voice?.micAvailable == true, heard: heardWords)
+        // "Save as …?" is asked on the pill itself, one question at a time (Kai, 12 Dec): no card
+        // for it. Only a name being said gets the small card, as any heard words do.
+        if saveRoutineName != nil {
+            return heardWords.map { .heard($0, understood: understood) }
         }
         if let savedLine { return .saved(savedLine) }
         // A plain offer: the words stand on their own small card, in place of the item card.

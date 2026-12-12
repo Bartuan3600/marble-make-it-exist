@@ -271,4 +271,49 @@ final class VoiceRoutineTests: XCTestCase {
         XCTAssertNil(controller.reviewID)
         XCTAssertEqual(log.snapshot.rows[3], ["", "", ""])
     }
+
+    /// While "Save as …?" is up, the yes key saves (never a treat), also when another document's
+    /// routine already has the name Eti would suggest. The treat is the yes key's job only after that.
+    func testYesKeySavesWhileSaveCardIsUpEvenWhenTheSuggestedNameIsTaken() async throws {
+        let book = SavedRoutineBook(url: nil)
+        let invoices = [["INV-1", "Birch", "100"], ["INV-2", "Acme", "200"]]
+        func elsewhere(_ name: String, _ rows: [[String]]) -> MemoryTable {
+            MemoryTable(TableState(documentID: "/Demo/Other.numbers", sheet: "Invoices", table: name,
+                                   headers: ["Invoice", "Vendor", "Amount"], rows: rows))
+        }
+        let oldLog = elsewhere("Log", Array(repeating: ["", "", ""], count: 3))
+        oldLog.type(row: 0, invoices[0])
+        let seed = TableBatch(table: oldLog, source: elsewhere("Inbox", invoices), key: "Invoice", savedRoutines: book)
+        let prepared = await seed.prepare()
+        let completed = await seed.approve(try XCTUnwrap(prepared).id)
+        let taken = try XCTUnwrap(completed?.candidate)
+        XCTAssertTrue(book.save(taken, name: taken.suggestedName))
+
+        let controller = TableRoutine()
+        controller.savedRoutines = book
+        controller.bringFront = { true }
+        var shown: PillLook?
+        controller.onChange = { look, _ in shown = look }
+        let log = table("Log", Array(repeating: ["", "", ""], count: 3))
+        let batch = TableBatch(table: log, source: table("Inbox", invoices), key: "Invoice", savedRoutines: book)
+        _ = await batch.observe()
+        log.type(row: 0, invoices[0])
+        let first = await batch.observe()
+        controller.offer(try XCTUnwrap(first), from: batch)
+        controller.accept()
+        try await waitFor { controller.candidate != nil }
+        XCTAssertFalse(controller.takesTreat)
+        XCTAssertEqual(shown?.saveRoutineName, taken.suggestedName + " 2")
+        // The yes key: a treat only until the pill asks. With the question up it is Save.
+        XCTAssertTrue(TableRoutine.yesKeyIsTreat(takesTreat: controller.takesTreat, saveWaits: true, asked: false))
+        XCTAssertFalse(TableRoutine.yesKeyIsTreat(takesTreat: controller.takesTreat, saveWaits: true, asked: true))
+        XCTAssertFalse(TableRoutine.yesKeyIsTreat(takesTreat: true, saveWaits: true, asked: true))
+        // No card for the question: it is on the pill. Nothing heard, so no card at all.
+        XCTAssertNil(shown?.prompt)
+        controller.accept()                              // the yes key
+        XCTAssertNil(controller.candidate)
+        XCTAssertEqual(book.all.map(\.name), [taken.suggestedName + " 2", taken.suggestedName])
+        XCTAssertEqual(controller.stage, .result)
+        XCTAssertTrue(controller.takesTreat)
+    }
 }
