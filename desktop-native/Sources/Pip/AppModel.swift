@@ -997,6 +997,7 @@ final class AppModel {
         runBook = TableRunBook(url: paths.tableRuns)
         ruleBook = RuleBook(url: paths.rules)
         routineBook = RoutineBook(url: paths.learnedRoutines)
+        habitBook = HabitBook(url: paths.habits)
         ownRuleBook = OwnRuleBook(url: paths.ownRules)
         let rules = ruleBook
         tableRoutine.keepLimit = { rules.keep($0) }
@@ -1005,6 +1006,7 @@ final class AppModel {
         tableRuns = runBook.all
         rule = ruleBook.rule
         learnedRoutines = routineBook.all
+        showHabits()
         ownRules = ownRuleBook.all
         switchTables(to: demo ? nil : DocumentSource.current(CommandLine.arguments))
         refreshReceipts()
@@ -1030,9 +1032,7 @@ final class AppModel {
     func openStage() { syncTables() }
     func sayYes() { tableRoutine.accept() }
     /// The middle of a button on the pill, counted from the top left of the first screen. nil: no pill.
-    func place(of button: LiveDemo.PillButton) -> CGPoint? { pill.place(fromRight: button == .yes ? 72 : 38) }
-    /// Eti looks at the tables and waits for an example row.
-    var canLearn: Bool { tables?.canLearn == true }
+    func place(of button: LiveDemo.PillButton) -> CGPoint? { pill.place(ofYes: button == .yes) }
 
     // MARK: The window: the run's story, first start, routines, login item
 

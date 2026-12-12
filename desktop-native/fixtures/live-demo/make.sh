@@ -1,7 +1,8 @@
 #!/bin/sh
-# Remakes the two logs of the live demo, with made-up past rows. Needs Numbers and Automation permission.
+# Remakes the three logs of the live demo, with made-up past rows. Needs Numbers and Automation permission.
 #   sh desktop-native/fixtures/live-demo/make.sh
 # The history Eti shows in the demo (table-runs.json, learned-routines.json, own-rules.json) names the same rows.
+# habits.json is what the real learning code keeps after those Goods in rows: ETC_WRITE_DEMO_HABITS=1 swift test --filter LiveDemo
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 osascript -l JavaScript - "$here" <<'END'
@@ -16,6 +17,12 @@ function run(argv) {
         'Invoice log': [['Invoice', 'Supplier', 'Date', 'Amount'],
             ['INV-287', 'Papierhaus Quendel', '2026-10-06', '€142.80'], ['INV-291', 'Studio Farnkraut', '2026-10-19', '€357.00'],
             ['INV-294', 'Papierhaus Quendel', '2026-11-04', '€98.20'], ['INV-298', 'Studio Farnkraut', '2026-11-18', '€357.00']],
+        'Goods in': [['Note', 'From', 'Delivered', 'Order'],
+            ['DN-181', 'Birch Logistics', '2026-10-05', 'PO-820'],
+            ['DN-185', 'Elm Freight', '2026-10-12', 'PO-832'],
+            ['DN-189', 'Fern Cargo', '2026-10-19', 'PO-844'],
+            ['DN-193', 'Ochre Haulage', '2026-10-26', 'PO-856'],
+            ['DN-197', 'Elm Freight', '2026-11-02', 'PO-868']],
     }
     for (const name in logs) {
         const rows = logs[name]

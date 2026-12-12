@@ -44,6 +44,37 @@ final class HabitTests: XCTestCase {
         return (book, habit)
     }
 
+    // MARK: The live demo
+
+    /// The demo's past is what the real code keeps after five notes typed on five Mondays. It must make the offer
+    /// at once for the bundled PDF. ETC_WRITE_DEMO_HABITS=1 writes the file again.
+    func testLiveDemoPastMakesTheOffer() throws {
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("fixtures")
+        let saved = fixtures.appendingPathComponent("live-demo/habits.json")
+        let headers = ["Note", "From", "Delivered", "Order"]
+        if ProcessInfo.processInfo.environment["ETC_WRITE_DEMO_HABITS"] != nil {
+            try? FileManager.default.removeItem(at: saved)
+            let book = HabitBook(url: saved), senders = ["Birch Logistics", "Elm Freight", "Fern Cargo", "Ochre Haulage", "Elm Freight"]
+            let days = ["5 October", "12 October", "19 October", "26 October", "2 November"]
+            let iso = ["2026-10-05", "2026-10-12", "2026-10-19", "2026-10-26", "2026-11-02"]
+            for n in 0..<5 {
+                let text = "\(senders[n])\nDelivery note\nDelivery note no.: DN-\(181 + n * 4)\nSender: \(senders[n])\nDelivery date: \(days[n]) 2026\nOrder no.: PO-\(820 + n * 12)\nPlease check the goods on arrival. Fictional sample."
+                XCTAssertNotEqual(book.learn(row: 0, of: table([["DN-\(181 + n * 4)", senders[n], iso[n], "PO-\(820 + n * 12)"]], headers),
+                                             from: [(file("past-\(n)"), text)], at: try XCTUnwrap(ISO8601DateFormatter().date(from: iso[n] + "T09:00:00Z"))), .nothing)
+            }
+        }
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        try FileManager.default.copyItem(at: saved, to: copy)
+        defer { try? FileManager.default.removeItem(at: copy) }
+        let book = HabitBook(url: copy)
+        let pdf = fixtures.appendingPathComponent("delivery-notes/DN-201 Birch Logistics.pdf")
+        let text = try XCTUnwrap(OpenedPDF.text(of: XCTUnwrap(OpenedPDF.Version(of: pdf))))
+        let found = try XCTUnwrap(book.recognise(signals(text, table([], headers), at: monday), table: headers, now: monday))
+        XCTAssertEqual(found.match.reasons.first, "You did this on 5 days, mostly on Mondays")
+        XCTAssertTrue(found.match.process.canFinish)
+    }
+
     // MARK: Learning
 
     func testTwoRowsTeachAKindOfWorkEtiCouldNotFinish() throws {

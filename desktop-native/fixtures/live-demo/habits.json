@@ -1,0 +1,73 @@
+{
+  "habits" : [
+    {
+      "approvals" : 0,
+      "days" : [
+        "2026-10-05",
+        "2026-10-12",
+        "2026-10-19",
+        "2026-10-26",
+        "2026-11-02"
+      ],
+      "documents" : [
+        "YygAbl6\/pCGqbNro",
+        "+wqeMpuiPWmwVtcY",
+        "rT5miC+Ahcq13g3g",
+        "Y6VJlJWI6vDWTjFJ",
+        "38NJtI5kiGOdVVR1"
+      ],
+      "examples" : [
+
+      ],
+      "fields" : [
+        {
+          "header" : "Note",
+          "isKey" : true,
+          "kind" : "key",
+          "labels" : [
+            "Delivery note no."
+          ]
+        },
+        {
+          "header" : "From",
+          "isKey" : false,
+          "kind" : "name",
+          "labels" : [
+            "Sender"
+          ]
+        },
+        {
+          "header" : "Delivered",
+          "isKey" : false,
+          "kind" : "day",
+          "labels" : [
+            "Delivery date"
+          ]
+        },
+        {
+          "header" : "Order",
+          "isKey" : false,
+          "kind" : "name",
+          "labels" : [
+            "Order no."
+          ]
+        }
+      ],
+      "headers" : [
+        "Note",
+        "From",
+        "Delivered",
+        "Order"
+      ],
+      "id" : "F265AB13-CA36-4717-AEBE-83405F1A76CC",
+      "isOn" : true,
+      "lastAt" : "2026-11-02T09:00:00Z",
+      "refusals" : 0,
+      "table" : "Goods in",
+      "title" : "Delivery note",
+      "undone" : false
+    }
+  ],
+  "isOn" : true,
+  "salt" : "j2b7NCH6lrCCtKAF3I5QHzmIR2E5DPWgrMlO7aJV\/Ns="
+}

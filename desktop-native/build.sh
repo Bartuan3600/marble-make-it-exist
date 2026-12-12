@@ -29,11 +29,11 @@ cp "$here"/Resources/logos/*.png "$app/Contents/Resources/logos/"
 
 # Fictional PDFs, logs with past rows and a made-up history for the hidden live demo (LiveDemo.swift).
 demo="$app/Contents/Resources/live-demo"
-mkdir -p "$demo/statements" "$demo/invoices"
+mkdir -p "$demo/statements" "$demo/invoices" "$demo/delivery-notes"
 cp "$here"/fixtures/statements/*.pdf "$demo/statements/"
 cp "$here"/fixtures/statements/invoices/*.pdf "$demo/invoices/"
 cp "$here"/fixtures/live-demo/*.numbers "$here"/fixtures/live-demo/*.json "$demo/"
-cp "$here/fixtures/Payables (sample).numbers" "$demo/Payables.numbers"
+cp "$here"/fixtures/delivery-notes/*.pdf "$demo/delivery-notes/"
 
 sh "$here/engine.sh" "$app/Contents/Resources"
 

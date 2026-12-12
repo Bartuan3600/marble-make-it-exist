@@ -14,7 +14,7 @@ import SwiftUI
 @Observable
 final class LiveDemo {
     enum Scene: Int, CaseIterable, Identifiable {
-        case statements = 1, invoices, rule, say, party, teach, learn
+        case statements = 1, invoices, habit, rule, say, party, teach
 
         var id: Int { rawValue }
         var key: String { "⌃⌥\(rawValue)" }
@@ -122,10 +122,8 @@ final class LiveDemo {
 
     // MARK: One key for everything
 
-    /// The film's order. `learn` is the encore: only its own key plays it.
-    private static let film: [Scene] = [.statements, .invoices, .rule, .say, .party, .teach]
     /// Scenes whose yes belongs to the show. In the others the offer itself is the point.
-    private static let answered: Set<Scene> = [.statements, .say, .learn]
+    private static let answered: Set<Scene> = [.statements, .habit, .say]
 
     /// Does what comes next: the words a scene waits for, the yes, the Undo of the first scene, or the next scene.
     /// It looks at what is on the screen, so it fits whatever the presenter did by hand or by voice in between.
@@ -142,9 +140,8 @@ final class LiveDemo {
                 return point(at: .yes) { model.teach.accept() }
             }
         }
-        let at = scene.flatMap(Self.film.firstIndex(of:)) ?? (scene == .learn ? Self.film.count : -1)
-        guard at + 1 < Self.film.count else { status = "That was the last scene. ⌃⌥0 starts over."; return }
-        play(Self.film[at + 1])
+        guard let following = Scene(rawValue: (scene?.rawValue ?? 0) + 1) else { status = "That was the last scene. ⌃⌥0 starts over."; return }
+        play(following)
     }
 
     /// This scene once more, from its beginning.
@@ -177,15 +174,6 @@ final class LiveDemo {
                 wantsWords = false
                 _ = model.addRule(Self.spokenRule)
                 status = "Rule given. Say yes with \(PillKey.yes.label)."
-                return
-            case .learn where !model.isAsking:
-                wantsWords = false
-                status = "Typing your example row"
-                run { [weak self] in
-                    await DemoStage.typeExample()
-                    guard let self, await self.wait(12, until: { model.isAsking }) else { self?.fail("No offer came. Press \(next.key) again."); return }
-                    self.status = "Eti learned from your row. Say yes with \(PillKey.yes.label)."
-                }
                 return
             case .say where !model.isAsking:
                 wantsWords = false
@@ -235,19 +223,8 @@ final class LiveDemo {
             status = "Teach Eti preview, made-up steps. Say that it comes next."
             return
         }
-        if scene == .learn {
-            guard let book = DemoFiles.newTake(scene) else { return fail("The demo files could not be copied.") }
-            guard await DemoStage.open(book.log, in: NumbersApp.id, .table) else { return fail("Numbers did not open the table.") }
-            model.openStage()
-            guard await wait(15, until: { model.canLearn }) else { return fail("Eti did not find the two tables. Press \(scene.key) again.") }
-            try? await Task.sleep(for: .seconds(2))       // what is there already is not an example
-            guard !Task.isCancelled else { return }
-            wantsWords = true
-            status = "Type INV-204, Alder Studio, €1,840.00 into row 2 of Invoice Log. Or press \(scene.key) again."
-            return
-        }
         guard let files = DemoFiles.newTake(scene) else { return fail("The demo files could not be copied.") }
-        model.useDemoTable(files.log.path, for: files.process)
+        if let process = files.process { model.useDemoTable(files.log.path, for: process) }
 
         // Telling Eti opens the table by itself. In every other scene the person has it open already.
         if scene != .say {
@@ -318,11 +295,11 @@ extension LiveDemo.Scene {
         switch self {
         case .statements: return "It recognises the work, one yes, across apps"
         case .invoices: return "Other work, too"
+        case .habit: return "It learns from what you do"
         case .rule: return "Your rules"
         case .say: return "Just say it"
         case .party: return "The office party: Eti stays quiet"
         case .teach: return "Coming next: Teach Eti"
-        case .learn: return "Not in the film: it learns from one row"
         }
     }
 
@@ -334,11 +311,11 @@ extension LiveDemo.Scene {
             return "A commission statement, then the log. Show why with \(PillKey.why.label), say yes with \(yes). Four rows, then the mail. "
                 + "\(stop) stops between rows. Undo is on the pill for 30 seconds."
         case .invoices: return "A supplier invoice, then its own log. Same plan, two rows."
+        case .habit: return "A delivery note. Nobody built this in: Eti learned it from rows typed by hand. The card says on how many days. Five rows."
         case .rule: return "Hold the talk key during the offer: “\(LiveDemo.spokenRule)”. Two of the four rows stay with you. Or press \(key) again."
         case .say: return "Only the statement is open. Hold the talk key: “\(LiveDemo.spokenWork)”. Eti opens the log itself. Or press \(key) again."
         case .party: return "This PDF mentions commission twice. No offer comes."
         case .teach: return "Opens Home and plays the preview with made-up steps."
-        case .learn: return "Type the first invoice into the empty log yourself, or press \(key) again. Eti reads how you did it and offers the other three."
         }
     }
 }
@@ -351,7 +328,8 @@ enum DemoFiles {
     struct Take {
         let document: URL
         let log: URL
-        let process: String
+        /// Known work whose table this is. nil: work that is not built in.
+        let process: String?
     }
 
     static let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Etc Live Demo", isDirectory: true)
@@ -363,10 +341,14 @@ enum DemoFiles {
 
     static func newTake(_ scene: LiveDemo.Scene) -> Take? {
         guard let source else { return nil }
-        let invoices = scene == .invoices
-        let folder = invoices ? "invoices" : "statements"
-        let log = scene == .learn ? "Payables.numbers" : invoices ? "Invoice log.numbers" : "Commission log.numbers"
-        let name = invoices ? "INV-301.pdf" : scene == .party ? "Office party notes.pdf" : "Nordlicht.pdf"
+        let folder: String, log: String, name: String
+        var process: String?
+        switch scene {
+        case .invoices: (folder, log, name, process) = ("invoices", "Invoice log.numbers", "INV-301.pdf", "supplier-invoices")
+        case .habit: (folder, log, name) = ("delivery-notes", "Goods in.numbers", "DN-201 Birch Logistics.pdf")
+        case .party: (folder, log, name) = ("statements", "Commission log.numbers", "Office party notes.pdf")
+        default: (folder, log, name, process) = ("statements", "Commission log.numbers", "Nordlicht.pdf", "commission-statements")
+        }
         let files = FileManager.default
         do {
             try files.createDirectory(at: root, withIntermediateDirectories: true)
@@ -379,21 +361,20 @@ enum DemoFiles {
             try files.createDirectory(at: take, withIntermediateDirectories: true)
             let copy = take.appendingPathComponent(log)
             try files.copyItem(at: source.appendingPathComponent(log), to: copy)
-            return Take(document: documents.appendingPathComponent(name), log: copy,
-                        process: invoices ? "supplier-invoices" : "commission-statements")
+            return Take(document: documents.appendingPathComponent(name), log: copy, process: process)
         } catch {
             Log.write("live demo: files, \(type(of: error))")
             return nil
         }
     }
 
-    /// Eti's made-up past: runs, taught routines and rules. Copied fresh, so each demo begins the same.
+    /// Eti's made-up past: runs, learned work, taught routines and rules. Copied fresh, so each demo begins the same.
     static func freshPast(in support: URL) -> AppPaths {
         let past = AppPaths(root: support.appendingPathComponent("live-demo", isDirectory: true))
         let files = FileManager.default
         try? files.removeItem(at: past.root)
         try? files.createDirectory(at: past.root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        for file in [past.tableRuns, past.learnedRoutines, past.ownRules] {
+        for file in [past.tableRuns, past.learnedRoutines, past.habits, past.ownRules] {
             guard let source else { break }
             try? files.copyItem(at: source.appendingPathComponent(file.lastPathComponent), to: file)
         }
@@ -405,7 +386,7 @@ enum DemoFiles {
     static func removeOldTakes() {
         guard NSWorkspace.shared.runningApplications.allSatisfy({ !NumbersApp.ids.contains($0.bundleIdentifier ?? "") }) else { return }
         for url in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        where url.lastPathComponent.hasPrefix("take-") || ["statements", "invoices"].contains(url.lastPathComponent) {
+        where url.lastPathComponent.hasPrefix("take-") || ["statements", "invoices", "delivery-notes"].contains(url.lastPathComponent) {
             try? FileManager.default.removeItem(at: url)
         }
     }
@@ -495,9 +476,6 @@ enum DemoStage {
         await tellNumbers(closeScript, mine)
     }
 
-    /// The presenter's one row, cell by cell, into the demo's own copy.
-    static func typeExample() async { await tellNumbers(typeScript, mine) }
-
     private static func tellNumbers(_ text: String, _ folder: String) async {
         let script = NumbersApp.script(text)
         await Task.detached {
@@ -521,19 +499,6 @@ enum DemoStage {
                 const file = all[i].file()
                 if (file && file.toString().startsWith(argv[0])) all[i].close({saving: 'yes'})
             } catch (e) {}
-        }
-    }
-    """#
-
-    private static let typeScript = #"""
-    function run(argv) {
-        const app = Application('com.apple.Numbers')
-        const doc = app.documents[0]
-        if (!doc.file().toString().startsWith(argv[0])) return
-        const row = doc.activeSheet().tables.byName('Invoice Log').rows[1]
-        for (const [i, value] of ['INV-204', 'Alder Studio', '€1,840.00'].entries()) {
-            row.cells[i].value = value
-            delay(0.7)
         }
     }
     """#
