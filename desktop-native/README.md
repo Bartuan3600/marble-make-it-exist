@@ -71,6 +71,9 @@ The adapter checks the stored number against its display. It stops on hidden
 rounding, unsupported formats or a currency mismatch. When both amounts are
 text, the example can use another locale if both show the same symbol and
 unambiguous amount. IDs and text read back after writing stay exact.
+For two tables on the same sheet, one Numbers request checks both tables,
+writes one row and reads back the result. Stop prevents the next row. Undo
+checks all owned rows before clearing any and verifies each removal.
 Run `node --test desktop-native/Tests/NumbersCells.mjs` from the repo root to
 exercise the automation script with simulated cells. Use a Mac for Apple Events.
 

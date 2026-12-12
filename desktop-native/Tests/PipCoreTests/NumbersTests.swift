@@ -57,6 +57,47 @@ final class NumbersTests: XCTestCase {
         XCTAssertThrowsError(try unchanged.replace(row: 3, expected: before, with: targetRow))
     }
 
+    func testNumbersMakesOneCheckedRequestPerRowAndCanStillStopBetweenRows() async throws {
+        let t = table()
+        let initial = t.state
+        let path = URL(fileURLWithPath: initial.documentID)
+        let records = TableState(documentID: path.path, sheet: initial.sheet, table: "Inbox",
+                                 headers: columns, rows: docs)
+        let inbox = try NumbersDocument(file: path, sheet: initial.sheet, table: records.table) { _ in
+            t.calls.append("source")
+            return try JSONEncoder().encode(records)
+        }
+        let log = try NumbersDocument(file: path, sheet: initial.sheet, table: initial.table) { data in
+            struct Request: Decodable {
+                let expected, source: TableState?
+                let row: Int?
+                let values: [String]?
+            }
+            let request = try JSONDecoder().decode(Request.self, from: data)
+            if let row = request.row, let values = request.values {
+                let clearing = values.allSatisfy(\.isEmpty)
+                XCTAssertEqual(request.source, clearing ? nil : records)
+                t.calls.append(clearing ? "undo" : "write")
+                try t.replace(row: row, expected: XCTUnwrap(request.expected), with: values)
+            } else { t.calls.append("destination") }
+            return try JSONEncoder().encode(t.state)
+        }
+        let batch = TableBatch(table: log, source: inbox, key: "Invoice")
+        let pending = await batch.prepare()
+        let run = try XCTUnwrap(pending)
+        t.calls = []
+        let result = await batch.approve(run.id) { progress in
+            if progress.preview.verifiedCount == 2 { await batch.stop(run.id) }
+        }
+        XCTAssertEqual(result?.phase, .stopped)
+        XCTAssertEqual(result?.preview.verifiedCount, 2)
+        XCTAssertEqual(t.calls, ["write", "write"])
+        let undo = await batch.undo(run.id)
+        XCTAssertEqual(undo, .removed)
+        XCTAssertEqual(t.calls, ["write", "write", "destination", "undo", "undo"])
+        XCTAssertEqual(t.state, initial)
+    }
+
     func testNumericExamplesRequireExactAmountAndCurrency() {
         for (text, display, value) in [
             ("€9,510.25", "9.510,25\u{a0}€", 9510.25),
@@ -715,6 +756,7 @@ final class NumbersTests: XCTestCase {
 private final class TestTable: TableWriter, @unchecked Sendable {
     var allowsVoiceApproval = true
     var isFront = true
+    var calls: [String] = []
     var state: TableState
     var writes: [Int] = []
     var corruptAt: Int?

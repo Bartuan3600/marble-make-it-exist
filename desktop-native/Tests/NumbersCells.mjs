@@ -16,7 +16,8 @@ function sheet(amount, blank = cell(null, 'automatic')) {
   const rows = cells.map(row => ({cells:row}))
   const table = {rows, name:()=>request.table, locked:()=>false, headerRowCount:()=>1,
     footerRowCount:()=>0, rowCount:()=>3, columnCount:()=>2}
-  const doc = {file:()=>request.path, activeSheet:()=>({name:()=>request.sheet,tables:{byName:()=>table}})}
+  const tables = new Map([[request.table,table]])
+  const doc = {file:()=>request.path, activeSheet:()=>({name:()=>request.sheet,tables:{byName:name=>tables.get(name)}})}
   const app = {running:()=>true,frontmost:()=>true,documents:[doc]}
   const writes = []
   cells[2] = cells[2].map((c,index) => new Proxy(c, {set(target,name,value) {
@@ -32,8 +33,48 @@ function sheet(amount, blank = cell(null, 'automatic')) {
     $:{NSFileHandle:{fileHandleWithStandardInput:{}},NSString:{alloc:{
       initWithDataEncoding:()=>JSON.stringify({...request,...update})}}}
   },{timeout:1000}))
-  return {read,writes,app,cells}
+  return {read,writes,app,cells,table,tables}
 }
+
+test('one row request checks the selected source and destination before any write',()=>{
+  for (const change of ['none','wrong sheet','different source value','formula','changed target']) {
+    const {read,writes,table,tables,cells}=sheet(cell(29,'currency','29,00 €'))
+    const expected=read()
+    const source={...expected,table:'Inbox'}
+    const rows=cells.map(row=>({cells:row.slice()}))
+    tables.set('Inbox',{...table,name:()=>'Inbox',rows})
+    if(change==='wrong sheet') source.sheet='Another sheet'
+    if(change==='different source value') rows[1].cells[1]=cell(29.001,'currency','29,00 €')
+    if(change==='formula') rows[1].cells[0]=cell('X1','text','X1','=A1')
+    if(change==='changed target') cells[2][1]=cell('user edit')
+    const write=()=>read({expected,source,row:3,values:['X2','€1,840.00']})
+    if(change==='none') assert.equal(write().rows[1][1],'€1,840.00')
+    else { assert.throws(write,change); assert.deepEqual(writes,[]) }
+  }
+})
+
+test('column reads preserve the same cell checks and handle missing collection support',()=>{
+  const {read,cells,table}=sheet(cell(1840,'currency','1.840,00 €'))
+  const expected=read()
+  let calls=0
+  table.columns=[0,1].map(i=>({cells:Object.fromEntries(
+    ['value','formula','format','formattedValue'].map(key=>[key,()=>{
+      ++calls
+      return cells.map(row=>row[i][key]())
+    }])
+  )}))
+  assert.deepEqual(read(),expected)
+  assert.ok(calls>0 && calls<=8)
+  cells[1][1]=cell(1840,'currency','1.840,00 €','=A1')
+  assert.throws(()=>read())
+  cells[1][1]=cell(1840,'currency','1.840,00 €')
+  table.columns[1].cells.formula=()=>[]
+  assert.deepEqual(read(),expected)
+  table.columns[1].cells.value=()=>{ throw Error('single cell reads only') }
+  assert.deepEqual(read(),expected)
+  cells[1][1]=cell(1840,'percent','1840%')
+  assert.throws(()=>read())
+})
 
 test('numbers keep both the stored amount and its local display, including zero',()=>{
   for (const [value,format,display] of [[43.2,'currency','43,20\u00a0€'],[0,'number','0.00'],

@@ -108,10 +108,24 @@ public protocol TableWriter: TableReader {
     var allowsVoiceApproval: Bool { get }
     /// Recheck the whole snapshot before replacing one physical row. Row 1 is the header.
     func replace(row: Int, expected: TableState, with values: [String]) throws
+    /// Return a fresh snapshot after writing. A native adapter can do all three
+    /// checks (source, destination, result) in the same trip to the app.
+    func replaceAndRead(row: Int, expected: TableState, with values: [String],
+                        checking source: (reader: any TableReader, state: TableState)?) throws -> TableState
 }
 
 public extension TableWriter {
     var allowsVoiceApproval: Bool { false }
+
+    func replaceAndRead(row: Int, expected: TableState, with values: [String],
+                        checking source: (reader: any TableReader, state: TableState)?) throws -> TableState {
+        if let source {
+            guard try source.reader.read() == source.state, try read() == expected else { throw TableError.changed }
+            try Task.checkCancellation()
+        }
+        try replace(row: row, expected: expected, with: values)
+        return try read()
+    }
 }
 
 /// Reconstruct an exact copy from one or more demonstrated rows. We do not guess a
@@ -471,17 +485,18 @@ public actor TableBatch {
             let target = first + index
             let values = run.preview.rows[index].values
             do {
-                guard try source.read() == inputs, try table.read() == expected else { throw TableError.changed }
-                if Task.isCancelled { run.phase = .stopped; break }
-                try table.replace(row: target + 2, expected: expected, with: values)
+                let live = try table.replaceAndRead(row: target + 2, expected: expected, with: values,
+                                                    checking: (source, inputs))
                 run.preview.rows[index].state = .written
                 await progress(run)
-                let live = try table.read()
                 guard live.verifies(values, at: target, replacing: expected) else { throw TableError.changed }
                 expected = live
                 original = live // Undo owns only the exact cells that passed readback.
                 run.preview.rows[index].state = .verified
                 await progress(run)
+            } catch is CancellationError {
+                run.phase = .stopped
+                break
             } catch {
                 run.preview.rows[index].state = .failed
                 run.phase = .failed(index + 1)
@@ -509,11 +524,11 @@ public actor TableBatch {
                   owned.allSatisfy({ live.sameRow(first + $0, as: base) }) else { return .refused }
             for index in owned.reversed() {
                 let target = first + index
-                try table.replace(row: target + 2, expected: live, with: empty)
+                let after = try table.replaceAndRead(row: target + 2, expected: live, with: empty, checking: nil)
                 live.rows[target] = empty
                 live.numbers?[target] = nil
                 if live.numbers?.isEmpty == true { live.numbers = nil }
-                guard try table.read() == live else { throw TableError.changed }
+                guard after == live else { throw TableError.changed }
             }
             current = nil
             original = nil
