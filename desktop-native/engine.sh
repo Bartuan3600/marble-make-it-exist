@@ -10,7 +10,14 @@ repo=$(dirname "$here")
 resources=$1
 
 engine="$resources/engine"
-rm -rf "$engine" "$resources/python"
+if [ -z "$resources" ] || [ "$resources" = / ] || [ -e "$engine" ] || [ -e "$resources/python" ]; then
+    echo "engine.sh: use a fresh Resources folder." >&2
+    exit 1
+fi
+if [ -n "${ETC_RELEASE:-}" ] && [ -n "${ETC_SYSTEM_PYTHON:-}" ]; then
+    echo "engine.sh: release builds require bundled Python." >&2
+    exit 1
+fi
 mkdir -p "$engine/docs/marble-reference/upstream"
 # Only what the two helpers read at run time: no tests, no caches, no .env, no Git data.
 (cd "$repo" && find backend -type f \( -name '*.py' -o -name '*.json' -o -name '*.js' \) ! -path 'backend/tests/*' -print) |
@@ -65,6 +72,13 @@ rm -rf "$resources/python/include" "$resources/python/share" "$lib/test" "$lib/i
     "$resources"/python/lib/libtcl* "$resources"/python/lib/libtk* "$lib"/lib-dynload/_tkinter* "$resources/python/lib/pkgconfig"
 find "$resources/python/bin" -mindepth 1 ! -name python3.12 ! -name python3 -delete
 find "$resources/python" -name __pycache__ -type d -prune -exec rm -rf {} +
+
+# Only builds containing Teach Eti need the native bridges. Stage them after
+# stripping the stock site-packages and before signing the runtime's .so files.
+if [ -f "$engine/backend/watch/teach_mac.py" ] || [ -f "$engine/backend/executor/mac_driver.py" ] || \
+    [ -f "$engine/backend/watch/confidence.py" ]; then
+    "$resources/python/bin/python3" -I -S -B "$here/bundle_bridges.py" "$cache" "$lib/site-packages"
+fi
 
 # Compile now: the app never writes into itself (that would break its signature), and starts faster.
 "$resources/python/bin/python3" -I -m compileall -q -f --invalidation-mode unchecked-hash \

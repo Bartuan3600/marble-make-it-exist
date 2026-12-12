@@ -81,15 +81,20 @@ public final class BackendSupervisor {
         do {
             try paths.prepare()
         } catch {
+            stopServer()
             status = .failed("Etc. could not create its data folder.")
             return
         }
         let apps = BackendPlan.cleanApps(apps)
         guard !apps.isEmpty else {
+            stopServer()
             status = .failed("No app is allowed, so there is nothing to watch.")
             return
         }
 
+        // The API outlives changes to the watched apps. Store the new selection before
+        // the first await, including while waiting for Accessibility.
+        self.plan?.apps = apps
         // The API: keep a running one (same repo, same date), else start it on a free port.
         if server?.isRunning != true || plan?.repo != repo || plan?.today != today {
             stopServer()
@@ -106,13 +111,15 @@ public final class BackendSupervisor {
             plan = next
             launchAPI = NativeReminderAPI(port: apiPort)
             do {
-                server = try launch(next, arguments: next.serverArguments, log: "server.log") { [weak self] code in
-                    guard let self, self.server?.isRunning == false else { return }
+                server = try launch(next, arguments: next.serverArguments, log: "server.log") { [weak self] pid, code in
+                    guard let self, self.server?.processIdentifier == pid, let current = self.plan else { return }
                     Self.reminderAPI = nil
                     guard self.status != .paused else { return }
+                    self.generation += 1   // invalidate an in-flight permission check or watcher exit
+                    self.recheck?.cancel()
                     self.stopWatcher()
                     self.status = .serverStopped(code: code)
-                    self.restartSoon(repo: repo, apps: apps, today: today)
+                    self.restartSoon(repo: current.repo, apps: current.apps, today: current.today)
                 }
             } catch {
                 status = .failed("The local brain did not start.")
@@ -182,10 +189,9 @@ public final class BackendSupervisor {
             return
         }
         plan.feedPort = feedPort
-        plan.apps = apps
         self.plan = plan
         do {
-            watcher = try launch(plan, arguments: plan.watcherArguments, log: "watcher.log") { [weak self] code in
+            watcher = try launch(plan, arguments: plan.watcherArguments, log: "watcher.log") { [weak self] _, code in
                 guard let self, self.generation == run, self.status != .paused else { return }
                 self.status = .watcherStopped(code: code)
                 self.restartSoon(repo: repo, apps: apps, today: today)
@@ -232,7 +238,7 @@ public final class BackendSupervisor {
     // MARK: Children
 
     private func launch(_ plan: BackendPlan, arguments: [String], log name: String,
-                        onExit: @escaping @MainActor (Int32) -> Void) throws -> Process {
+                        onExit: @escaping @MainActor (Int32, Int32) -> Void) throws -> Process {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: plan.python)
         process.arguments = arguments
@@ -250,8 +256,9 @@ public final class BackendSupervisor {
         process.standardInput = FileHandle.nullDevice
         process.terminationHandler = { ended in
             try? handle.close()
+            let pid = ended.processIdentifier
             let code = ended.terminationStatus
-            Task { @MainActor in onExit(code) }
+            Task { @MainActor in onExit(pid, code) }
         }
         try process.run()
         return process
