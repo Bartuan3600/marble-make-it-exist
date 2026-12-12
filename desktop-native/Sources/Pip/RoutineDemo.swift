@@ -253,6 +253,7 @@ final class RoutineDemo {
 
     /// The keys to hold right now. The talk key only while the pill shows the mic chip.
     var keys: [PillKey] {
+        if stage == .done { return [.yes] }    // a treat for Eti (Treat.swift)
         guard wantsKeys else { return [] }
         return voice?.micAvailable == true ? PillKey.basic + [.speak] : PillKey.basic
     }

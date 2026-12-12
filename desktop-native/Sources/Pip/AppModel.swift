@@ -281,6 +281,8 @@ final class AppModel {
             case .machine: self.driver.send(.undo)
             }
         }
+        pill.scene.onReward = { [weak self] in self?.reward() }
+        tableRoutine.onPraise = { [weak self] in self?.reward() }
         pill.scene.onDropRow = { [weak self] item in
             guard let self, !self.teach.ownsPill, case .table = self.owner else { return }
             self.tableRoutine.leaveOut(item)
@@ -326,7 +328,7 @@ final class AppModel {
             switch self.owner {
             case .demo(let demo):
                 switch key {
-                case .yes: demo.accept()
+                case .yes: if demo.stage == .done { self.reward() } else { demo.accept() }
                 case .waveOff: if demo.isTalking { demo.talk(.cancel) } else { demo.waveOff() }   // while holding: forget the words
                 case .why: demo.toggleWhy()
                 case .speak: break
@@ -334,7 +336,7 @@ final class AppModel {
                 return
             case .table:
                 switch key {
-                case .yes: self.tableRoutine.accept()
+                case .yes: if self.tableRoutine.takesTreat { self.reward() } else { self.tableRoutine.accept() }
                 case .waveOff:
                     if self.tableRoutine.isTalking { self.tableRoutine.talk(.cancel) } else { self.tableRoutine.waveOff() }
                 case .why: self.tableRoutine.toggleWhy()
@@ -348,7 +350,7 @@ final class AppModel {
                 break
             }
             switch key {
-            case .yes: self.driver.send(.accept)
+            case .yes: if self.machineTakesTreat { self.reward() } else { self.driver.send(.accept) }
             case .waveOff: if self.mailVoice.isTalking { self.mailVoice.talk(.cancel) } else { self.driver.send(.waveOff) }
             case .why: self.driver.send(.toggleWhy)
             case .speak: break
@@ -620,7 +622,7 @@ final class AppModel {
         var nod = false
         if case .offer = before, case .working = machine.phase { nod = true }
         pill.show(look, nod: nod)
-        setKeys(machine.keysActive ? PillKey.basic + (mailVoice.micAvailable ? [.speak] : []) : [])
+        setKeys(machineKeys(speak: mailVoice.micAvailable))
 
         // VoiceOver hears a new offer and every result once.
         if machine.phase != before, let look {
@@ -635,6 +637,25 @@ final class AppModel {
               let target = ReviewTarget(snapshot: feed),
               case .mail(_, shown.offerID, shown.revision, _, _, _) = target else { return nil }
         return target
+    }
+
+    /// A finished reminder is on the pill: the yes key is a treat for Eti. No offer is open then.
+    private var machineTakesTreat: Bool {
+        if case .done = driver.machine.phase { return driver.machine.face?.mood == .done }
+        return false
+    }
+
+    /// The machine's keys: the offer's keys, or only the yes key (a treat) while its result is up.
+    private func machineKeys(speak: Bool = false) -> [PillKey] {
+        if driver.machine.keysActive { return PillKey.basic + (speak ? [.speak] : []) }
+        return machineTakesTreat ? [.yes] : []
+    }
+
+    /// The person throws Eti a treat after a finished routine: a click on the head, the yes key,
+    /// or praise the open microphone heard. Only the dog moves; nothing is approved, saved or undone.
+    private func reward() {
+        guard pill.reward() else { return }
+        Log.write("reward: treat")
     }
 
     /// Keys exist only while the pill needs them: an offer is on screen, or rows can be stopped.
@@ -696,7 +717,7 @@ final class AppModel {
             // Over: back to whatever the real machine shows (usually nothing).
             voiceSaid = nil
             pill.show(driver.machine.face.map(PillLook.init), nod: false)
-            setKeys(driver.machine.keysActive ? PillKey.basic : [])
+            setKeys(machineKeys())
             return
         }
         pill.show(look, nod: nod)
@@ -876,7 +897,7 @@ final class AppModel {
             // Over: back to whatever the real machine shows (usually nothing).
             guard !tell.isOnScreen else { return }
             pill.show(driver.machine.face.map(PillLook.init), nod: false)
-            setKeys(driver.machine.keysActive ? PillKey.basic : [])
+            setKeys(machineKeys())
             return
         }
         tell.leave(quietly: true)                 // the offer is the answer

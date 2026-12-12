@@ -41,6 +41,9 @@ final class PillController {
     private var generation = 0
     private var lastHover = false
     var onHover: (Bool) -> Void = { _ in }
+    /// Until when the last treat plays. The pill does not leave in the middle of it.
+    private var treatEnds = Date.distantPast
+    private var leavesAfterTreat = false
 
     init() {
         let host = FirstClickHostingView(rootView: PillRootView(scene: scene))
@@ -51,6 +54,7 @@ final class PillController {
     /// Draw this look (nil: nothing on screen). `nod`: the dog nods once (on yes).
     func show(_ face: PillLook?, nod: Bool) {
         if let face {
+            leavesAfterTreat = false
             scene.face = face
             scene.dog = face.dog
             if nod { scene.nods += 1 }
@@ -61,6 +65,19 @@ final class PillController {
             after(0.22, run) { [self] in scene.pillOpen = true }
         } else {
             guard showing else { return }
+            let wait = treatEnds.timeIntervalSinceNow
+            if wait > 0 {
+                // Eti is still chewing: leave as usual right after.
+                guard !leavesAfterTreat else { return }
+                leavesAfterTreat = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                    guard let self, self.leavesAfterTreat else { return }
+                    self.leavesAfterTreat = false
+                    self.show(nil, nod: false)
+                }
+                return
+            }
+            leavesAfterTreat = false
             showing = false
             generation += 1
             scene.pillOpen = false               // the pill shrinks back, then the dog sinks
@@ -68,6 +85,16 @@ final class PillController {
             after(0.25, generation) { [self] in scene.dogUp = false }
             after(0.85, generation) { [self] in takeDown() }
         }
+    }
+
+    /// The person throws Eti a treat while a finished routine is on the pill. Only the dog moves.
+    /// false: there is no finished routine on the pill, or Eti is still chewing the last one.
+    @discardableResult
+    func reward() -> Bool {
+        guard showing, scene.canReward, treatEnds.timeIntervalSinceNow <= 0 else { return false }
+        treatEnds = Date().addingTimeInterval(Double(Treat.seconds) + 0.1)
+        scene.treats += 1
+        return true
     }
 
     /// Watching was turned on: the dog jumps up with a flip, looks, and goes down again.
@@ -168,7 +195,14 @@ final class PillController {
 
     private func trackMouse() {
         let mouse = NSEvent.mouseLocation
-        let inside = scene.pillOpen && [scene.pillFrame, scene.cardFrame, scene.routineFrame].contains { frame in
+        // The head takes a click only while a finished routine is on the pill (a treat). The part of
+        // the dog's box above the edge: the box is pushed down by `dogRest`.
+        let dog = scene.dogFrame
+        let head = scene.canReward && !dog.isEmpty
+            ? CGRect(x: dog.minX + 8, y: dog.minY + PillMetrics.dogRest, width: dog.width - 16,
+                     height: dog.height - PillMetrics.dogRest)
+            : .zero
+        let inside = scene.pillOpen && [scene.pillFrame, scene.cardFrame, scene.routineFrame, head].contains { frame in
             guard !frame.isEmpty else { return false }
             // SwiftUI frames have a top-left origin inside the panel.
             let onScreen = CGRect(x: panel.frame.minX + frame.minX, y: panel.frame.maxY - frame.maxY,

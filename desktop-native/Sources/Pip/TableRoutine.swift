@@ -146,11 +146,17 @@ final class TableRoutine {
         case .review: return voice?.micAvailable == true ? PillKey.basic + [.speak] : PillKey.basic
         case .result where candidate != nil:
             return voice?.micAvailable == true ? [.yes, .waveOff, .speak] : [.yes, .waveOff]
+        case .result where takesTreat: return [.yes]
         case .working: return PillKey.basic
         case .nudge: return [.waveOff]
         default: return []
         }
     }
+    /// A finished run is on the pill and nothing is asked: the yes key is a treat for Eti (Treat.swift).
+    /// Never while "Save as a routine?" is up: there the yes key saves.
+    var takesTreat: Bool { stage == .result && candidate == nil && run?.face.mood == .done }
+    /// Eti heard praise while the microphone was on anyway. UI only.
+    var onPraise: () -> Void = {}
     /// The talk key or the chip is held: the wave-off key then forgets the words instead.
     var isTalking: Bool { input?.holdingTalkKey == true }
 
@@ -475,6 +481,10 @@ final class TableRoutine {
             switch note.intent {
             case .approve, .save: saveRoutine()
             case .name(let name): saveRoutine(named: name)
+            case .edit(let text) where Treat.isPraise(text):
+                // "Good boy": a treat. Nothing is saved or changed, and the save question stays.
+                onPraise()
+                listenAgain()
             case .edit(let text) where Instruction.mightDescribeRoutine(text, naming: true):
                 // A model can suggest a label, never persist it. The next Yes or
                 // Save applies only to the suggestion visibly attached to this result.

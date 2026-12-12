@@ -20,7 +20,15 @@ final class PillScene {
     var pillFrame: CGRect = .zero
     var cardFrame: CGRect = .zero
     var routineFrame: CGRect = .zero
+    /// The dog's box (before it is pushed down to the edge), for a click on its head.
+    var dogFrame: CGRect = .zero
     var onSaveRoutine: () -> Void = {}
+    /// Counts up for every treat (Treat.swift).
+    var treats = 0
+    /// A click on Eti's head while a finished routine is on the pill.
+    var onReward: () -> Void = {}
+    /// A finished routine is on the pill: Eti takes a treat. Never while something is offered or running.
+    var canReward: Bool { pillOpen && dogUp && face?.dog == .done && dog == .done }
 
     var onAccept: () -> Void = {}
     var onWaveOff: () -> Void = {}
@@ -129,19 +137,30 @@ struct PillRootView: View {
 
     // MARK: Dog
 
-    @ViewBuilder private var dog: some View {
-        let strong = contrast == .increased
+    private var dog: some View {
+        dogFigure
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scene.dogFrame = $0 }
+    }
+
+    /// A click on the head gives Eti a treat. It is its own target: it never reaches the pill or Undo.
+    private func head(spin: CGFloat = 0, level: CGFloat = 0) -> some View {
+        DogHead(state: scene.dog, awake: scene.dogUp, solid: solid, contrast: contrast == .increased, spin: spin,
+                listening: scene.dogListens, level: level, treats: scene.treats)
+            .contentShape(Rectangle())
+            .onTapGesture { if scene.canReward { scene.onReward() } }
+    }
+
+    @ViewBuilder private var dogFigure: some View {
         if reduceMotion {
             // Reduce Motion: the dog fades in place. No slide, no overshoot, no nod, no jump.
-            DogHead(state: scene.dog, awake: scene.dogUp, solid: solid, contrast: strong, listening: scene.dogListens)
+            head()
                 .offset(y: PillMetrics.dogRest)
                 .opacity(scene.dogUp ? 1 : 0)
                 .animation(Theme.fade, value: scene.dogUp)
         } else {
             // The flip goes into the dog's pose, not a view rotation: glass does not follow those.
             KeyframeAnimator(initialValue: Salto(), trigger: scene.saltos) { salto in
-                DogHead(state: scene.dog, awake: scene.dogUp, solid: solid, contrast: strong, spin: salto.turn,
-                        listening: scene.dogListens, level: scene.voiceLevel)
+                head(spin: salto.turn, level: scene.voiceLevel)
                     .offset(y: salto.lift)
             } keyframes: { _ in
                 KeyframeTrack(\.turn) {
@@ -194,6 +213,7 @@ struct PillRootView: View {
         .animation(Theme.fade, value: scene.face)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Eti")
+        .modifier(TreatAction(scene: scene))
     }
 
     /// A new id fades the old label out and the new one in. While rows are counted ("Row 2 of 3")
@@ -205,6 +225,19 @@ struct PillRootView: View {
         var said = face.text
         if case .eti(let line) = face.line { said = line }
         return said + String(describing: face.accessory)
+    }
+}
+
+/// VoiceOver's way to the treat, only while a finished routine is on the pill.
+private struct TreatAction: ViewModifier {
+    let scene: PillScene
+
+    func body(content: Content) -> some View {
+        if scene.canReward {
+            content.accessibilityAction(named: "Give Eti a treat") { scene.onReward() }
+        } else {
+            content
+        }
     }
 }
 
