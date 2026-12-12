@@ -1,7 +1,7 @@
 # Hand-over: Kai's Claude Code session → T3 Code
 
-Written Sat 12 Dec 2026, 02:00, by Kai's agent. Main was at `d1841f3`.
-Read this first, then `AGENTS.md`, `README.md`, and the open issues. Check everything here against the repo: it was true when written.
+Kai's agent wrote this snapshot on Sat 12 Dec 2026 at `d1841f3`. Integration updated the run instructions and PR status at `14e6fcc`.
+Check current ownership and decisions against `AGENTS.md`, `TEAM-DESK.md`, `README.md` and the open issues.
 
 ## The event in five lines
 
@@ -15,7 +15,7 @@ Read this first, then `AGENTS.md`, `README.md`, and the open issues. Check every
 
 - Maxi (`maxihuang123-svg`): server and executor (`backend/api`, `backend/executor`), integration lead, Langfuse owner, Windows, packaging. He merges after his own integration test.
 - Kai (`nkai7`): brain (`backend/recall/**`), Mac watcher (`backend/watch/**`), eval (`backend/telemetry/eval_run.py`).
-- Sparsh (`Bartuan3600`) built the UI (`desktop/**`, yellow "Soft Ambient" look, German Shepherd Pip). **He has left. Nobody owns the UI now.** Kai says the UI and UX are bad and wants to work on them next.
+- Sparsh (`Bartuan3600`) built the UI (`desktop/**`, yellow "Soft Ambient" look, German Shepherd Pip). Kai wants to work on the UI and UX next. Confirm current ownership with Maxi before editing shared files.
 
 ## How Kai wants agents to work
 
@@ -23,7 +23,7 @@ Read this first, then `AGENTS.md`, `README.md`, and the open issues. Check every
 - Fix the cause, not the symptom. Then add a test so it cannot come back.
 - One planning agent delegates. Code and reviews on a strong model, mechanical work on a cheap one. The planner checks every result itself before reporting it.
 - Ask Kai before posting under his name and before merging. Leave PRs open for Maxi unless Kai says merge.
-- Never read out, print or commit keys. `.env` in the main checkout holds live keys (gitignored). Only fictional data.
+- Keep keys out of logs, chat, shared previews and commits. Use only fictional data.
 - Harness: 1 issue = 1 branch = 1 worktree (`./scripts/claim.sh <n>`). The issue body needs a `harness` block (Touches, Blocked-By, Verify). PRs need `Closes #<n>`. Open PRs by hand with `gh pr create`; `finish-pr.sh` forces auto-merge. Never commit to main. `contracts/**`, `.env.example`, `scripts/**` are protected.
 
 ## State of main
@@ -55,11 +55,11 @@ Mac package, `desktop-macos/` (#38): offline `Pip.app` and ZIP, same file allowl
 
 ## Open tasks, most important first
 
-1. **UI and UX.** No owner. The brain can do more than the screen shows. Missing in the UI: mistake warning, hand-over text, "Done: … · Undo" note for trusted routines, note or voice field on the offer, "Same for the other 3?", morning line, links to Insights and Routine Builder from the app. Insights says "backend didn't answer" in live mode. The Routine Builder is a labelled simulation and does not save into the brain. The receipt shows "2026-12-14" while the pill says "Mon 14 Dec". First step: ask Kai what feels bad (look, flow, or both).
+1. **UI and UX.** Confirm ownership. The brain can do more than the screen shows. Check the mistake warning, hand-over text, "Done: … · Undo" note for trusted routines, note or voice field on the offer, "Same for the other 3?", morning line and links to Insights and Routine Builder from the app. Insights says "backend didn't answer" in live mode. The Routine Builder is a labelled simulation and does not save into the brain. The receipt shows "2026-12-14" while the pill says "Mon 14 Dec". Ask Kai which parts of the look or flow to prioritize.
 2. **Server wiring (Maxi's code, `backend/api`, `backend/executor`).** Call `check_before` just before a save or send. Call `record_stop` when a run fails or is stopped. After three accepted follow-ups the fourth still came as an offer in the app; check that `finished` outcomes reach the brain so the trust ladder can act.
-3. **Parked offers.** The server keeps one live proposal per session (`backend/executor/runner.py`, notice handling). So a parked offer dies at the next notice. Kai wants parked offers to stay answerable. Needs one live proposal per window or case on the server. Maxi's decision.
+3. **Parked offers.** Keep one live proposal per session for now. A new notice retires any parked offer. Changed or expired offers also trigger a request to cancel their exact proposal ID. The feed rejects stale clicks even if the API is unreachable. Kai wants parked offers to stay answerable across notices. Agree on per-window or per-case approval semantics with Maxi before changing `backend/executor/runner.py`.
 4. **Shared shell on macOS (`desktop-shell/main.cjs`, Maxi's).** `Menu.setApplicationMenu(null)` leaves the Mac without app and Edit menu, so Cmd+Q and copy/paste likely fail. The tray icon is 32×32, likely too big. `desktop-shell/test/app.test.mjs` expects `INV-204` in the pill text, which changed in #74. Fixes are written in PR 104's description. No app icon exists in the repo.
-5. **Packaging.** Maxi has open PRs: 106 (macOS with opt-in Watch, #96), 105 (Windows, #95), 108 (Windows signing, #47), 110 (Chrome, #34). Kai has the Mac for real-hardware checks. Nobody has opened the Mac app from Finder by hand yet. It is ad-hoc signed, not notarized: on another Mac the first start needs right-click → Open.
+5. **Packaging.** PRs #106 (macOS with opt-in Watch), #105 (Windows) and #108 (Windows signing) are drafts. Chrome #110 merged. Kai has a Mac for hardware checks. The #104 replay used local ad-hoc signing. Finder transfer, Gatekeeper and notarization remain unverified. The replay verifier needs permission to create symlinks on Windows.
 6. **Issue #27** (CI runs the Pip tests on every PR): assigned to Kai, not started.
 7. **Langfuse.** Tracing is in the brain. Mock eval sends no traces; a live eval run is needed for a Langfuse link. The free plan had one extra seat, used for Maxi.
 8. **Video and submission.** Not started on Kai's side. A first run-through script is below.
@@ -84,23 +84,23 @@ Mac package, `desktop-macos/` (#38): offline `Pip.app` and ZIP, same file allowl
 ## Run it
 
 ```bash
-PIP_TODAY=2026-12-07 python3.12 app/start_local.py --open
+MOCK_MODE=true PIP_TODAY=2026-12-07 python3.12 app/start_local.py --open
 ```
 
 Desk on http://127.0.0.1:3000, API on http://127.0.0.1:8000, offline replay, fictional invoices.
 
-Insights and Routine Builder are not linked from the app. Serve the repo root to see them:
+Preview Insights and Routine Builder from the repo root. Limit the server to the desktop assets so local configuration and Git history stay private.
 
 ```bash
-python3 -m http.server 3100 --bind 127.0.0.1
+python3 -m http.server 3100 --bind 127.0.0.1 --directory desktop
 ```
 
-Then open `http://127.0.0.1:3100/desktop/builder.html` and `.../desktop/insights.html`.
+Open [Routine Builder](http://127.0.0.1:3100/builder.html?api=mock) and [Insights](http://127.0.0.1:3100/insights.html?api=mock). Stop the server with Ctrl+C.
 
-Real desktop loop, with the desk tab in front in Chrome:
+For an explicitly authorized macOS Watch test only, use a separate Chrome session containing only the synthetic desk. Watch can read text from the selected app. Use the mock API above and stop Watch with Ctrl+C before switching to personal content.
 
 ```bash
-python3 -m backend.watch --on --apps "Google Chrome" --notify --feed-port 8765
+python3 -m backend.watch --on --apps "Google Chrome" --no-screenshots --notify --feed-port 8765
 ```
 
 Mac package:
@@ -122,6 +122,6 @@ cd desktop-shell && npm ci --prefer-offline && cd .. && node desktop-macos/build
 
 ## Local leftovers on Kai's Mac
 
-- Worktrees `../marble-make-it-exist-wt-38`, `-wt-89`, `-wt-101`, `-wt-112`: their branches are merged or in a PR; safe to remove with `git worktree remove`.
+- Check with Kai before cleaning up worktrees for #38, #89, #101 or #112. A merged branch can still contain local edits or ignored build artifacts.
 - The built Mac app is in `../marble-make-it-exist-wt-38/desktop-macos/dist/` (not in git).
 - T3 Code 0.1.15 is installed. It has no team mode: T3 Connect links one person's own devices. Giving a teammate access means they control that machine and use its signed-in agents.
