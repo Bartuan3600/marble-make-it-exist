@@ -9,6 +9,18 @@ from backend.watch.teach_mac import record
 
 
 class TeachTest(unittest.TestCase):
+    def test_swift_recording_payload(self):
+        feed = []
+        recorder = Recorder(on_session=feed.append, name="Orders")
+        recorder.start(["A", "B"])
+        recorder.capture(Observation("A", "Source", "copy"))
+        recorder.capture(Observation("B", "Target", "click", role="visual", crop="private.tiff"))
+        recorder.stop()
+        self.assertEqual([s["isRecording"] for s in feed], [True, True, True, False])
+        self.assertEqual(feed[-1]["activeApps"], ["B", "A"])
+        self.assertEqual(feed[-1]["capturedSteps"][1]["anchorKind"], "screenshot_crop")
+        self.assertNotIn("private.tiff", json.dumps(feed))
+
     def test_scoped_recording_and_roundtrip(self):
         session = Recorder()
         source = Observation("Preview", "Order 42.pdf", "copy", "AXTextField", "Order ID",

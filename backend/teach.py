@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -98,8 +99,10 @@ def compile_workflow(events: list[Observation]) -> WorkflowBlueprint:
 class Recorder:
     """The host owns Start/Stop. Window images stay in its private session directory."""
 
-    def __init__(self, telemetry=None):
+    def __init__(self, telemetry=None, *, on_session=None, name=""):
         self.telemetry = telemetry or TelemetryClient()
+        self.on_session = on_session
+        self.name = name
         self.active = False
         self.events = []
 
@@ -109,12 +112,38 @@ class Recorder:
         self.allowed = frozenset(apps)
         self.events = []
         self.trace = self.telemetry.record_span("teach.start", {"apps": len(self.allowed)})
+        self.started = time.monotonic()
         self.active = True
+        self._emit()
+
+    def _emit(self):
+        """TeachRecordingSession for the SwiftUI host. Never send image paths or data."""
+        if not self.on_session:
+            return
+        steps = []
+        for i, event in enumerate(self.events):
+            if event.column:
+                kind = "table_column"
+            elif event.kind in {"copy", "paste"}:
+                kind = "clipboard_slot"
+            elif event.crop and event.role in {"", "visual"}:
+                kind = "screenshot_crop"
+            elif event.role == "AXButton" or event.kind == "click":
+                kind = "ui_button"
+            else:
+                kind = "document_pattern"
+            steps.append({"id": str(i + 1), "appName": event.app,
+                          "controlLabel": event.column or event.label or event.kind,
+                          "anchorKind": kind, "hasKeyframeCrop": bool(event.crop)})
+        self.on_session({"isRecording": self.active, "elapsedSeconds": int(time.monotonic() - self.started),
+                         "activeApps": list(dict.fromkeys(e.app for e in reversed(self.events))),
+                         "capturedSteps": steps, "blueprintName": self.name})
 
     def capture(self, event):
         if not self.active or event.app not in self.allowed or event.secure:
             return False
         self.events.append(event)
+        self._emit()
         self.telemetry.record_span("teach.observe", {"kind": event.kind, "crop": bool(event.crop)},
                                    trace_id=self.trace)
         return True
@@ -123,5 +152,6 @@ class Recorder:
         if not self.active:
             raise ValueError("Recording is off")
         self.active = False
+        self._emit()
         self.telemetry.record_span("teach.stop", {"steps": len(self.events)}, trace_id=self.trace)
         return compile_workflow(self.events)

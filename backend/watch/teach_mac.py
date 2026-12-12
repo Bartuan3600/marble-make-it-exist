@@ -19,7 +19,7 @@ from backend.teach import Observation, Recorder
 from backend.watch.macos import MacSystem, ScreencaptureShot
 
 
-def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False):
+def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, *, on_session=None, name=""):
     if sys.platform != "darwin" or os.getenv("MOCK_MODE", "true").lower() not in ("0", "false", "no"):
         raise RuntimeError("Live Mac recording is off. Use Recorder with fictional observations offline.")
     if not 0 < seconds <= 120 or not apps or directory.resolve().is_relative_to(Path.cwd().resolve()):
@@ -33,7 +33,7 @@ def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False):
     if not mac.accessibility_ok() or not mac.screen_recording_ok() or not q.CGPreflightListenEventAccess():
         raise PermissionError("Accessibility, Screen Recording and Input Monitoring are required")
     directory.mkdir(mode=0o700)
-    recorder = Recorder()
+    recorder = Recorder(on_session=on_session, name=name)
     workspace = kit.NSWorkspace.sharedWorkspace()
     shot = ScreencaptureShot(max_px=720)
     queue = []
@@ -131,11 +131,11 @@ def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False):
     source = cf.CFMachPortCreateRunLoopSource(None, tap, 0)
     loop = cf.CFRunLoopGetCurrent()
     mode = cf.kCFRunLoopDefaultMode
-    recorder.start(apps)
-    cf.CFRunLoopAddSource(loop, source, mode)
     deadline = time.monotonic() + seconds
     before, last = None, None
     try:
+        recorder.start(apps)
+        cf.CFRunLoopAddSource(loop, source, mode)
         q.CGEventTapEnable(tap, True)
         while time.monotonic() < deadline and not stopped() and len(recorder.events) < 100:
             cf.CFRunLoopRunInMode(mode, 0.12, False)
