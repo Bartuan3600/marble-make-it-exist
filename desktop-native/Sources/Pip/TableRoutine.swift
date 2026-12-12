@@ -894,6 +894,12 @@ final class TableRoutine {
             look.fromRoutine = run.fromRoutine
             if stage == .result { look.skippedSummary = run.skippedSummary }
             look.routineNotice = routineNotice
+            if stage == .review, run.isRoutineCopy {
+                let spot = TableSpot(run.preview.destination)
+                let file = spot.file?.lastPathComponent ?? spot.document
+                let location = [file, spot.sheet, spot.table].joined(separator: " › ")
+                look.routineNotice = [location, routineNotice].compactMap { $0 }.joined(separator: "\n")
+            }
             if let proposed {
                 look.pendingRule = proposed.text + (proposed.scope == .everywhere ? " everywhere" : "")
                 look.confirmRuleAndRun = proposed.andRun

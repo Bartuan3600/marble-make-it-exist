@@ -271,4 +271,49 @@ final class VoiceRoutineTests: XCTestCase {
         XCTAssertNil(controller.reviewID)
         XCTAssertEqual(log.snapshot.rows[3], ["", "", ""])
     }
+
+    func testFreshCopyOffersTheSavedNameAndCurrentFileBeforeAnyWrite() async throws {
+        let book = SavedRoutineBook(url: nil)
+        let invoices = [["INV-1", "Birch", "100"], ["INV-2", "Acme", "200"]]
+        let source = table("Inbox", invoices)
+        let log = table("Log", Array(repeating: ["", "", ""], count: 4))
+        log.type(row: 0, invoices[0])
+        let first = TableBatch(table: log, source: source, key: "Invoice", savedRoutines: book)
+        let review = await first.prepare()
+        let completed = await first.approve(try XCTUnwrap(review).id)
+        XCTAssertTrue(book.save(try XCTUnwrap(completed?.candidate), name: "Weekly invoices"))
+        let place = TablePlace(path: "/Demo/Friday copy.numbers", sheet: "Invoices",
+                               tables: (0..<10).map { "Other \($0)" } + ["Inbox", "Log"])
+        let headers = ["Invoice", "Vendor", "Amount"]
+        let incoming = MemoryTable(TableState(documentID: place.path, sheet: place.sheet, table: "Inbox",
+                                               headers: headers, rows: [["INV-3", "Orchid", "300"]]))
+        let blank = Array(repeating: ["", "", ""], count: 4)
+        let fresh = MemoryTable(TableState(documentID: place.path, sheet: place.sheet, table: "Log",
+                                           headers: headers, rows: blank))
+        let controller = TableRoutine()
+        controller.savedRoutines = book
+        var face: PillLook?
+        controller.onChange = { next, _ in face = next }
+        let sourceAdapter = TableSource(isActive: { true }, locate: { place }, pairs: { _ in [] },
+                                        matchingPairs: { visible, saved in
+            NumbersSource.bindings(at: visible, saved: saved).map {
+                TablePair(source: incoming, table: fresh, key: $0.key)
+            }
+        })
+        let watcher = TableWatcher(source: sourceAdapter, trail: ActivityTrail(), routine: controller,
+                                   limit: { nil }, names: { [] }, isOff: { _ in false })
+        watcher.start()
+        defer { watcher.stop() }
+        try await waitFor { controller.reviewID != nil }
+        XCTAssertEqual(face?.fromRoutine, "Weekly invoices")
+        XCTAssertEqual(face?.routineNotice, "Friday copy.numbers › Invoices › Log")
+        XCTAssertEqual(controller.latest?.run.preview.rows.map(\.caseID), ["INV-3"])
+        XCTAssertEqual(fresh.snapshot.rows, blank)
+        XCTAssertTrue(book.setCopies(try XCTUnwrap(book.all.first).id, allowed: false))
+        XCTAssertTrue(NumbersSource.bindings(at: place, saved: book.all).isEmpty)
+        let offered = try XCTUnwrap(controller.reviewID)
+        let stale = await controller.batch?.approve(offered)
+        XCTAssertNil(stale)
+        XCTAssertEqual(fresh.snapshot.rows, blank)
+    }
 }

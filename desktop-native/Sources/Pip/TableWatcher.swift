@@ -300,21 +300,28 @@ enum NumbersSource {
         return try? JSONDecoder().decode(TablePlace.self, from: data)
     }
 
-    /// Reads each table once through PipCore's adapter (which refuses formulas, non-text cells,
-    /// locked or large tables) and picks the pairs. See `TableWatcher`.
+    /// Discover each named pair once, including pairs beyond the ordinary scan
+    /// limit. A possible copy is only a reason to read: the engine requires an
+    /// empty target, exact schemas and one unambiguous routine before offering.
     static func bindings(at place: TablePlace, saved: [SavedRoutine]) -> [SavedRoutine] {
-        let file = URL(fileURLWithPath: place.path)
-        return saved.filter { routine in
-            routine.document == file.standardizedFileURL.path && routine.sheet == place.sheet &&
-            routine.sourceDocument == routine.document && routine.sourceSheet == routine.sheet &&
-            place.tables.contains(routine.sourceTable) && place.tables.contains(routine.table)
+        let path = URL(fileURLWithPath: place.path).standardizedFileURL.path
+        let available = Set(place.tables)
+        let candidates = saved.filter { routine in
+            (routine.document == path || routine.allowsCopies) &&
+            routine.document.lowercased().hasSuffix(".numbers") &&
+            routine.sourceDocument == routine.document && routine.sheet == place.sheet &&
+            routine.sourceSheet == routine.sheet && available.contains(routine.sourceTable) &&
+            available.contains(routine.table)
         }
+        let ordered = candidates.filter { $0.document == path } + candidates.filter { $0.document != path }
+        var seen = Set<[String]>()
+        return ordered.filter { seen.insert([$0.sourceTable, $0.table]).inserted }
     }
 
     static func pairs(at place: TablePlace, saved: [SavedRoutine] = []) -> [TablePair] {
         let file = URL(fileURLWithPath: place.path)
-        let exact = bindings(at: place, saved: saved)
-        let bound = exact.compactMap { routine -> TablePair? in
+        let candidates = bindings(at: place, saved: saved)
+        let bound = candidates.compactMap { routine -> TablePair? in
             guard let source = try? NumbersDocument(file: file, sheet: place.sheet, table: routine.sourceTable),
                   let table = try? NumbersDocument(file: file, sheet: place.sheet, table: routine.table) else { return nil }
             return TablePair(source: source, table: table, key: routine.key)
@@ -331,7 +338,7 @@ enum NumbersSource {
         // locked, too large). Say how many, never which values.
         let tried = min(place.tables.count, 8)
         if read.count < tried { Log.write("tables: \(tried - read.count) of \(tried) could not be read by NumbersDocument") }
-        let learned = choose(read.map { ($0.doc, $0.state) }, excluding: exact)
+        let learned = choose(read.map { ($0.doc, $0.state) }, excluding: candidates)
         return bound + learned.prefix(TableWatcher.maxSources).map {
             TablePair(source: $0.source, table: $0.table, key: $0.key)
         }
