@@ -60,6 +60,7 @@ final class TableWatcher {
     private var watches: [Watch] = []
     private var lastClassified = Date.distantPast
     private var focusTask: Task<Void, Never>?
+    private var activationEpoch: UInt64 = 0
 
     /// The person's saved limit, read by the engine at every new offer.
     private let limit: @Sendable () -> AmountLimit?
@@ -102,9 +103,19 @@ final class TableWatcher {
         Log.write("tables: watching")
         focusTask = Task { [weak self] in
             let events = NSWorkspace.shared.notificationCenter.notifications(named: NSWorkspace.didActivateApplicationNotification)
-            for await _ in events {
+            for await event in events {
                 guard !Task.isCancelled, let self else { return }
-                if !self.source.isActive() { self.routine.leftVoiceWindow(reason: "appDeactivated") }
+                // During activation the workspace snapshot can still name the previous app.
+                // Trust the notification identity, and discard already superseded events.
+                guard let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+                    if !self.source.isActive() { self.routine.leftVoiceWindow(reason: "unknownActivation") }
+                    continue
+                }
+                if NumbersApp.ids.contains(app.bundleIdentifier ?? "") { continue }
+                if !app.isActive && self.source.isActive() { continue }
+                guard self.place?.path.lowercased().hasSuffix(".numbers") == true else { continue }
+                self.activationEpoch &+= 1
+                self.routine.leftVoiceWindow(reason: "otherAppActivated")
             }
         }
         task = Task { [weak self] in
@@ -176,8 +187,11 @@ final class TableWatcher {
         }
         guard routine.canObserve || routine.watchingVoiceWindow else { return }
         let locate = source.locate
+        let epoch = activationEpoch
+        let prompt = routine.latest?.run.id
+        let stage = routine.stage
         let found = await Task.detached { locate() }.value
-        guard !Task.isCancelled, !isSpokenTo() else { return }
+        guard !Task.isCancelled, !isSpokenTo(), epoch == activationEpoch else { return }
         guard source.isActive() else {
             routine.leftVoiceWindow(reason: "inactiveDuringLookup")
             return
@@ -194,7 +208,9 @@ final class TableWatcher {
         if !sameWindow {
             routine.leftVoiceWindow(reason: "documentChanged")
             if routine.stage == .result, routine.candidate != nil { routine.waveOff() }
-        } else { routine.returnedToVoiceWindow() }
+        } else if prompt == routine.latest?.run.id, stage == routine.stage {
+            routine.returnedToVoiceWindow()
+        }
         guard routine.canObserve else { return }
         // A changing selection can reorder the Apple Event enumeration. A new
         // unrelated table must not tear down the microphone on a stable review.
