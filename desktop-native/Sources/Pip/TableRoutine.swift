@@ -36,8 +36,6 @@ final class TableRoutine {
 
     /// Brings the tables' app forward before anything is written. `--demo-table` has no app to bring.
     var bringFront: () async -> Bool = { await TableRoutine.bringNumbersFront() }
-    /// Saves a limit the person said while a review is up. false: it could not be saved.
-    var keepLimit: @Sendable (AmountLimit) -> Bool = { _ in false }
     /// Reads a spoken change the rules don't know. nil: no model is allowed or none answered.
     var interpret: (@Sendable (String, TablePreview) async -> TableChange?)?
 
@@ -55,7 +53,7 @@ final class TableRoutine {
 
     /// Never spend a first observation while the previous offer still owns the pill.
     var canObserve: Bool {
-        (stage == .off || stage == .review || stage == .nudge) && !changing && mayShow()
+        (stage == .off || stage == .review || stage == .nudge) && !changing && !dismissing && mayShow()
     }
     var hasRoutinePrompt: Bool { proposed != nil || run?.fromRoutine != nil }
 
@@ -158,6 +156,7 @@ final class TableRoutine {
     /// including any in-flight recognition callback, without losing the run's Undo.
     var canListen: () -> Bool = { true }
     private var windowLeft = false
+    private var dismissing = false
     var watchingVoiceWindow: Bool {
         (stage == .review || candidate != nil) && input?.listenWhileVisible == true
     }
@@ -173,7 +172,7 @@ final class TableRoutine {
 
     /// The watcher has checked both the front app and the exact document and sheet.
     func returnedToVoiceWindow() {
-        guard windowLeft, !changing, watchingVoiceWindow, canListen(), let run else { return }
+        guard windowLeft, !dismissing, !changing, watchingVoiceWindow, canListen(), let run else { return }
         windowLeft = false
         listen(for: run)
     }
@@ -220,6 +219,7 @@ final class TableRoutine {
         voice = nil
         publish()
         windowLeft = false
+        dismissing = false
         input?.listenWhileVisible = review.preview.destination.lowercased().contains(".numbers › ")
         listen(for: review, cue: .rows(review.preview.rows.count))
     }
@@ -273,6 +273,7 @@ final class TableRoutine {
 
     /// ⌃⏎ or a click. Only the review the person sees is approved, by its own id.
     func accept() {
+        guard !dismissing else { return }
         if stage == .result { return saveRoutine() }
         if proposed != nil { return confirmRule(approval: nil) }
         guard stage == .review, !changing, let batch, let review = run, review.face.clickAccepts else { return }
@@ -302,20 +303,16 @@ final class TableRoutine {
 
     /// The wave-off key and the ×: away with the offer, Stop while working, away with a result.
     func waveOff() {
-        if stage == .review, proposed != nil, !changing {
-            proposed = nil
-            routineNotice = "Rule discarded"
-            return limitChanged()
-        }
         switch stage {
         case .review:
             guard let batch, let id = run?.id else { return leave(finished: false) }
             proposed = nil
-            step()
-            input?.show(nil)
+            dismissing = true
+            let closing = step()
+            leftVoiceWindow()
             Task {
                 let dismissed = await batch.dismiss(id)
-                guard self.stage == .review, self.run?.id == id else { return }
+                guard closing == self.token, self.stage == .review, self.run?.id == id else { return }
                 guard let dismissed else { return self.leave(finished: false) }
                 self.wavedOff = true
                 self.show(note: PillLook(dismissed.face))
@@ -343,8 +340,11 @@ final class TableRoutine {
         switch stage {
         case .review:
             publish()
-        case .result, .note, .nudge:
-            // Do not take Undo away from under the pointer.
+        case .result:
+            // Naming has no timeout. The full Undo window starts when the person
+            // saves, declines, or moves away from a completed receipt.
+            if inside || candidate != nil { step() } else { leaveLater(Self.resultSeconds) }
+        case .note, .nudge:
             if inside { step() } else { leaveLater(Self.noteSeconds) }
         case .off, .working, .undoing:
             break
@@ -489,11 +489,7 @@ final class TableRoutine {
                     self.publish()
                     self.listenAgain()
                 }
-            case .stop:
-                candidate = nil
-                input?.show(nil)
-                voice = nil
-                publish()
+            case .stop: declineSave()
             default:
                 routineNotice = "Say save, or save as followed by a name."
                 publish()
@@ -502,7 +498,15 @@ final class TableRoutine {
             return
         }
         guard stage == .review else { return }
-        if note.intent == .stop { return waveOff() }
+        if note.intent == .stop {
+            // No answers the question being asked. The X and Escape instead
+            // dismiss the entire offer and must never reopen the microphone.
+            if proposed != nil, !changing {
+                routineNotice = "Rule discarded"
+                return limitChanged()
+            }
+            return waveOff()
+        }
         guard !changing else { return }
         if proposed != nil {
             if note.intent == .approve { confirmRule(approval: note) }
@@ -536,7 +540,13 @@ final class TableRoutine {
                     return
                 }
             }
-            let reply = await batch.respond(to: note, today: DayDate(date: Date()), keep: keepLimit, interpret: interpret)
+            let reply: SteeringReply
+            if case .edit(let text) = note.intent, let amount = AmountLimit(phrase: text) {
+                // A one-off correction never reaches the persistent rule book.
+                reply = await batch.applyOnce(amount, for: shown.id).map(SteeringReply.review) ?? .stopped
+            } else {
+                reply = await batch.respond(to: note, today: DayDate(date: Date()), interpret: interpret)
+            }
             self.changing = false
             guard self.stage == .review, self.run?.id == shown.id else { return }
             switch reply {
@@ -557,7 +567,11 @@ final class TableRoutine {
                 self.whyPinned = true
                 self.listen(for: revised)
             case .stopped:
-                return self.leave(finished: false)       // the engine dropped the review
+                if let summary = await batch.nothingLeftSummary, self.reviewID == shown.id {
+                    return self.show(note: PillLook(text: summary, accessory: .none, dog: .done, demo: false))
+                }
+                if self.reviewID == shown.id { self.leave(finished: false) }
+                return
             case .pending, .stale, .unavailable:
                 self.understood = (.unclear, nil)
             }
@@ -626,7 +640,9 @@ final class TableRoutine {
             guard self.reviewID == shown.id, self.proposed != nil else { return }
             self.proposed = nil
             guard let revised else {
-                self.show(note: PillLook(text: "Rule saved. No rows written.", accessory: .none, dog: .leaving, demo: false))
+                let outcome = await batch.nothingLeftSummary ?? "No rows written."
+                guard self.reviewID == shown.id else { return }
+                self.show(note: PillLook(text: "Rule saved. " + outcome, accessory: .none, dog: .leaving, demo: false))
                 return
             }
             self.run = revised
@@ -641,6 +657,18 @@ final class TableRoutine {
             self.publish()
             self.listen(for: revised, cue: .rows(revised.preview.rows.count))
         }
+    }
+
+    /// Declining a save does not dismiss the verified result or its Undo.
+    func declineSave() {
+        guard stage == .result, candidate != nil else { return }
+        candidate = nil
+        suggestedName = nil
+        routineNotice = nil
+        input?.show(nil)
+        voice = nil
+        publish()
+        leaveLater(Self.resultSeconds)
     }
 
     /// Stays on the verified result so saving (or declining) never takes Undo away.
@@ -678,7 +706,13 @@ final class TableRoutine {
             let revised = await batch.applyLimit(shown.id)
             self.changing = false
             guard self.stage == .review, self.run?.id == shown.id else { return }
-            guard let revised else { return self.leave(finished: false) }   // no row is left to offer
+            guard let revised else {
+                let summary = await batch.nothingLeftSummary
+                guard self.reviewID == shown.id else { return }
+                if let summary { self.show(note: PillLook(text: summary, accessory: .none, dog: .done, demo: false)) }
+                else { self.leave(finished: false) }
+                return
+            }
             self.run = revised
             self.follow(revised)
             self.listen(for: revised)
@@ -767,7 +801,7 @@ final class TableRoutine {
             listen(for: result, cue: .saveRoutine)
         }
         nodNext = false
-        leaveLater(Self.resultSeconds)
+        if candidate == nil { leaveLater(Self.resultSeconds) }
     }
 
     private func show(note look: PillLook) {
@@ -783,7 +817,7 @@ final class TableRoutine {
         let me = step()
         Task {
             try? await Task.sleep(for: .seconds(seconds))
-            guard me == self.token, !self.hovering else { return }
+            guard me == self.token, !self.hovering, self.candidate == nil else { return }
             self.leave(finished: true)
         }
     }
@@ -793,6 +827,7 @@ final class TableRoutine {
         let renew = finished && !wavedOff
         step()
         stage = .off
+        dismissing = false
         proposed = nil
         candidate = nil
         routineNotice = nil

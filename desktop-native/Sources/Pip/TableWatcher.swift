@@ -26,6 +26,8 @@ struct TableSource {
     var pairs: @Sendable (TablePlace) -> [TablePair]
     /// The tables that could be filled, for work Eti knows. Blocking. Called off the main thread, with `pairs`.
     var open: @Sendable (TablePlace) -> [OpenTable] = { _ in [] }
+    /// Explicit Numbers bindings take precedence over the bounded search for examples.
+    var matchingPairs: (@Sendable (TablePlace, [SavedRoutine]) -> [TablePair])? = nil
 }
 
 /// Finds the tables to watch and forwards every change to PipCore's engine (`TableBatch.observe`).
@@ -45,7 +47,7 @@ final class TableWatcher {
     }
 
     static let interval = 1.0
-    static let maxSources = 3
+    nonisolated static let maxSources = 3
     /// Seconds without a key before Eti says that it noticed something.
     static let typingPause = 2.0
 
@@ -144,8 +146,13 @@ final class TableWatcher {
         guard let index = watches.firstIndex(where: { $0.batch === batch }) else { return }
         let pair = watches[index].pair
         let fresh = makeBatch(pair)
-        watches[index].batch = fresh
-        Task { _ = await fresh.observe() }   // the baseline: only rows typed from now on count
+        // Preserve the quiet snapshot across Undo, but let the normal tick deliver
+        // the first saved offer if more rows arrived while the receipt was up.
+        Task {
+            await fresh.inheritQuiet(from: batch)
+            guard let current = watches.firstIndex(where: { $0.batch === batch }) else { return }
+            watches[current].batch = fresh
+        }
     }
 
     private func tick() async {
@@ -162,8 +169,10 @@ final class TableWatcher {
         let locate = source.locate
         let found = await Task.detached { locate() }.value
         guard !Task.isCancelled, !isSpokenTo() else { return }
-        if found != place { routine.leftVoiceWindow() }
-        else if found != nil { routine.returnedToVoiceWindow() }
+        if found != place {
+            routine.leftVoiceWindow()
+            if routine.stage == .result, routine.candidate != nil { routine.waveOff() }
+        } else if found != nil { routine.returnedToVoiceWindow() }
         guard routine.canObserve, source.isActive() else { return }
         if found != place || (watches.isEmpty && !hasOpenTable && Date().timeIntervalSince(lastClassified) > 5) {
             await settle(on: found)
@@ -181,9 +190,12 @@ final class TableWatcher {
                     onTold(true)
                     if let change = work.change { routine.change(change) }
                 }
-            } else if work.wasTold {
-                known.want(nil)
-                onTold(false)
+            } else {
+                if let summary = await work.batch.nothingLeftSummary { routine.nudge(summary) }
+                if work.wasTold {
+                    known.want(nil)
+                    onTold(false)
+                }
             }
         }
         await observePairs()
@@ -218,11 +230,16 @@ final class TableWatcher {
         }
         let pairs = source.pairs
         let open = source.open
-        let (chosen, tables) = await Task.detached { (pairs(found), open(found)) }.value
-        guard place == found else { return }
+        let matching = source.matchingPairs, maxSources = Self.maxSources
+        let saved = routine.savedRoutines?.all ?? []
+        let (chosen, tables) = await Task.detached {
+            let selected = matching?(found, saved) ?? Array(pairs(found).prefix(maxSources))
+            return (selected, open(found))
+        }.value
+        guard !Task.isCancelled, place == found else { return }
         known.open(tables)
         hasOpenTable = !tables.isEmpty
-        watches = chosen.prefix(Self.maxSources).map { pair in
+        watches = chosen.map { pair in
             Watch(pair: pair, batch: makeBatch(pair))
         }
         Log.write("tables: \(found.tables.count) on the sheet, \(watches.count) source(s) to learn from")
@@ -234,7 +251,12 @@ final class TableWatcher {
         for watch in watches where routine.plan == nil {
             guard !Task.isCancelled, routine.canObserve else { return }
             if routine.hasRoutinePrompt, routine.batch !== watch.batch { continue }
-            guard let review = await watch.batch.observe(), review.phase == .review else { continue }
+            guard let review = await watch.batch.observe(), review.phase == .review else {
+                if let summary = await watch.batch.nothingLeftSummary, !Task.isCancelled {
+                    routine.nudge(summary)
+                }
+                continue
+            }
             guard !Task.isCancelled, routine.canObserve, !isOff(review) else {
                 await watch.batch.stop(review.id)
                 continue
@@ -255,7 +277,8 @@ enum NumbersSource {
             isActive: { NumbersApp.ids.contains(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "") },
             locate: { locate() },
             pairs: { pairs(at: $0) },
-            open: { open(at: $0) })
+            open: { open(at: $0) },
+            matchingPairs: { pairs(at: $0, saved: $1) })
     }
 
     /// Every table with an empty last row, read once.
@@ -278,8 +301,25 @@ enum NumbersSource {
 
     /// Reads each table once through PipCore's adapter (which refuses formulas, non-text cells,
     /// locked or large tables) and picks the pairs. See `TableWatcher`.
-    static func pairs(at place: TablePlace) -> [TablePair] {
+    static func bindings(at place: TablePlace, saved: [SavedRoutine]) -> [SavedRoutine] {
         let file = URL(fileURLWithPath: place.path)
+        return saved.filter { routine in
+            routine.document == file.standardizedFileURL.path && routine.sheet == place.sheet &&
+            routine.sourceDocument == routine.document && routine.sourceSheet == routine.sheet &&
+            place.tables.contains(routine.sourceTable) && place.tables.contains(routine.table)
+        }
+    }
+
+    static func pairs(at place: TablePlace, saved: [SavedRoutine] = []) -> [TablePair] {
+        let file = URL(fileURLWithPath: place.path)
+        let exact = bindings(at: place, saved: saved)
+        let bound = exact.compactMap { routine -> TablePair? in
+            guard let source = try? NumbersDocument(file: file, sheet: place.sheet, table: routine.sourceTable),
+                  let table = try? NumbersDocument(file: file, sheet: place.sheet, table: routine.table) else { return nil }
+            return TablePair(source: source, table: table, key: routine.key)
+        }
+        // The adapter and TableBatch validate each exact binding when observed.
+        // Discovery limits, blank-row guesses and other tables never displace it.
         var read: [(doc: NumbersDocument, state: TableState)] = []
         for name in place.tables.prefix(8) {
             guard let doc = try? NumbersDocument(file: file, sheet: place.sheet, table: name),
@@ -290,17 +330,22 @@ enum NumbersSource {
         // locked, too large). Say how many, never which values.
         let tried = min(place.tables.count, 8)
         if read.count < tried { Log.write("tables: \(tried - read.count) of \(tried) could not be read by NumbersDocument") }
-        return choose(read.map { ($0.doc, $0.state) }).map { TablePair(source: $0.source, table: $0.table, key: $0.key) }
+        let learned = choose(read.map { ($0.doc, $0.state) }, excluding: exact)
+        return bound + learned.prefix(TableWatcher.maxSources).map {
+            TablePair(source: $0.source, table: $0.table, key: $0.key)
+        }
     }
 
     /// The choice itself, on what was read. Shared with the made-up tables of `--demo-table`.
-    static func choose<T: TableWriter>(_ tables: [(T, TableState)]) -> [(source: T, table: T, key: String)] {
+    static func choose<T: TableWriter>(_ tables: [(T, TableState)], excluding saved: [SavedRoutine] = [])
+        -> [(source: T, table: T, key: String)] {
         func blank(_ row: [String]) -> Bool { row.allSatisfy(\.isEmpty) }
         let targets = tables.filter { $0.1.rows.last.map(blank) == true }
         guard targets.count == 1, let target = targets.first else { return [] }
         return tables.compactMap { candidate in
             let state = candidate.1
             guard !state.rows.isEmpty, !state.rows.contains(where: blank), let key = key(of: state) else { return nil }
+            guard !saved.contains(where: { $0.sourceTable == state.table && $0.table == target.1.table }) else { return nil }
             return (candidate.0, target.0, key)
         }
     }
