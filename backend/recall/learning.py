@@ -20,7 +20,7 @@ file never changes; remove the edit to go back). `revision` goes up on every cha
 decisions know when learning changed something.
 
 Rules:
-- An item is considered after the SAME answer twice (ACTIVATE_AFTER).
+- An item needs the same answer on distinct cases (ACTIVATE_AFTER).
 - Only a "use" item whose option makes Pip quieter (action none) turns on by itself.
   Everything else waits as "pending" with a question until confirm(id, choice).
 - The engine only learns a reply that passes the option's code check.
@@ -210,19 +210,32 @@ class LearningOverlay:
         self._items.append(item)
         return item
 
+    @staticmethod
+    def _record_case(item: dict, case_id: str) -> bool:
+        """Under the overlay lock, use the evidence itself as the counter."""
+        cases = item["learned_from"]
+        if case_id in cases:
+            return False
+        cases.append(case_id)
+        item["count"] = len(cases)
+        return True
+
     def observe(self, card_id: str, option: dict, says: str, case_id: str, *, watched: bool = False) -> Dict[str, Any]:
         """A person picked `option` for reply `says`. Returns the item (observed | active | pending)."""
+        case_id = case_id.strip() if isinstance(case_id, str) else ""
+        if not case_id or (watched and has_secret(says)):
+            return {"id": None, "status": "skipped", "examples": [], "count": 0}
         says = str(says or "")[:MAX_EXAMPLE]
         pattern = normalise(says)
-        example: Optional[Dict[str, Any]]
+        if not pattern:
+            return {"id": None, "status": "skipped", "examples": [], "count": 0}
         if watched:
             # Owner decision (#55, PR #64): a watched screen teaches like an answered one, but stays local.
             # The normalised pattern and its cue words live in this overlay only (PIP_LEARNED_PATH), bounded,
             # and never in spans, scores, exports, stats or day lines (public_item strips them). A screen
             # that names or shows a secret teaches nothing. What the person sees stays generic.
             pattern = pattern[:MAX_PATTERN].rsplit(" ", 1)[0] if len(pattern) > MAX_PATTERN else pattern
-            example = None if has_secret(says) or not pattern else {
-                "pattern": pattern, "cues": watched_cues(pattern), "case_id": case_id, "watched": True}
+            example = {"pattern": pattern, "cues": watched_cues(pattern), "case_id": case_id, "watched": True}
             says = "a watched reply"
         else:
             example = {"says": says, "pattern": pattern, "case_id": case_id}
@@ -231,12 +244,10 @@ class LearningOverlay:
             if item is None:
                 name = f'{option["label"]} -> {_verb(option)}: "{_snippet(says)}"'
                 item = self._new(card_id, option, "use", name, safety_of(option))
-            item["count"] += 1
-            if example and example["pattern"] and all(e.get("pattern") != example["pattern"]
-                                                      for e in item["examples"]):
+            if not self._record_case(item, case_id):
+                return dict(item)
+            if all(e.get("pattern") != example["pattern"] for e in item["examples"]):
                 item["examples"].append(example)
-            if case_id and case_id not in item["learned_from"]:
-                item["learned_from"].append(case_id)
             if item["status"] == "observed" and item["count"] >= ACTIVATE_AFTER:
                 if item["safety"] == "quieter":
                     item["status"] = "active"
@@ -249,7 +260,7 @@ class LearningOverlay:
 
     def observe_decline(self, card_id: str, option: dict, key: str, display: str, case_id: str) -> Optional[Dict[str, Any]]:
         """A person said no to `option`; `key` identifies similar replies (the option's cue phrases)."""
-        if not key:
+        if not key or not isinstance(case_id, str) or not case_id.strip():
             return None
         with self._lock:
             item = self._find(card_id, option["id"], "stop", key)
@@ -257,9 +268,8 @@ class LearningOverlay:
                 name = f"{option['label']} -> stop for '{display}' replies"
                 item = self._new(card_id, option, "stop", name, "quieter")
                 item["key"], item["display"] = key, display
-            item["count"] += 1
-            if case_id and case_id not in item["learned_from"]:
-                item["learned_from"].append(case_id)
+            if not self._record_case(item, case_id.strip()):
+                return dict(item)
             if item["status"] == "observed" and item["count"] >= ACTIVATE_AFTER:
                 item["status"] = "pending"  # never silently "stay quiet forever": ask once
                 item["question"] = f"Stop {_stop_verb(option)} for '{display}' replies?"
@@ -270,7 +280,7 @@ class LearningOverlay:
     def observe_note(self, card_id: str, option: dict, key: str, display: str, change: Dict[str, Any],
                      case_id: str) -> Optional[Dict[str, Any]]:
         """The person gave a note of kind `key` (e.g. 'date_shift:+2d') on an offer of `option`."""
-        if not key:
+        if not key or not isinstance(case_id, str) or not case_id.strip():
             return None
         with self._lock:
             item = self._find(card_id, option["id"], "note", key)
@@ -278,9 +288,8 @@ class LearningOverlay:
                 name = f"{option['label']} -> {display}"
                 item = self._new(card_id, option, "note", name, "safe")
                 item["key"], item["display"], item["change"] = key, display, dict(change)
-            item["count"] += 1
-            if case_id and case_id not in item["learned_from"]:
-                item["learned_from"].append(case_id)
+            if not self._record_case(item, case_id.strip()):
+                return dict(item)
             if item["status"] == "observed" and item["count"] >= ACTIVATE_AFTER:
                 item["status"] = "pending"  # a note changes an action: always ask once
                 item["question"] = f"Always {display} for '{_snippet(option['label'], 30)}'?"
