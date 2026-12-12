@@ -34,6 +34,9 @@ final class TableRoutine {
     /// batch a fresh start. Not called after a wave-off: that answer holds for the day.
     var onFinished: (TableBatch) -> Void = { _ in }
 
+    /// What the person said to an offer for known work: yes (every row was checked), no, or Undo.
+    var onAnswer: (KnownProcess, HabitBook.Answer) -> Void = { _, _ in }
+
     /// Brings the tables' app forward before anything is written. `--demo-table` has no app to bring.
     var bringFront: () async -> Bool = { await TableRoutine.bringNumbersFront() }
     /// Saves a limit the person said while a review is up. false: it could not be saved.
@@ -49,7 +52,7 @@ final class TableRoutine {
         // the earlier run's Undo away.
         didSet {
             guard let run, let batch, stage != .off, stage != .review else { return }
-            if kept?.run.id == run.id { kept?.run = run } else { kept = Latest(run: run, batch: batch) }
+            if kept?.run.id == run.id { kept?.run = run } else { kept = Latest(run: run, batch: batch, process: process) }
         }
     }
     /// The newest run for the window. It stays after the pill left, with the batch that made it:
@@ -60,6 +63,8 @@ final class TableRoutine {
         let startedAt = Date()
         var run: TableRun
         let batch: TableBatch
+        /// The known work it was. nil: learned from a typed row.
+        var process: KnownProcess?
         /// Undo removed the verified rows.
         var undone = false
         /// The closing line of an Undo that left something to look at.
@@ -75,6 +80,8 @@ final class TableRoutine {
     /// The steps of work Eti recognised. nil: the offer comes from a row the person typed.
     private(set) var plan: PlanLook?
     private var process: KnownProcess?
+    /// The known work of the offer or run on the pill.
+    var offered: KnownProcess? { process }
     private var mailIsOpen = false
     /// Checked rows that already had their pause.
     private var paused = 0
@@ -239,6 +246,7 @@ final class TableRoutine {
                 guard self.stage == .review, self.run?.id == id else { return }
                 guard let dismissed else { return self.leave(finished: false) }
                 self.wavedOff = true
+                if let process = self.process { self.onAnswer(process, .no) }
                 self.show(note: PillLook(dismissed.face))
             }
         case .working:
@@ -348,6 +356,7 @@ final class TableRoutine {
         switch outcome {
         case .removed:
             kept?.undone = true
+            if let process = kept?.process { onAnswer(process, .undo) }
             let unchecked = done.preview.rows.filter { $0.state == .failed || $0.state == .written }.map(\.range)
             kept?.note = unchecked.isEmpty ? nil : "Look at \(unchecked.joined(separator: ", "))."
         case .refused:
@@ -509,6 +518,7 @@ final class TableRoutine {
         run = result
         follow(result)
         stage = .result
+        if result.phase == .done, let process { onAnswer(process, .yes) }
         publish(nod: nodNext)
         nodNext = false
         leaveLater(Self.resultSeconds)

@@ -232,10 +232,15 @@ struct LabelledText {
 
     // MARK: Values
 
-    private enum Kind { case key, amount, month, day, name }
+    enum Kind: String, Codable, CaseIterable, Sendable {
+        case amount, day, month, key, name
+        /// Exactly as the document writes it. Only for learned work.
+        case text
+    }
 
     /// The one place that decides what a field holds: by the field's own name, not by the label in the document.
     private static func kind(_ field: KnownProcess.Field) -> Kind {
+        if let kind = field.kind { return kind }
         if field.isKey { return .key }
         switch field.name {
         case "Commission", "Amount": return .amount
@@ -259,10 +264,11 @@ struct LabelledText {
         case .month: written = WrittenValue.month(text)
         case .day: written = WrittenValue.day(text)
         case .name: written = name(words, sure: sure)
+        case .text: written = words.contains(":") || (!sure && words.count > 6) ? nil : text
         }
         if let written, written.count <= 256 { return .text(written) }
         switch kind(field) {
-        case .key, .name: return sure ? .unclear : nil
+        case .key, .name, .text: return sure ? .unclear : nil
         case .amount, .month, .day: return sure || figures ? .unclear : nil
         }
     }

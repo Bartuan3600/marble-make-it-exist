@@ -14,12 +14,18 @@ public struct KnownProcess: Equatable, Identifiable, Sendable {
         public let aliases: [String]
         /// The field whose value names one case, such as the statement number. Exactly one per process.
         public let isKey: Bool
+        /// What the field holds. nil: its name says it ("Amount", "Date").
+        var kind: LabelledText.Kind?
+        /// Work learned from the person: the column they filled. Then only this column counts, not the labels.
+        var header: String?
 
         public init(_ name: String, aliases: [String] = [], isKey: Bool = false) {
             self.name = name
             self.aliases = aliases
             self.isKey = isKey
         }
+
+        func fills(_ column: String) -> Bool { header.map { Self.plain($0) == Self.plain(column) } ?? means(column) }
 
         public func means(_ label: String) -> Bool {
             let wanted = Self.plain(label)
@@ -85,6 +91,10 @@ public struct KnownProcess: Equatable, Identifiable, Sendable {
         self.canFinish = canFinish
     }
 
+    /// The person showed Eti this work (`HabitBook`). It is not one of the samples in the library.
+    public var isLearned: Bool { id.hasPrefix(Self.learned) }
+    static let learned = "learned:"
+
     public var key: Field? { fields.first(where: \.isKey) }
 
     /// The one field a label stands for. nil: none, or more than one.
@@ -95,7 +105,10 @@ public struct KnownProcess: Equatable, Identifiable, Sendable {
 
     /// Which field fills which column of a table. nil: a column is unknown, used twice, or the key is missing.
     public func columns(for headers: [String]) -> [TablePreview.Column]? {
-        let found = headers.map { field(for: $0)?.name }
+        let found = headers.map { header -> String? in
+            let fits = fields.filter { $0.fills(header) }
+            return fits.count == 1 ? fits[0].name : nil
+        }
         guard !headers.isEmpty, !found.contains(nil), Set(found).count == headers.count,
               let key, found.contains(key.name) else { return nil }
         return zip(found, headers).map { TablePreview.Column(source: $0!, destination: $1) }
