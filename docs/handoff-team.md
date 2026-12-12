@@ -11,6 +11,15 @@ Written by Kai's agent, approved by Kai. Read this first, then `desktop-native/R
 - **Mert**: see "Mert's tasks" below.
 - Talk on GitHub issue #9. Posts under someone's name only with their OK.
 
+## How we work together
+1. Check issue #9, open issues and PRs before starting anything and before pushing.
+2. Post one line on #9 when you start (what, which files/branch) and when it's pushed (commit) or blocked.
+3. Stay in your lane (Kai UI, Maxi everything else, Mert film/submission/rehearsal). Need another lane? Ask on #9.
+4. One app branch `issue/119`: pull before push, no force-push, never `main`.
+5. Small, frequent pushes; `sh desktop-native/verify.sh` stays green.
+6. Bugs go to #9 with the exact error line and the owner.
+7. Whoever changes the status updates this file.
+
 ## Branches
 - `issue/119` (PR #133, draft): the native app. Pill, routine card, Numbers scene, voice UI, real-pill wiring to the Numbers engine. Main working branch for the app.
 - `issue/138` (PR #139): Maxi's rehearsal build: demo workbook `desktop-native/fixtures/Payables (sample).numbers`, recording setup in its README, Reminder checks. **Merged into `issue/119`** (17a915a).
