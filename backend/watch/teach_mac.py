@@ -19,6 +19,22 @@ from backend.teach import Observation, Recorder
 from backend.watch.macos import MacSystem, ScreencaptureShot
 
 
+RECORD_PERMISSIONS = ("Accessibility", "Screen Recording", "Input Monitoring")
+
+
+def missing_permissions(mac, quartz) -> list[str]:
+    """Which of the recorder's three macOS permissions this process lacks (preflight only, no prompt)."""
+    ok = {"Accessibility": mac.accessibility_ok(), "Screen Recording": mac.screen_recording_ok(),
+          "Input Monitoring": bool(quartz.CGPreflightListenEventAccess())}
+    return [name for name in RECORD_PERMISSIONS if not ok[name]]
+
+
+def permission_message(missing: list[str]) -> str:
+    """The one line the app shows: exactly what to switch on, and that Etc. must be restarted afterwards."""
+    return ("Turn on Etc. in Privacy & Security › " + ", ".join(missing) +
+            ", then quit and reopen Etc. and record again.")
+
+
 def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, *, on_session=None, name=""):
     if sys.platform != "darwin" or os.getenv("MOCK_MODE", "true").lower() not in ("0", "false", "no"):
         raise RuntimeError("Live Mac recording is off. Use Recorder with fictional observations offline.")
@@ -30,8 +46,9 @@ def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, 
     import CoreFoundation as cf
 
     mac = MacSystem()
-    if not mac.accessibility_ok() or not mac.screen_recording_ok() or not q.CGPreflightListenEventAccess():
-        raise PermissionError("Accessibility, Screen Recording and Input Monitoring are required")
+    missing = missing_permissions(mac, q)
+    if missing:
+        raise PermissionError(permission_message(missing))
     directory.mkdir(mode=0o700)
     recorder = Recorder(on_session=on_session, name=name)
     workspace = kit.NSWorkspace.sharedWorkspace()
@@ -127,7 +144,7 @@ def record(directory: Path, apps: list[str], seconds=45, stopped=lambda: False, 
     tap = q.CGEventTapCreate(q.kCGSessionEventTap, q.kCGHeadInsertEventTap,
                              q.kCGEventTapOptionListenOnly, mask, receive, None)
     if tap is None:
-        raise PermissionError("Could not start listen-only event tap")
+        raise PermissionError(permission_message(["Input Monitoring"]))  # tap refused: Input Monitoring is off
     source = cf.CFMachPortCreateRunLoopSource(None, tap, 0)
     loop = cf.CFRunLoopGetCurrent()
     mode = cf.kCFRunLoopDefaultMode

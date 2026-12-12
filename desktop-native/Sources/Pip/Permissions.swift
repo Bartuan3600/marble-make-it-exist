@@ -83,6 +83,28 @@ enum Permissions {
     /// Asked once: the answer does not change while the app runs.
     static let speechStaysOnMac = SFSpeechRecognizer()?.supportsOnDeviceRecognition ?? false
 
+    /// "Record a routine": which of its three permissions are off for Etc. Reading never asks.
+    static func recordMissing() -> [RecordAccess.Need] {
+        RecordAccess.missing(accessibility: AXIsProcessTrusted(), screenRecording: CGPreflightScreenCaptureAccess(),
+                             inputMonitoring: CGPreflightListenEventAccess())
+    }
+
+    /// The person pressed Record: macOS adds Etc. to each list that is still off (Screen Recording and
+    /// Input Monitoring list an app only after it asked once) and may show its own note. Then the pane of
+    /// the first missing permission opens. Nothing is switched on by the app.
+    static func askForRecording(_ missing: [RecordAccess.Need]) {
+        for need in missing {
+            switch need {
+            case .accessibility:
+                let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+                _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+            case .screenRecording: _ = CGRequestScreenCaptureAccess()
+            case .inputMonitoring: _ = CGRequestListenEventAccess()
+            }
+        }
+        if let first = missing.first { open(pane: first.pane) }
+    }
+
     static func open(pane: String) {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
             NSWorkspace.shared.open(url)

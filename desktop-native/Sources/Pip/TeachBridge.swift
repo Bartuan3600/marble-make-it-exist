@@ -159,6 +159,13 @@ final class TeachBridge {
         case .record:
             clearRecording()
             guard !apps.isEmpty else { message = "Choose apps in Settings and resume watching first."; return }
+            // The recorder child would stop at once without these; say which one and open its pane.
+            let missing = Permissions.recordMissing()
+            guard missing.isEmpty else {
+                Permissions.askForRecording(missing)
+                message = RecordAccess.message(missing)
+                return
+            }
             message = "Recording for up to two minutes. Save or cancel to stop."
             var session = TeachRecordingSession.idle
             session.isRecording = true

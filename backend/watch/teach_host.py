@@ -171,8 +171,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except PermissionError:
-        emit(error="Check Accessibility, Input Monitoring, Screen Recording and folder permissions.")
+    except PermissionError as error:
+        emit(error=str(error) or "Check Accessibility, Input Monitoring, Screen Recording and folder permissions.")
     except ImportError:
         emit(error="The recorder needs the Mac bridges included in the packaged app.")
     except (ValueError, RuntimeError) as error:
