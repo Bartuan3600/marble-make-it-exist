@@ -274,9 +274,7 @@ final class AppModel {
             if self.teach.ownsPill { self.teach.cancelVoice(); self.teach.waveOff(); return }
             switch self.owner {
             case .demo(let demo): demo.waveOff()
-            case .table:
-                if self.tableRoutine.candidate != nil { self.tableRoutine.declineSave() }
-                else { self.tableRoutine.waveOff() }
+            case .table: self.tableRoutine.escape()   // Not now on the save question, else away
             case .tell: self.stopTelling()
             case .machine: self.driver.send(.waveOff)
             }
@@ -297,6 +295,7 @@ final class AppModel {
         }
         pill.scene.onReward = { [weak self] in self?.reward() }
         tableRoutine.onPraise = { [weak self] in self?.reward() }
+        tableRoutine.saveAsked = { [weak self] in self?.pill.scene.asksSave ?? false }
         pill.scene.onDropRow = { [weak self] item in
             guard let self, !self.teach.ownsPill, case .table = self.owner else { return }
             self.tableRoutine.leaveOut(item)
@@ -350,11 +349,16 @@ final class AppModel {
                 return
             case .table:
                 switch key {
-                case .yes: if self.tableRoutine.takesTreat { self.reward() } else { self.tableRoutine.accept() }
+                case .yes:
+                    // A finished run: the yes key is a treat, until the pill asks "Save as …?". From
+                    // then on it is the Save button. Never a save before the question is on screen.
+                    if TableRoutine.yesKeyIsTreat(takesTreat: self.tableRoutine.takesTreat,
+                                                  saveWaits: self.tableRoutine.candidate != nil,
+                                                  asked: self.pill.scene.asksSave) { self.reward() }
+                    else { self.tableRoutine.accept() }
                 case .waveOff:
                     if self.tableRoutine.isTalking { self.tableRoutine.talk(.cancel) }
-                    else if self.tableRoutine.candidate != nil { self.tableRoutine.declineSave() }   // the save card: Not now
-                    else { self.tableRoutine.waveOff() }
+                    else { self.tableRoutine.escape() }   // Not now on the save question, else away
                 case .why: self.tableRoutine.toggleWhy()
                 case .speak: break
                 }
