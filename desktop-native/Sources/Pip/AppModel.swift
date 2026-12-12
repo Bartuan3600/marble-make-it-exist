@@ -47,6 +47,8 @@ final class AppModel {
     var tableRuns: [TableRecord] = []
     /// The person's limit for table offers.
     var rule: RuleBook.Rule?
+    /// `--demo-setup`: the first start plays its walk with made-up work, and says so.
+    let setupDemo = CommandLine.arguments.contains("--demo-setup")
     /// The first-start screen was read and "Start watching" pressed. Until then Eti watches nothing.
     var welcomed: Bool
     /// What macOS allows right now (first-start screen and Settings).
@@ -151,7 +153,7 @@ final class AppModel {
         switch CommandLine.arguments.first(where: { $0.hasPrefix("--window=") })?.dropFirst("--window=".count) {
         case "settings": tab = .settings
         case "welcome": tab = .welcome
-        default: tab = welcomed ? .story : .welcome
+        default: tab = welcomed && !setupDemo ? .story : .welcome
         }
     }
 

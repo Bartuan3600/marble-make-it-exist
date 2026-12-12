@@ -18,6 +18,17 @@ real Reminders are needed. On macOS the script also builds the app and runs the
 Swift tests with a fake store. The full package requires Xcode 26, Swift 6.2 and
 macOS 26. The Command Line Tools alone may lack XCTest.
 
+## First start
+
+The setup has the window to itself: what Eti watches and needs, a short walk past the work
+apps installed on this Mac, then where Eti can start. The walk checks only which apps are
+installed. It opens and reads none of them. Apps without a connection say "Not yet".
+Settings › First start shows it again.
+
+For the film, `open desktop-native/dist/Etc.app --args --demo-setup` plays the walk through
+Outlook, SAP, Teams and Salesforce with made-up work. It's labelled as a preview, switches
+nothing on, and Eti has no connection to those four apps.
+
 ## Try the real Numbers connection
 
 On a Mac with Numbers and Swift 6, open [NumbersCheck.command](NumbersCheck.command)
