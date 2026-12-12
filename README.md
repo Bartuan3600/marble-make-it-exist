@@ -1,8 +1,64 @@
-# Pip · Task autocomplete for the Marble track
+# Etc. (Eti) · Task Autocomplete for the Marble Track
+
+> **Current focus (`2026-12-12 13:05 CET`):** Get the **macOS native `Etc.app` MVP flow** working end-to-end on `main` (keyboard/click first: Numbers example row → offer → inspect → approve → verified write → Undo + saved rule) before merging or building any extra features.  
+> **Hard submission deadline:** Sat 12 Dec 2026, **23:59 CET** · **Feature freeze:** ~**20:30 CET**.
+
+**Etc.** (formerly Pip) is a macOS desktop companion with a mascot, **Eti**. You perform a repetitive task once by hand (e.g. log one invoice row in Apple Numbers); Eti notices, asks `"Same for the other 3?"`, fills the rest only after your explicit approval, verifies every written cell by read-back, and offers safe **Undo**.
+
+[Team desk](TEAM-DESK.md) · [Contributor rules](AGENTS.md) · [macOS native app guide](desktop-native/README.md) · [Team handoff](docs/handoff-team.md) · [Track brief](docs/marble-reference/event-and-judging.md) · [Langfuse challenge](docs/langfuse-reference/README.md) · [API](contracts/openapi.yaml)
+
+## macOS MVP (`desktop-native/`, on `main`)
+
+Run from the repository root on macOS (Xcode 26 / Swift 6.2 / macOS 26):
+
+```sh
+sh desktop-native/build.sh && open desktop-native/dist/Etc.app
+```
+
+Offline check without personal data or Numbers:
+
+```sh
+sh desktop-native/verify.sh
+```
+
+See [desktop-native/README.md](desktop-native/README.md) for the full Numbers rehearsal steps, keyboard shortcuts (`⌃⏎` approve, `⌃Esc` stop/dismiss, `⌃/` inspect, `⌃T` push-to-talk), and saved-rule flow.
+
+## Current Progress & Parked Work (Saved as PRs)
+
+To keep the team focused on getting the macOS MVP rock-solid first, background agent threads were paused and all in-progress / follow-up work has been preserved on branches and PRs. **Live macOS observations** and **simulated/automated checks** are tracked separately below.
+
+| Area | Status (Live vs. Simulated) | Saved PR / Branch |
+|---|---|---|
+| **Core macOS `Etc.app` (Numbers + Pill + Window + Menu Bar + Mail → Reminders)** | **On `main` (`e93f99d`).** Earlier keyboard Numbers run passed live on `1afefa6` (17.9s). Speed-up (`0b1f4a5`), Undo separation (`f836efd`), story window, and menu bar Pause/Undo are merged and verified in simulation (143 Swift tests, 3 rows vs. 2 rows with €1,000 limit, safe Undo). **Next:** confirm full keyboard/click flow + Undo + saved rule live on `main` (`e93f99d`). | Merged via `#133`, `#141`, `#144`, `#146` |
+| **Native macOS Window Sidebar & Typing Fix** | **Open PR (`MERGEABLE`).** Adds sidebar (Home, What Eti knows, Activity, Routines, Settings) and stops stray typing from landing in the rule field. CI only needs a `Closes #<issue>` line. | PR `#148` (`mert/window-flow` → `main`) |
+| **Learning Date Corrections & Tied-Column Questions (`#149`)** | **Open PR (`CI green`, `MERGEABLE`, simulated/unit tested).** Learns corrected date style, asks only when tied source columns change remaining rows, and silently checks the next manual row. Unverified live on Mac. | PR `#151` (`issue/149` → `main`) |
+| **Langfuse Tracing for Native Numbers (`#142`)** | **Open Draft PR (simulated/unit tested).** Streams native Numbers decisions/read-back/Undo outcomes to Langfuse when keys are present; isolated Mac staging script prepared (`Start-Etc-Tracing.command`). No live native traces or 60s video recorded yet. | PR `#147` (`issue/142` → `issue/119`; retarget to `main`) |
+| **Second App: TextEdit Explicit-File List (`#140`)** | **Open Draft PR (8/8 simulated `TextEditTests` pass on Mac; `CONFLICTING` with `issue/119`).** Live TextEdit run blocked on Accessibility `noPermission` on both test Macs. | PR `#143` (`issue/140` → `issue/119`; retarget/rebase on `main`) |
+| **Web / Chrome Wrong-Invoice Guard Fix (P1 on web desk)** | **Open Draft PR (149 Python Recall + 14 Chrome extension tests pass).** Rejects payment replies naming a different invoice ID (e.g. `INV-118` while `INV-204` is open) in shared Recall and Chrome extension. No established impact on native macOS `Etc.app`. | PR `#152` (`save/chrome-wrong-invoice-fix` → `main`) |
+| **Broader Document Adapters: Excel, PDF, Word, Text (`#150`)** | **In progress by Kai (outside core MVP).** File-table adapter for CSV/TSV/TXT/MD/RTF + ZIP reader/writer drafted; Excel/Word/PDF pending. | Issue `#150` |
+| **Legacy Standalone Packaging (Windows / Electron Mac)** | **Parked Draft PRs (`CI green`, pre-native `Etc.app`).** Kept for reference only unless needed post-MVP. | PR `#105` (`#95`), PR `#106` (`#96`), PR `#108` (`#47`) |
+
+## Ideas & Backlog — What We Could Do After macOS MVP Works
+
+Once the core keyboard-first macOS `Etc.app` Numbers + Rule + Undo flow is verified cleanly on `main`, here are the highest-value next steps in priority order:
+
+1. **Polish & merge macOS UI (`PR #148`):** Add `Closes #<issue>`, merge sidebar + rule-field typing fix, and re-verify `Etc.app` on Mac.
+2. **Live spoken approval (`"Yes"` / `"Yes, but skip the last one"`):** Verify real-mic approval & Undo once Watching/pill visibility and keyboard MVP are confirmed solid (simulated voice already passes 7/7 trials).
+3. **Smarter learning from one correction (`PR #151` / `#149`):** Merge date-style learning and tied-column disambiguation questions, then demo on a fresh table.
+4. **Langfuse live traces + 60-second Langfuse challenge video (`PR #147` / `#142`):** Retarget to `main`, run one real traced Numbers session with personal `.env` keys, add an online evaluator, and record the 1-minute take.
+5. **Second-app expansion (`PR #143` TextEdit & `#150` Excel/PDF/Word/CSV):** Grant Accessibility on one recording Mac and prove a live second-app fill + Undo; keep Numbers as the core film if any-app is not proven live by **16:00 CET**.
+6. **Live Mail → Reminders scene:** Rehearse fictional invoice email → dated Reminder → read-back → Undo on the recording Mac.
+7. **Web / Practice Desk follow-ups (optional, non-native):** Land the saved Chrome wrong-invoice draft PR and fix the mobile practice desk scroll timing (`app/demo.js:98` vs. iframe resize at `:392`).
+8. **Submission pack (required before 23:59 CET):**
+   - 2–3 minute demo video (target filming start **19:00 CET**).
+   - Finalize judge-first README + one-sentence truth-checked **Privacy** and **"Where is the AI?"** statements.
+   - Short pitch deck & assign one Hack&More submitter (`Start Submission`).
+
+---
+
+## Legacy Practice Desk & Cua Reference (Earlier Web / Docker Prototype)
 
 Pip watches a local practice desk when you switch it on. Read an invoice reply, pause, and open the small suggestion at the bottom of the tab. You can edit the proposed value in the form, approve the change or press Esc to dismiss it for that case. The agent checks the result and hands control back to you.
-
-[Team desk](TEAM-DESK.md) · [Contributor rules](AGENTS.md) · [Combined concept](docs/combined-concept.md) · [Track brief](docs/marble-reference/event-and-judging.md) · [Langfuse challenge and recording](docs/langfuse-reference/README.md) · [API](contracts/openapi.yaml)
 
 ## Try it locally
 
