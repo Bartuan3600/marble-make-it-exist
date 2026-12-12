@@ -145,14 +145,14 @@ public extension LocalVoice {
     }
     public var state: State { status.state }
     public var onStatus: ((Status) -> Void)? {
-        didSet { if onStatus == nil && automatic { cancel() } }
+        didSet { if onStatus == nil && (automatic || waitingForModel != nil) { cancel() } }
     }
     public var listenAfterOffers = false {
-        didSet { if !listenAfterOffers && automatic { cancel() } }
+        didSet { if !listenAfterOffers && (automatic || waitingForModel != nil) { cancel() } }
     }
     /// Only for a visible Numbers prompt whose host calls show(nil) on focus loss or dismissal.
     public var listenWhileVisible = false {
-        didSet { if !listenWhileVisible && automatic && listenDeadline == nil { cancel() } }
+        didSet { if !listenWhileVisible && (automatic || waitingForModel != nil) && listenDeadline == nil { cancel() } }
     }
     public var holdingTalkKey: Bool { state == .listening && !automatic }
 
@@ -165,6 +165,7 @@ public extension LocalVoice {
     private var lastPresented: ReviewTarget?
     private var automatic = false
     private var waitingForModel: ReviewTarget?
+    private var modelChangedDuringCapture = false
     private var listenDeadline: ContinuousClock.Instant?
     private var finalDeadline: ContinuousClock.Instant?
     private var generation: UInt64 = 0
@@ -261,9 +262,15 @@ public extension LocalVoice {
 
     /// Only a still-visible, previously failed automatic Numbers prompt can recover.
     public func resumeAfterModelReady() {
-        guard let target = waitingForModel, current == target, state == .unavailable,
-              listenWhileVisible, listenAfterOffers, onStatus != nil,
+        guard case .table = current, listenWhileVisible, listenAfterOffers, onStatus != nil,
               voice.isAvailable, canResumeListening() else { return }
+        // Installation may finish just before the old recognizer reports failure.
+        // Never interrupt a healthy capture. Only that same generation can switch.
+        if automatic, state == .listening {
+            modelChangedDuringCapture = true
+            return
+        }
+        guard let target = waitingForModel, current == target, state == .unavailable else { return }
         waitingForModel = nil
         onDiagnostic?(.retrying)
         start(automatic: true)
@@ -277,7 +284,13 @@ public extension LocalVoice {
             guard voice.isAvailable else {
                 let reason = voice.unavailableReason
                 onDiagnostic?(reason)
-                if reason == .recognizerUnavailable { retryWhenVisible(target, attempt: retries) }
+                if reason == .recognizerUnavailable {
+                    if retries >= 2, listenWhileVisible, case .table = target {
+                        let token = generation
+                        unavailable()
+                        if generation == token &+ 1, current == target { waitingForModel = target }
+                    } else { retryWhenVisible(target, attempt: retries) }
+                }
                 return
             }
         }
@@ -356,9 +369,11 @@ public extension LocalVoice {
             // Retire that stream once. Only a new prompt, explicit key press, or
             // completed model installation can start a fresh capture.
             if continuous, text == nil, self.voice.lastCaptureFailure == .recognizerFailed {
+                let ready = self.modelChangedDuringCapture
                 self.unavailable()
                 if self.generation == token &+ 1, self.current == target {
                     self.waitingForModel = target
+                    if ready { self.resumeAfterModelReady() }
                 }
                 return
             }
@@ -503,6 +518,7 @@ public extension LocalVoice {
     private func resetCapture() {
         cancelQuietApproval()
         waitingForModel = nil
+        modelChangedDuringCapture = false
         automatic = false
         listenDeadline = nil
         finalDeadline = nil

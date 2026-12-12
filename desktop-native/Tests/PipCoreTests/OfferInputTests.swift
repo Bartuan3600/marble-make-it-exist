@@ -142,7 +142,7 @@ final class OfferInputTests: XCTestCase {
     }
 
     @MainActor private func checkModelRecovery(_ target: ReviewTarget) throws {
-        for scenario in ["same", "dismissed", "cancelled", "hidden", "stale", "off", "manual"] {
+        for scenario in ["same", "dismissed", "cancelled", "hidden", "stale", "off", "manual", "reenabled", "race"] {
             let mic = FakeVoice()
             let input = OfferInput(voice: mic)
             input.listenAfterOffers = true
@@ -156,6 +156,16 @@ final class OfferInputTests: XCTestCase {
             let old = try XCTUnwrap(mic.completion)
             now += .seconds(20)
             mic.lastCaptureFailure = .recognizerFailed
+            if scenario == "race" {
+                input.resumeAfterModelReady()
+                XCTAssertEqual(mic.starts, 1, "Do not interrupt a working stream")
+                old(nil)
+                XCTAssertEqual(mic.starts, 2, "Use the newly ready engine once")
+                mic.completion?(nil)
+                XCTAssertEqual(mic.starts, 2, "Another failure must not loop")
+                input.show(nil)
+                continue
+            }
             old(nil)
             XCTAssertFalse(mic.active)
             XCTAssertEqual(input.state, .unavailable)
@@ -167,6 +177,7 @@ final class OfferInputTests: XCTestCase {
             case "stale": input.show(.open(UUID()))
             case "off": input.listenAfterOffers = false
             case "manual": input.press(); input.cancel()
+            case "reenabled": input.listenAfterOffers = false; input.listenAfterOffers = true
             default: break
             }
             let starts = mic.starts
