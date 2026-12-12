@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import mimetypes
 import os
+import re
+import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -133,6 +136,43 @@ class PipApp:
         self.recall = SharedRecallEngine(self.store, self.telemetry)
         self.recall.warm()
         self.executor = ExecutorRunner(self.telemetry, self.recall)
+
+    def native_reminder(self, event):
+        """Private, authenticated Mac bridge. No executable actions or free text."""
+        kind = event.get("kind")
+        common = {"kind", "offer_id", "revision", "proposal_id", "case_id"}
+        invalid = 400, {"ok": False}
+        if (not all(isinstance(event.get(k), str) and event[k] and event[k].isprintable()
+                    for k in ("offer_id", "case_id", "proposal_id"))
+                or not re.fullmatch(r"offer-[0-9a-f]{12}", event["offer_id"])
+                or type(event.get("revision")) is not int or not 0 < event["revision"] < 2**53):
+            return invalid
+        try:
+            if kind == "approved":
+                if event.keys() != common | {"session_id"} or not isinstance(event["session_id"], str):
+                    return invalid
+                ok = self.executor.approve_reminder(event)
+                return (200 if ok else 409), {"ok": ok}
+            if kind == "not_saved":
+                if event.keys() != common:
+                    return invalid
+            elif kind in ("finished", "undone"):
+                receipt = common | {"item_id", "due_date", "verified"}
+                if kind == "finished" and "elapsed_ms" in event:
+                    if type(event["elapsed_ms"]) is not int or not 0 <= event["elapsed_ms"] < 2**53:
+                        return invalid
+                    receipt.add("elapsed_ms")
+                item = event.get("item_id")
+                if (event.keys() != receipt or event["verified"] is not True
+                        or not isinstance(item, str) or not item or item.strip() != item or len(item) > 512
+                        or not item.isprintable() or not isinstance(event["due_date"], str)):
+                    return invalid
+            else:
+                return invalid
+            result = self.recall.diary.reminder_receipt(event, self.recall._today().isoformat())
+            return (200, result) if result else (409, {"ok": False})
+        except sqlite3.Error:
+            return 503, {"ok": False}
 
     def set_llm_mode(self, body):
         """Brain switch for the practice desk: mock | local | cloud. Local URLs must be on this machine."""
@@ -283,16 +323,27 @@ def create_server(host="127.0.0.1", port=None, *, app=None, web=False):
                 return
             if self.headers.get_content_type() != "application/json":
                 return self.send_data(415, {"error": "Use application/json."})
+            path = urlsplit(self.path).path
+            native = path == "/_native/reminder"
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length <= 4 * 1024 * 1024:
+                if not 0 < length <= (4096 if native else 4 * 1024 * 1024):
                     return self.send_data(413, {"error": "Invalid body size."})
                 payload = json.loads(self.rfile.read(length))
             except (ValueError, RecursionError):
                 return self.send_data(400, {"error": "Invalid JSON."})
             if not isinstance(payload, dict):
                 return self.send_data(400, {"error": "Expected a JSON object."})
-            self.send_data(*app.handle("POST", urlsplit(self.path).path, payload))
+            if native:
+                token = app.executor.reminder_token
+                if not token or web:
+                    return self.send_data(404, {"ok": False})
+                auth = self.headers.get("Authorization", "")
+                if (self.client_address[0] != "127.0.0.1" or "Origin" in self.headers
+                        or not auth.isascii() or not hmac.compare_digest(auth, "Bearer " + token)):
+                    return self.send_data(403, {"ok": False})
+                return self.send_data(*app.native_reminder(payload))
+            self.send_data(*app.handle("POST", path, payload))
 
         def log_message(self, *args):
             pass

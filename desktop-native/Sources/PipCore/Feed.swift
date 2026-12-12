@@ -94,7 +94,19 @@ public struct GhostField: Decodable, Equatable, Sendable {
     }
 }
 
+public struct RepeatTarget: Decodable, Equatable, Sendable {
+    public let caseID: String
+    public let label: String
+    enum CodingKeys: String, CodingKey { case caseID = "case_id", label }
+}
+
 public struct Proposal: Decodable, Equatable, Sendable {
+    public private(set) var actionType = ""
+    public private(set) var workflowID = ""
+    public private(set) var learnedFrom: [String] = []
+    public private(set) var verifiedRunCount: Int?
+    public private(set) var repeatTargets: [RepeatTarget] = []
+    public var remainingCount: Int { repeatTargets.count }
     public var proposalID: String
     public var caseID: String
     public var decision: String
@@ -112,6 +124,8 @@ public struct Proposal: Decodable, Equatable, Sendable {
         case routineName = "routine_name", pillText = "pill_text", what, why
         case sourceSummary = "source_summary", requiresSendConfirmation = "requires_send_confirmation"
         case ghostFields = "ghost_fields"
+        case workflowID = "workflow_id", actionType = "action_type", learnedFrom = "learned_from"
+        case repeatTargets = "repeat_targets", remainingCount = "remaining_count", verifiedRunCount = "verified_run_count"
     }
 
     public init(proposalID: String, caseID: String, decision: String = "offer", kind: String = "offer",
@@ -144,6 +158,21 @@ public struct Proposal: Decodable, Equatable, Sendable {
         sourceSummary = try text(.sourceSummary)
         requiresSendConfirmation = try c.decodeIfPresent(Bool.self, forKey: .requiresSendConfirmation) ?? false
         ghostFields = try c.decodeIfPresent([GhostField].self, forKey: .ghostFields) ?? []
+        workflowID = try text(.workflowID)
+        actionType = try text(.actionType)
+        learnedFrom = try c.decodeIfPresent([String].self, forKey: .learnedFrom) ?? []
+        if let n = try c.decodeIfPresent(Int.self, forKey: .verifiedRunCount), n >= 0 { verifiedRunCount = n }
+        if kind == "repeat_offer" {
+            let targets = try c.decode([RepeatTarget].self, forKey: .repeatTargets)
+            guard decision == "offer", actionType == "none", ghostFields.isEmpty, !targets.isEmpty,
+                  targets.count == (try c.decode(Int.self, forKey: .remainingCount)),
+                  Set(targets.map(\.caseID)).count == targets.count,
+                  targets.allSatisfy({ !$0.caseID.isEmpty && $0.caseID != caseID }) else {
+                throw DecodingError.dataCorruptedError(forKey: .repeatTargets, in: c,
+                                                        debugDescription: "Invalid repeat suggestion")
+            }
+            repeatTargets = targets
+        }
     }
 
     /// The follow-up day the brain proposes: ghost field "followup-date" (backend/recall/engine.py).
@@ -165,7 +194,7 @@ public struct FeedOffer: Decodable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case offerID = "offer_id", revision, binding, window, ageS = "age_s", expiresInS = "expires_in_s", state
     }
-    enum StateKeys: String, CodingKey { case proposal }
+    enum StateKeys: String, CodingKey { case proposal, mode }
 
     public init(offerID: String, revision: Int, binding: String = "", window: String = "",
                 ageS: Double = 0, expiresInS: Double = 0, proposal: Proposal) {
@@ -226,11 +255,21 @@ public struct ParkedOffer: Decodable, Equatable, Sendable, Identifiable {
     }
 }
 
+/// Corrections have no approvable proposal until the watcher publishes the next revision.
+public struct PendingNote: Decodable, Equatable, Sendable {
+    public let offerID: String
+    public let revision: Int
+    public let binding: String
+    public let window: String
+    enum CodingKeys: String, CodingKey { case offerID = "offer_id", revision, binding, window }
+}
+
 public struct FeedSnapshot: Decodable, Equatable, Sendable {
     public var session: String
     public var revision: Int
     public var closed: Bool
     public var current: FeedOffer?
+    public private(set) var pending: PendingNote?
     public var parked: [ParkedOffer]
 
     public init(session: String, revision: Int, closed: Bool = false, current: FeedOffer? = nil, parked: [ParkedOffer] = []) {
@@ -248,7 +287,19 @@ public struct FeedSnapshot: Decodable, Equatable, Sendable {
         session = try c.decode(String.self, forKey: .session)
         revision = try c.decode(Int.self, forKey: .revision)
         closed = try c.decodeIfPresent(Bool.self, forKey: .closed) ?? false
-        current = try c.decodeIfPresent(FeedOffer.self, forKey: .current)
+        if c.contains(.current), try !c.decodeNil(forKey: .current) {
+            let item = try c.nestedContainer(keyedBy: FeedOffer.CodingKeys.self, forKey: .current)
+            let state = try item.nestedContainer(keyedBy: FeedOffer.StateKeys.self, forKey: .state)
+            if try state.decodeIfPresent(String.self, forKey: .mode) == "pending" {
+                guard try state.decodeNil(forKey: .proposal) else {
+                    throw DecodingError.dataCorruptedError(forKey: .proposal, in: state,
+                                                           debugDescription: "Unexpected pending proposal")
+                }
+                pending = try c.decode(PendingNote.self, forKey: .current)
+            } else {
+                current = try c.decode(FeedOffer.self, forKey: .current)
+            }
+        }
         parked = try c.decodeIfPresent([ParkedOffer].self, forKey: .parked) ?? []
     }
 
@@ -259,37 +310,44 @@ public struct FeedSnapshot: Decodable, Equatable, Sendable {
 
 /// What the feed said to `POST /v1/act`.
 public enum FeedAnswer: Equatable, Sendable {
-    /// 200. `forwarded == false`: the watcher recorded the answer locally, the API did not hear it.
-    case ok(forwarded: Bool)
-    /// 409: the offer ended (new content, another notice, a second click). Nothing may be saved.
+    /// The board revision in the response may have advanced. Use the displayed revision for receipts.
+    case accepted(offerID: String, proposalID: String, caseID: String)
+    case recorded   // local feedback or dismissal, never a live approval
     case stale
-    /// Anything else: 502 (API refused), a broken reply, no connection, a timeout.
     case unknown(String)
 
-    /// Maps an HTTP status and body to an answer. A 200 without `"ok": true` is not trusted.
+    private struct Reply: Decodable {
+        let ok, forwarded: Bool
+        let feedback_only: Bool?
+        let mode, offer_id, proposal_id, case_id: String
+    }
+
     public static func from(status: Int, body: Data) -> FeedAnswer {
-        let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
-        switch status {
-        case 200:
-            guard json?["ok"] as? Bool == true else { return .unknown("unexpected reply") }
-            return .ok(forwarded: json?["forwarded"] as? Bool ?? false)
-        case 409:
-            return .stale
-        default:
-            return .unknown("HTTP \(status)")
+        if status == 409 { return .stale }
+        guard status == 200 else { return .unknown("HTTP \(status)") }
+        guard let reply = try? JSONDecoder().decode(Reply.self, from: body), reply.ok,
+              !reply.offer_id.isEmpty, !reply.proposal_id.isEmpty, !reply.case_id.isEmpty else {
+            return .unknown("unexpected reply")
         }
+        guard reply.forwarded, reply.mode == "accepted", reply.feedback_only != true else { return .recorded }
+        return .accepted(offerID: reply.offer_id, proposalID: reply.proposal_id, caseID: reply.case_id)
+    }
+
+    func authorizes(_ offer: PillOffer) -> Bool {
+        if offer.isDemo { return self == .recorded }
+        return self == .accepted(offerID: offer.offerID, proposalID: offer.proposalID, caseID: offer.caseID)
     }
 }
 
 public enum PillText {
     // Same rule as strip_key_hint in backend/watch/offers.py: the brain's pill ends with a key
     // hint ("Follow up Mon 14 Dec? ⌥↑"); the native pill shows its own key chip instead.
-    private static let keyHint = try! NSRegularExpression(
+    private static let keyHint = try? NSRegularExpression(
         pattern: #"\s*(?:[⌥⌘⇧⌃]+\s*\S{1,3}|\[[^\]\n]{1,12}\])\s*$"#)
 
     public static func stripKeyHint(_ pill: String) -> String {
         let range = NSRange(pill.startIndex..., in: pill)
-        return keyHint.stringByReplacingMatches(in: pill, range: range, withTemplate: "")
+        return (keyHint?.stringByReplacingMatches(in: pill, range: range, withTemplate: "") ?? pill)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
