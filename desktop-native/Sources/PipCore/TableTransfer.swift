@@ -607,6 +607,7 @@ public struct TableRun: Equatable, Sendable {
     public internal(set) var isKnown = false
     public internal(set) var needsClarification = false
     public internal(set) var waitingForNumbers = false
+    public internal(set) var automaticEligible = false
 }
 
 private enum TableError: Error { case changed }
@@ -627,6 +628,14 @@ public actor TableBatch {
     private var matched: SavedRoutineBook.Match?
     private var mapping: [TablePreview.Column]? { matched?.saved?.columns ?? fallbackMapping }
     private var beforeRule: TablePreview?
+    /// Steering creates a fresh ID. Only the original unchanged offer can build trust.
+    private var cleanOffer: TableRun.ID?
+    private var cleanFilters: (limit: AmountLimit?, names: [String])?
+
+    private func unchangedFilters() -> Bool {
+        guard let cleanFilters, let active = filters() else { return false }
+        return active.limit == cleanFilters.limit && active.names == cleanFilters.names
+    }
     /// The tables of a known offer the person stopped or undid. They are not offered again as they are.
     private var quiet = TableQuietSnapshot()
     private var once: AmountLimit?
@@ -705,6 +714,7 @@ public actor TableBatch {
             return nil
         }
         let previous = original
+        let replacingReview = current != nil
         let sameInput = inputs == data
         let match = savedRoutines?.match(source: data, target: base, key: requestedKey, discover: discoverSavedKey)
         let tables = match?.saved?.tables ?? RoutineTables(data, base, key: requestedKey)
@@ -754,7 +764,16 @@ public actor TableBatch {
             quiet.remember(base, data)
             return nil
         }
-        let run = TableRun(id: TableRun.ID(), phase: .review, preview: preview, example: pattern.example, isKnown: mapping != nil)
+        var run = TableRun(id: TableRun.ID(), phase: .review, preview: preview, example: pattern.example, isKnown: mapping != nil)
+        if let saved = match?.saved, !run.isRoutineCopy, match?.ambiguous == false,
+           saved.document.lowercased().hasSuffix(".numbers"), saved.sourceDocument == saved.document,
+           saved.originalHeaders == data.headers, saved.columns.map(\.destination) == base.headers,
+           preview.leftOut.isEmpty, preview.manuallySkipped == 0, fallbackMapping == nil {
+            cleanFilters = filters
+            cleanOffer = run.id
+            run.automaticEligible = saved.automatic && saved.verifiedRuns >= 3 && table.allowsVoiceApproval &&
+                !replacingReview && requireNewRow
+        }
         current = run
         return run
     }
@@ -941,9 +960,31 @@ public actor TableBatch {
 
     @discardableResult
     public func approve(_ id: TableRun.ID, progress: @Sendable (TableRun) async -> Void = { _ in }) async -> TableRun? {
+        await execute(id, automatic: false, progress: progress)
+    }
+
+    @discardableResult
+    public func approveAutomatically(_ id: TableRun.ID, progress: @Sendable (TableRun) async -> Void = { _ in }) async -> TableRun? {
+        await execute(id, automatic: true, progress: progress)
+    }
+
+    private func execute(_ id: TableRun.ID, automatic: Bool, progress: @Sendable (TableRun) async -> Void) async -> TableRun? {
         guard var run = current, run.id == id, run.phase == .review, !run.needsClarification, changing != id,
-              beforeRule == nil, var expected = original, let inputs,
-              matched == savedRoutines?.match(source: inputs, target: expected, key: requestedKey, discover: discoverSavedKey) else { return nil }
+              beforeRule == nil, var expected = original, let inputs else { return nil }
+        let base = expected
+        let saved = run.isRoutineCopy ? nil : matched?.saved
+        func authorized() -> Bool {
+            matched == savedRoutines?.match(source: inputs, target: base, key: requestedKey, discover: discoverSavedKey)
+        }
+        guard authorized() else { return nil }
+        if automatic {
+            guard run.automaticEligible, cleanOffer == id, table.allowsVoiceApproval,
+                  saved?.automatic == true, (saved?.verifiedRuns ?? 0) >= 3 else { return nil }
+            guard matchesReview(), unchangedFilters() else {
+                if let saved { savedRoutines?.resetTrust(saved.id) }
+                return nil
+            }
+        }
         stopRequested = false
         before = run.preview.rows.indices.map { expected.rows.indices.contains(first + $0) ? expected.rows[first + $0] : [] }
         let clock = ContinuousClock.now
@@ -969,6 +1010,7 @@ public actor TableBatch {
                             guard !stopRequested else { throw CancellationError() }
                             guard try source.read() == inputs else { throw TableError.changed }
                             if let completed = prefix {
+                                if automatic && (!authorized() || !unchangedFilters()) { throw CancellationError() }
                                 live = try table.resumeAndRead(row: target + 2, expected: expected, with: values,
                                                               checking: (source, inputs), after: completed)
                                 break
@@ -985,12 +1027,17 @@ public actor TableBatch {
                             await progress(run)
                             guard !stopRequested, !Task.isCancelled else { throw CancellationError() }
                         }
+                        // A Stop, toggle or Undo may arrive during the progress callback.
+                        if automatic {
+                            guard authorized(), unchangedFilters() else { throw CancellationError() }
+                        }
                         live = try table.replaceAndRead(row: target + 2, expected: expected, with: values,
                                                         checking: (source, inputs))
                         break
                     } catch let loss as TableFocusLoss {
                         switch loss {
-                        case .beforeWrite: break
+                        case .beforeWrite:
+                            if automatic { throw CancellationError() }
                         case .afterWrite:
                             prefix = nil
                             run.preview.rows[index].state = .written
@@ -1031,6 +1078,17 @@ public actor TableBatch {
             run.preview.elapsedMS = Int(time.seconds * 1000 + time.attoseconds / 1_000_000_000_000_000)
             run.phase = .done
         }
+        if let saved {
+            if run.phase != .done || stopRequested || Task.isCancelled || !authorized() {
+                savedRoutines?.resetTrust(saved.id)
+            } else if cleanOffer == id {
+                if (try? table.read()) == expected, (try? source.read()) == inputs, unchangedFilters() {
+                    savedRoutines?.recordVerified(saved.id, runID: String(describing: id))
+                } else {
+                    savedRoutines?.resetTrust(saved.id)
+                }
+            }
+        }
         quiet.remember(expected, inputs)
         current = run
         return run
@@ -1040,6 +1098,11 @@ public actor TableBatch {
     public func undo(_ id: TableRun.ID) -> TableUndo {
         guard let run = current, run.id == id, let base = original, run.preview.verifiedCount > 0 else { return .refused }
         if case .working = run.phase { return .refused }
+        // An older receipt can be undone after several newer runs were verified.
+        if !run.isRoutineCopy, let tables = run.preview.routineTables,
+           let saved = savedRoutines?.all.first(where: { $0.tables == tables }) {
+            savedRoutines?.resetTrust(saved.id)
+        }
         let empty = [String](repeating: "", count: base.headers.count)
         let owned = run.preview.rows.indices.filter { run.preview.rows[$0].state == .verified }
         do {
