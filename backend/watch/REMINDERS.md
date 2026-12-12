@@ -18,6 +18,9 @@ accepts definite invoice follow-ups for this demo. Other actions cannot use this
 1. Retain the current offer's `offer_id` and **its own** `revision`, plus the displayed
    proposal's `proposal_id`, `case_id` and `followup-date` value. A correction replaces them.
 2. After an explicit click or shortcut, POST the existing accept to the watcher's `/v1/act`.
+   Only a current offer can reserve a Reminder. The watcher rereads the original window,
+   case and message before forwarding. A change, an incomplete read or a parked offer
+   returns HTTP 409. A new review is required. The notice cooldown never grants approval.
    Save once only for HTTP 200 with `ok`, `forwarded`, `mode: "accepted"` and matching IDs.
    The reply's revision is the board counter. Keep the original offer revision for receipts.
    The watcher handles the backend session. Never call `/execute` for this save.
