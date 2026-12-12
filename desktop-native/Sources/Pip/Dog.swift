@@ -53,7 +53,7 @@ struct DogPose: Equatable {
     var faceX: CGFloat = 0    // eyes and nose slide with a head turn
     var lids: CGFloat = 0     // 0 open ... 1 shut
 
-    /// Sparsh's keyframes are for a livelier web mascot; over someone's work Pip moves half as far.
+    /// Sparsh's keyframes are for a livelier web mascot; over someone's work Eti moves half as far.
     private static let calm: CGFloat = 0.5
     /// His drawing is 56 px wide, this one 84.
     private static let scale: CGFloat = 1.5
@@ -351,8 +351,10 @@ struct DogFigure: View {
                                         startPoint: .topLeading, endPoint: UnitPoint(x: 0.6, y: 0.6)))
             outline.stroke(Theme.rim, lineWidth: 1.4).mask(outline)
         }
+        // The glasses' rims sit where the brows are; two lines there look like a smudge.
         DogPart(kind: .brows).stroke(Theme.bronze.opacity(0.8), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
             .offset(x: pose.faceX * 0.5)
+            .opacity(state.accessory == .glasses ? 0 : 1)
     }
 
     // MARK: Face
@@ -441,7 +443,8 @@ struct DogFigure: View {
 
     private func lens(radius: CGFloat) -> some View {
         Circle()
-            .fill(LinearGradient(colors: [.white.opacity(0.42), .white.opacity(0.08)],
+            // Thin, so the eye behind it stays as dark as the other one.
+            .fill(LinearGradient(colors: [.white.opacity(0.24), .white.opacity(0.03)],
                                  startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay(Circle().stroke(Theme.ink.opacity(0.75), lineWidth: 1.6))
             .overlay(Circle().stroke(LinearGradient(colors: [Theme.cream, Theme.bronze], startPoint: .topLeading,

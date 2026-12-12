@@ -27,7 +27,7 @@ struct MainWindow: View {
                 .frame(minHeight: 48)
                 .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .padding(12)
-                .accessibilityHint("Turns Pip's watching on or off")
+                .accessibilityHint("Turns Eti's watching on or off")
             }
             .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 240)
         } detail: {
@@ -137,6 +137,11 @@ struct TodayView: View {
                     QuietButton(title: "Show it") { model.showDemoOffer() }
                 }
             }
+            if model.numbersDemo != nil {
+                Line(label: "Numbers demo", detail: "Made-up rows. Nothing is written to any table.") {
+                    QuietButton(title: "Play it") { model.playNumbersDemo() }
+                }
+            }
         }
         .onAppear { model.refreshAccess() }
     }
@@ -149,7 +154,7 @@ struct TodayView: View {
         if let current = feed.current {
             let can = PillOffer(feed: current) != nil
             rows.append(Waiting(id: current.offerID, text: PillText.stripKeyHint(current.proposal.pillText),
-                                state: can ? "On screen now" : "Not something Pip can do yet",
+                                state: can ? "On screen now" : "Not something Eti can do yet",
                                 detail: caseLine(current.proposal.caseID, current.proposal.routineName)))
         }
         for parked in feed.parked {
@@ -177,12 +182,12 @@ struct TodayView: View {
         case .watching(let apps):
             return waiting.isEmpty ? "Watching: \(apps). Nothing to do right now."
                                    : "Watching: \(apps). \(waiting.count == 1 ? "One offer is" : "\(waiting.count) offers are") waiting."
-        case .paused: return "Pip is paused. It sees nothing."
-        case .off, .starting: return "Pip is starting."
-        case .needsAccessibility: return "Pip is not watching yet. It needs Accessibility."
-        case .noRepo: return "Pip cannot find its local brain."
-        case .serverStopped: return "The local brain stopped. Pip is not watching."
-        case .watcherStopped: return "The watcher stopped. Pip is not watching."
+        case .paused: return "Eti is paused. It sees nothing."
+        case .off, .starting: return "Eti is starting."
+        case .needsAccessibility: return "Eti is not watching yet. It needs Accessibility."
+        case .noRepo: return "Eti cannot find its local brain."
+        case .serverStopped: return "The local brain stopped. Eti is not watching."
+        case .watcherStopped: return "The watcher stopped. Eti is not watching."
         case .failed(let reason): return reason
         }
     }
@@ -190,15 +195,17 @@ struct TodayView: View {
     private var explain: String? {
         switch model.backend {
         case .watching:
-            return "Pip stays off the screen. When a mail names a pay date, the dog looks up from the bottom edge with one line."
+            return "Eti stays off the screen. When a mail names a pay date, the dog looks up from the bottom edge with one line."
         case .needsAccessibility(let app):
-            let name = app.isEmpty ? "Pip" : (app as NSString).lastPathComponent
-            return "Accessibility lets Pip read the window you have open in the apps you allow (now: \(model.watchedApps)). "
-                + "macOS asks this for \(name) because the watcher runs inside it. Turn \(name) on in the list, and Pip starts watching by itself."
+            // The name macOS shows in its list is the bundle's real name, whatever the app is called here.
+            let bundle = Bundle.main.bundleURL.deletingPathExtension().lastPathComponent
+            let name = app.isEmpty ? bundle : (app as NSString).lastPathComponent
+            return "Accessibility lets Eti read the window you have open in the apps you allow (now: \(model.watchedApps)). "
+                + "macOS asks this for \(name) because the watcher runs inside it. Turn \(name) on in the list, and Eti starts watching by itself."
         case .noRepo:
-            return "Pip looks for the project folder with backend/ above the app, in PIP_REPO_ROOT, or where you point it."
+            return "Etc. looks for the project folder with backend/ above the app, in PIP_REPO_ROOT, or where you point it."
         case .serverStopped(let code), .watcherStopped(let code):
-            return "It ended with code \(code). The log is in Pip's data folder under logs."
+            return "It ended with code \(code). The log is in the Etc. data folder under logs."
         default:
             return nil
         }
@@ -217,7 +224,7 @@ struct TodayView: View {
         switch model.reminders {
         case .allowed: return nil
         case .notAsked: return "macOS asks once, the first time you say yes to a follow-up."
-        case .denied: return "Off. Pip cannot save or check a reminder, and says so."
+        case .denied: return "Off. Eti cannot save or check a reminder, and says so."
         }
     }
 }
@@ -269,7 +276,7 @@ struct HistoryView: View {
                     Text(note).font(.system(size: 14, weight: .semibold)).padding(.vertical, 10)
                 }
                 if model.receipts.isEmpty {
-                    Text("Nothing yet. What Pip saves for you shows up here, with Undo.")
+                    Text("Nothing yet. What Eti saves for you shows up here, with Undo.")
                         .font(.system(size: 16)).foregroundStyle(.secondary).padding(.top, 24)
                 }
                 ForEach(model.receipts) { receipt in
@@ -319,7 +326,7 @@ struct HistoryRow: View {
         case .undone: return receipt.note.isEmpty ? "Undone" : "Undone · \(receipt.note)"
         case .undoRefused: return "Undo refused · \(receipt.note)"
         case .failed: return "Not saved · \(receipt.note)"
-        case .pending: return "Not finished. Pip checks it at your next yes for this one."
+        case .pending: return "Not finished. Eti checks it at your next yes for this one."
         }
     }
 }
@@ -333,13 +340,13 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Line(label: "Pip may look at", detail: "App names, with commas. Changing this restarts the watcher.") {
+                Line(label: "Eti may look at", detail: "App names, with commas. Changing this restarts the watcher.") {
                     TextField("Mail", text: $apps)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 15))
                         .frame(width: 200)
                         .onSubmit { model.setWatchedApps(apps); apps = model.watchedApps }
-                        .accessibilityLabel("Apps Pip may look at")
+                        .accessibilityLabel("Apps Eti may look at")
                 }
                 Line(PillKey.yes.meaning, value: "\(PillKey.yes.label) or click")
                 Line(PillKey.why.meaning, value: "\(PillKey.why.label) or hover")
@@ -353,7 +360,7 @@ struct SettingsView: View {
                 Line(label: "Local brain", detail: model.repoRoot?.path ?? "Not found") {
                     QuietButton(title: "Choose folder…") { model.chooseRepo() }
                 }
-                Text("The keys work only while the pill is on screen. Pip decides on this Mac only, skips password fields, and reads only the apps listed above.")
+                Text("The keys work only while the pill is on screen. Eti decides on this Mac only, skips password fields, and reads only the apps listed above.")
                     .font(.system(size: 13)).foregroundStyle(.secondary).padding(.top, 16)
                     .fixedSize(horizontal: false, vertical: true)
             }

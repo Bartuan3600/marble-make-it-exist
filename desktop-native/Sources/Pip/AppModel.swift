@@ -56,6 +56,8 @@ final class AppModel {
     var watchedApps: String
 
     let demoMode: Bool
+    /// `--demo-numbers`: the Numbers scene with made-up rows (NumbersDemo.swift). nil without the flag.
+    let numbersDemo: NumbersDemo?
     let paths = AppPaths()
     let today: String?   // PIP_TODAY passed through to the server, if set
 
@@ -78,6 +80,7 @@ final class AppModel {
         watching = defaults.bool(forKey: "watching")
         watchedApps = defaults.string(forKey: "watchedApps") ?? BackendPlan.defaultApps
         demoMode = CommandLine.arguments.contains("--demo-offer")
+        numbersDemo = NumbersDemo.Script(arguments: CommandLine.arguments).map(NumbersDemo.init)
         today = BackendPlan.cleanToday(ProcessInfo.processInfo.environment["PIP_TODAY"])
     }
 
@@ -86,10 +89,10 @@ final class AppModel {
     func start() {
         guard !started else { return }
         started = true
-        umask(0o077)                              // everything Pip and its children create is private
+        umask(0o077)                              // everything the app and its children create is private
         try? paths.prepare()
         Log.open(paths)
-        Log.write("start demo=\(demoMode) today=\(today ?? "-")")
+        Log.write("start demo=\(demoMode) numbers-demo=\(numbersDemo != nil) today=\(today ?? "-")")
 
         book = ReceiptBook(url: paths.receipts)
         receiptsProblem = book.loadProblem
@@ -100,19 +103,41 @@ final class AppModel {
         }
         driver.onChange = { [weak self] before in self?.pillChanged(from: before) }
         driver.onReceipt = { [weak self] in self?.refreshReceipts() }
-        pill.scene.onAccept = { [weak self] in self?.driver.send(.accept) }
-        pill.scene.onWaveOff = { [weak self] in self?.driver.send(.waveOff) }
-        pill.scene.onUndo = { [weak self] in self?.driver.send(.undo) }
-        pill.onHover = { [weak self] inside in self?.driver.send(.hover(inside)) }
+        // While the Numbers demo is on screen, the pill's buttons and keys belong to it.
+        pill.scene.onAccept = { [weak self] in
+            guard let self else { return }
+            if let demo = self.numbersOnScreen { demo.accept() } else { self.driver.send(.accept) }
+        }
+        pill.scene.onWaveOff = { [weak self] in
+            guard let self else { return }
+            if let demo = self.numbersOnScreen { demo.waveOff() } else { self.driver.send(.waveOff) }
+        }
+        pill.scene.onUndo = { [weak self] in
+            guard let self else { return }
+            if let demo = self.numbersOnScreen { demo.undo() } else { self.driver.send(.undo) }
+        }
+        pill.onHover = { [weak self] inside in
+            guard let self else { return }
+            if let demo = self.numbersOnScreen { demo.hover(inside) } else { self.driver.send(.hover(inside)) }
+        }
         hotKeys.onKey = { [weak self] key, pressed in
             guard pressed, let self else { return }
             Log.write("key \(key)")
+            if let demo = self.numbersOnScreen {
+                switch key {
+                case .yes: demo.accept()
+                case .waveOff: demo.waveOff()
+                case .why: demo.toggleWhy()
+                }
+                return
+            }
             switch key {
             case .yes: self.driver.send(.accept)
             case .waveOff: self.driver.send(.waveOff)
             case .why: self.driver.send(.toggleWhy)
             }
         }
+        numbersDemo?.onChange = { [weak self] look, nod in self?.numbersChanged(look, nod: nod) }
 
         supervisor = BackendSupervisor(paths: paths)
         supervisor.onChange = { [weak self] in self?.backendChanged() }
@@ -122,6 +147,9 @@ final class AppModel {
 
         if demoMode {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.showDemoOffer() }
+        }
+        if numbersDemo != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.playNumbersDemo() }
         }
     }
 
@@ -186,17 +214,17 @@ final class AppModel {
                 let client = FeedClient(port: port)
                 feedClient = client
                 let follower = FeedFollower(client: client)
-                follower.start { [weak self] snapshot in
-                    await MainActor.run {
-                        guard let self, self.followedPort == port else { return }
-                        self.feed = snapshot
-                        self.driver.send(.feed(snapshot))
-                    }
-                }
+                follower.start { [weak self] snapshot in await self?.feedArrived(snapshot, port: port) }
                 self.follower = follower
             }
         }
         if backend.isRunning { Task { await loadRoutines() } }
+    }
+
+    private func feedArrived(_ snapshot: FeedSnapshot?, port: Int) {
+        guard followedPort == port else { return }   // from a feed that is no longer followed
+        feed = snapshot
+        driver.send(.feed(snapshot))
     }
 
     func loadRoutines() async {
@@ -216,38 +244,89 @@ final class AppModel {
 
     // MARK: Pill
 
+    /// The Numbers demo, while it has something on screen.
+    private var numbersOnScreen: NumbersDemo? {
+        numbersDemo?.isOnScreen == true ? numbersDemo : nil
+    }
+
     private func pillChanged(from before: PillMachine.Phase) {
         let machine = driver.machine
-        guard machine.phase != before || pill.scene.face != machine.face else { return }
+        let look = machine.face.map(PillLook.init)
+        guard machine.phase != before || pill.scene.face != look else { return }
         if machine.phase != before { Log.write("pill \(Self.name(machine.phase))") }
+        // The Numbers demo keeps the pill until it is over; then the machine's state is drawn again.
+        guard numbersOnScreen == nil else { return }
 
         var nod = false
         if case .offer = before, case .working = machine.phase { nod = true }
-        pill.show(machine.face, nod: nod)
+        pill.show(look, nod: nod)
+        setKeys(machine.keysActive)
 
-        // Keys exist only while an offer is on screen.
-        if machine.keysActive, !hotKeys.isActive {
+        // VoiceOver hears a new offer and every result once.
+        if machine.phase != before, let look {
+            if case .offer = machine.phase { announceOffer(look) } else { announce(look.text) }
+        }
+        if case .failed = machine.phase { refreshAccess() }
+    }
+
+    /// Keys exist only while the pill needs them: an offer is on screen, or rows can be stopped.
+    private func setKeys(_ wanted: Bool) {
+        if wanted, !hotKeys.isActive {
             let failed = hotKeys.activate()
             keyFailures = failed.map { "\($0.key.label) (\($0.key.meaning.lowercased())) could not be registered: error \($0.value)" }.sorted()
             Log.write(failed.isEmpty ? "keys on: \(PillKey.allCases.map(\.label).joined(separator: " "))"
                                      : "keys FAILED: \(keyFailures.joined(separator: "; "))")
-        } else if !machine.keysActive, hotKeys.isActive {
+        } else if !wanted, hotKeys.isActive {
             hotKeys.deactivate()
             Log.write("keys off")
         }
+    }
 
-        // VoiceOver hears a new offer and every result once.
-        if machine.phase != before, let face = machine.face {
-            var words = face.text
-            if case .offer = machine.phase {
-                words = (face.demo ? "Pip, demo offer: " : "Pip: ") + face.text + " \(PillKey.yes.spoken) for yes, \(PillKey.waveOff.spoken) to send Pip away."
-            }
-            NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
-                .announcement: words,
-                .priority: NSAccessibilityPriorityLevel.medium.rawValue,
-            ])
+    private func announceOffer(_ look: PillLook) {
+        var words = (look.demo ? "Eti, demo offer: " : "Eti: ") + look.text
+        if let numbers = look.numbers {
+            words += " \(numbers.remainingCount == 1 ? "1 row" : "\(numbers.remainingCount) rows") in \(numbers.destination)."
         }
-        if case .failed = machine.phase { refreshAccess() }
+        announce(words + " \(PillKey.yes.spoken) for yes, \(PillKey.waveOff.spoken) to send Eti away.")
+    }
+
+    private func announce(_ words: String) {
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: words,
+            .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+        ])
+    }
+
+    // MARK: Numbers demo
+
+    /// `--demo-numbers`: plays the Numbers scene with made-up rows. Nothing is written anywhere.
+    /// `outcome` nil: the one from the launch flag.
+    func playNumbersDemo(_ outcome: NumbersDemo.Outcome? = nil) {
+        guard let numbersDemo, !numbersDemo.isOnScreen, !driver.machine.isVisible else { return }
+        numbersDemo.play(outcome)
+    }
+
+    @ObservationIgnored private var numbersStage = NumbersDemo.Stage.off
+
+    private func numbersChanged(_ look: PillLook?, nod: Bool) {
+        guard let numbersDemo else { return }
+        let before = numbersStage
+        numbersStage = numbersDemo.stage
+        if numbersStage != before { Log.write("numbers demo \(numbersStage)") }
+        guard let look else {
+            // Over: back to whatever the real machine shows (usually nothing).
+            pill.show(driver.machine.face.map(PillLook.init), nod: false)
+            setKeys(driver.machine.keysActive)
+            return
+        }
+        pill.show(look, nod: nod)
+        setKeys(numbersDemo.wantsKeys)
+        guard numbersStage != before else { return }
+        switch numbersStage {
+        case .offer: announceOffer(look)
+        case .working(let row): if row == 1 { announce("\(look.text). \(PillKey.waveOff.spoken) stops.") }
+        default: announce(look.text)
+        }
     }
 
     private static func name(_ phase: PillMachine.Phase) -> String {
@@ -310,8 +389,8 @@ final class AppModel {
         open("x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders")
     }
 
-    /// The person clicked the button: macOS adds Pip to the Accessibility list and shows its own
-    /// note; then the right pane opens. Pip never switches the permission on by itself.
+    /// The person clicked the button: macOS adds the app to the Accessibility list and shows its own
+    /// note; then the right pane opens. The app never switches the permission on by itself.
     func openAccessibilitySettings() {
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)

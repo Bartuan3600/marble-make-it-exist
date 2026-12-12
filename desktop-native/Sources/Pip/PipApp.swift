@@ -6,7 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var signals: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // `kill` and Ctrl-C quit the normal way, so the two helper processes never outlive Pip.
+        // `kill` and Ctrl-C quit the normal way, so the two helper processes never outlive the app.
         for number in [SIGTERM, SIGINT] {
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
@@ -18,7 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        false   // Pip keeps watching from the menu bar
+        false   // Etc. keeps watching from the menu bar
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -40,7 +40,7 @@ struct PipApp: App {
     }
 
     var body: some Scene {
-        Window("Pip", id: "main") {
+        Window("Etc.", id: "main") {
             MainWindow(model: AppModel.shared)
                 .tint(Theme.honey)   // the window's accent colour
         }
@@ -55,7 +55,7 @@ struct PipApp: App {
     }
 }
 
-/// The menu-bar item: Watching on/off, Undo for the last thing, Open Pip, Quit.
+/// The menu-bar item: Watching on/off, Undo for the last thing, Open Etc., Quit.
 struct MenuBarMenu: View {
     @Bindable var model: AppModel
     @Environment(\.openWindow) private var openWindow
@@ -68,12 +68,17 @@ struct MenuBarMenu: View {
         if model.demoMode {
             Button("Show demo offer") { model.showDemoOffer() }
         }
+        if model.numbersDemo != nil {
+            Button("Play Numbers demo") { model.playNumbersDemo(.filled) }
+            Button("Play Numbers demo: a row fails") { model.playNumbersDemo(.fail) }
+            Button("Play Numbers demo: a row cannot be checked") { model.playNumbersDemo(.unverified) }
+        }
         Divider()
-        Button("Open Pip") {
+        Button("Open Etc.") {
             openWindow(id: "main")
             NSApp.activate()
         }
-        Button("Quit Pip") { NSApp.terminate(nil) }
+        Button("Quit Etc.") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
     }
 }

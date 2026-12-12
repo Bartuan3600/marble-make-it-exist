@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Pip's colours and motion in one place, shared by the pill, the dog and the window.
+/// Eti's colours and motion in one place, shared by the pill, the dog and the window.
 /// Palette and timing: Sparsh's desktop/pip.css.
 enum Theme {
     static let honey = rgb(0xF4D36B)
@@ -8,7 +8,7 @@ enum Theme {
     static let ink = rgb(0x3B2D03)
     static let cream = rgb(0xFFFDF6)
 
-    /// The glass under everything Pip shows: the system's Liquid Glass, which bends and blurs
+    /// The glass under everything Eti shows: the system's Liquid Glass, which bends and blurs
     /// what is behind the panel.
     static let glass = Glass.regular
 

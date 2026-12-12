@@ -19,7 +19,7 @@ final class PillPanel: NSPanel {
         ignoresMouseEvents = true                // click-through; opened only over the pill (see PillController)
         animationBehavior = .none
         isExcludedFromWindowsMenu = true
-        setAccessibilityTitle("Pip")
+        setAccessibilityTitle("Eti")
     }
 
     override var canBecomeKey: Bool { false }
@@ -48,11 +48,11 @@ final class PillController {
         panel.contentView = host
     }
 
-    /// Draw this face (nil: nothing on screen). `nod`: the dog nods once (on yes).
-    func show(_ face: PillFace?, nod: Bool) {
+    /// Draw this look (nil: nothing on screen). `nod`: the dog nods once (on yes).
+    func show(_ face: PillLook?, nod: Bool) {
         if let face {
             scene.face = face
-            scene.dog = DogState(face.mood)
+            scene.dog = face.dog
             if nod { scene.nods += 1 }
             guard !showing else { return }
             showing = true
@@ -98,7 +98,7 @@ final class PillController {
         let run = generation
         scene.slowSink = false
         place()
-        panel.orderFrontRegardless()             // shows without activating Pip
+        panel.orderFrontRegardless()             // shows without activating the app
         startMouseTracking()
         after(0, run) { [self] in scene.dogUp = true }
         return run
@@ -106,7 +106,7 @@ final class PillController {
 
     private func takeDown() {
         stopMouseTracking()
-        panel.orderOut(nil)                      // watching: nothing of Pip is on screen
+        panel.orderOut(nil)                      // watching: nothing of Eti is on screen
         scene.face = nil
         scene.slowSink = false
     }
@@ -136,9 +136,11 @@ final class PillController {
                                       canReadFocus: FrontApp.canReadFocus)
         let group = PillPlacement.groupRect(slot, area: area, bottom: bottom)
         let size = PillMetrics.panelSize
-        panel.setFrame(CGRect(x: group.minX - PillMetrics.dogLeft, y: bottom, width: size.width, height: size.height),
-                       display: true)
-        Log.write("pill slot \(slot.rawValue)")
+        // The slot is sized for a short pill. A long line or the Numbers card is wider, so the
+        // panel moves in far enough that nothing of it is cut off at the screen's edge.
+        let x = max(area.minX, min(group.minX - PillMetrics.dogLeft, area.maxX - size.width))
+        panel.setFrame(CGRect(x: x, y: bottom, width: size.width, height: size.height), display: true)
+        Log.write("pill slot \(slot.rawValue) frame \(Int(x)) \(Int(bottom)) \(Int(size.width)) \(Int(size.height))")
     }
 
     // MARK: Click-through and hover
@@ -173,7 +175,7 @@ final class PillController {
                                   width: frame.width, height: frame.height)
             return onScreen.insetBy(dx: -3, dy: -3).contains(mouse)
         }
-        if scene.face?.why == nil { scene.cardFrame = .zero }
+        if scene.face?.why == nil, scene.face?.numbers == nil { scene.cardFrame = .zero }
         panel.ignoresMouseEvents = !inside
         if inside != lastHover {
             lastHover = inside

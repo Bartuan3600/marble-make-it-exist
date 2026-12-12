@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 
-/// What Pip needs to know about the app in front to place the pill: which screen its window is
+/// What the pill needs to know about the app in front to place the pill: which screen its window is
 /// on, whether that window is full screen, and where the person is typing.
 enum FrontApp {
     struct Window {
@@ -34,7 +34,7 @@ enum FrontApp {
         return nil
     }
 
-    /// True when macOS lets Pip use Accessibility. Never prompts.
+    /// True when macOS lets this app use Accessibility. Never prompts.
     static var canReadFocus: Bool { AXIsProcessTrusted() }
 
     /// The frame of the control that has the keyboard, in AppKit screen coordinates.

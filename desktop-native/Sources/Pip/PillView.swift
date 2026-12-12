@@ -5,8 +5,8 @@ import SwiftUI
 @MainActor
 @Observable
 final class PillScene {
-    /// The face to draw. Kept while the pill shrinks away, so the text does not vanish first.
-    var face: PillFace?
+    /// The look to draw. Kept while the pill shrinks away, so the text does not vanish first.
+    var face: PillLook?
     var dog = DogState.offer
     var dogUp = false
     /// The dog goes down slowly (Watching was turned off).
@@ -27,7 +27,8 @@ final class PillScene {
 
 /// Sizes from the design files (Main.dc.html, Motion.dc.html). Colours and timing: Theme.
 enum PillMetrics {
-    static let panelSize = CGSize(width: 560, height: 250)
+    /// Room for the dog, the widest pill and the tallest card (why lines, five rows, "+2 more").
+    static let panelSize = CGSize(width: 560, height: 360)
     static let dogSize: CGFloat = 84
     static let dogRest: CGFloat = 26      // translateY while visible: ear tips level with the pill's top, chin below the edge
     static let dogHidden: CGFloat = 90
@@ -65,10 +66,18 @@ struct PillRootView: View {
             HStack(alignment: .bottom, spacing: PillMetrics.gap) {
                 dog
                 VStack(alignment: .leading, spacing: 18) {
-                    if let why = scene.face?.why, scene.pillOpen {
-                        WhyCardView(card: why, solid: solid, strong: contrast == .increased)
-                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scene.cardFrame = $0 }
-                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
+                    if let face = scene.face, scene.pillOpen {
+                        if let numbers = face.numbers {
+                            // Numbers: the rows are always there with the pill; the why lines open inside this card.
+                            NumbersCardView(numbers: numbers, why: face.why, proposes: face.proposes, runs: face.runs,
+                                            solid: solid, strong: contrast == .increased)
+                                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scene.cardFrame = $0 }
+                                .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
+                        } else if let why = face.why {
+                            WhyCardView(card: why, solid: solid, strong: contrast == .increased)
+                                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scene.cardFrame = $0 }
+                                .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
+                        }
                     }
                     pill
                 }
@@ -79,6 +88,8 @@ struct PillRootView: View {
         .frame(width: PillMetrics.panelSize.width, height: PillMetrics.panelSize.height)
         .environment(\.colorScheme, .light)   // honey glass and ink text look the same in Light and Dark Mode
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.why)
+        .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.numbers?.rows.count)
+        .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.pillOpen)
     }
 
     // MARK: Dog
@@ -127,7 +138,7 @@ struct PillRootView: View {
                 PillLabel(face: face, scene: scene, solid: solid, strong: contrast == .increased)
                     .fixedSize()
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
-                    .id(face.text + String(describing: face.accessory))
+                    .id(Self.labelID(face))
                     .transition(.opacity)
                     .opacity(open ? 1 : 0)
             }
@@ -146,7 +157,14 @@ struct PillRootView: View {
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: contentWidth)
         .animation(Theme.fade, value: scene.face)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Pip")
+        .accessibilityLabel("Eti")
+    }
+
+    /// A new id fades the old label out and the new one in. While rows are counted ("Row 2 of 3")
+    /// the label stays the same view, so only the number rolls and Stop does not flicker.
+    private static func labelID(_ face: PillLook) -> String {
+        if case .progress(_, _, true) = face.accessory { return "run" }
+        return face.text + String(describing: face.accessory)
     }
 }
 
@@ -176,12 +194,13 @@ struct PillSurface<S: Shape>: ViewModifier {
     }
 }
 
-/// One line and one accessory: the key hint, the progress bar, or Undo.
+/// One line and one accessory: the key hint, the progress bar (with Stop), or Undo.
 struct PillLabel: View {
-    let face: PillFace
+    let face: PillLook
     let scene: PillScene
     var solid: Bool
     var strong: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let ink = Theme.ink
 
@@ -191,6 +210,9 @@ struct PillLabel: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(ink)
                 .lineLimit(1)
+                .monospacedDigit()
+                .contentTransition(reduceMotion ? .opacity : .numericText())
+                .animation(reduceMotion ? Theme.fade : .snappy(duration: 0.35), value: face.text)
                 .accessibilityAddTraits(face.clickAccepts ? .isButton : [])
                 .accessibilityHint(face.clickAccepts ? "\(PillKey.yes.spoken) says yes." : "")
             if face.demo {
@@ -221,18 +243,33 @@ struct PillLabel: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Send Pip away")
+                .accessibilityLabel("Send Eti away")
                 .accessibilityHint(PillKey.waveOff.spoken)
                 .padding(.leading, -6)
-            case .progress(let step, let of):
+            case .progress(let step, let of, let stop):
                 ZStack(alignment: .leading) {
                     Capsule().fill(ink.opacity(0.2))
-                    Capsule().fill(ink).frame(width: 40 * CGFloat(step) / CGFloat(max(1, of)))
+                    Capsule().fill(ink).frame(width: 40 * CGFloat(min(step, max(1, of))) / CGFloat(max(1, of)))
                 }
                 .frame(width: 40, height: 4)
-                .padding(.trailing, 8)
+                .padding(.trailing, stop ? 0 : 8)
                 .animation(.linear(duration: 0.3), value: step)
                 .accessibilityHidden(true)
+                if stop {
+                    // The same chip as the yes key, but a button: a click or the wave-off key stops the run.
+                    Button(action: scene.onWaveOff) {
+                        Text("\(PillKey.waveOff.label) stop")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(ink)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .modifier(Chip(solid: solid, strong: strong))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Stop")
+                    .accessibilityHint("\(PillKey.waveOff.spoken) stops. Rows that are written stay until you undo them.")
+                }
             case .undo:
                 Button(action: scene.onUndo) {
                     Text("Undo")
@@ -264,9 +301,9 @@ struct Chip: ViewModifier {
     }
 }
 
-/// Three short lines: what, the reason, where Pip has it from.
+/// Three short lines: what, the reason, where Eti has it from.
 struct WhyCardView: View {
-    let card: WhyCard
+    let card: WhyLook
     var solid: Bool
     var strong: Bool
 

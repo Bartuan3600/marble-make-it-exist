@@ -7,9 +7,9 @@ import Carbon.HIToolbox
 /// moment it ends, so they never take a key from another app at any other time.
 enum PillKey: UInt32, CaseIterable {
     case yes = 1        // do it
-    case waveOff = 2    // send Pip away (the pill's × does the same)
+    case waveOff = 2    // send Eti away (the pill's × does the same); Stop while rows are being written
     case why = 3        // show or hide the short why card
-    // Seam: `case speak = 4` (hold ⌥Space to talk to Pip) is not built. HotKeys already tells
+    // Seam: `case speak = 4` (hold ⌥Space to talk to Eti) is not built. HotKeys already tells
     // pressed from released, which hold-to-speak needs.
 
     /// Carbon virtual key code (a key position, not a character).
@@ -46,7 +46,7 @@ enum PillKey: UInt32, CaseIterable {
     var meaning: String {
         switch self {
         case .yes: return "Say yes"
-        case .waveOff: return "Send Pip away"
+        case .waveOff: return "Send Eti away"
         case .why: return "Ask why"
         }
     }

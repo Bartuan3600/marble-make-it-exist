@@ -26,7 +26,7 @@ enum DogImage {
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = "Pip"
+        image.accessibilityDescription = "Etc."
         return image
     }
 
