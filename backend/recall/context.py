@@ -18,6 +18,7 @@ from .privacy import has_secret
 
 ORDINARY = 30
 SELECTED = 15 * 60
+MAX_MARKS = 256
 _LIMITS = {"text": 2000, "window": 256, "app": 128, "digest": 64}
 
 
@@ -39,6 +40,9 @@ class RecentContext:
         self.clock = clock
         self._capacity = capacity
         self._items: OrderedDict[tuple[str, str], _Entry] = OrderedDict()
+        # A screen can be gone while an older copy is still in flight. Track
+        # order for one ordinary lifetime without keeping case/window strings.
+        self._seen: dict[int, tuple[float, Optional[int]]] = {}
         self._lock = threading.RLock()
         self._timer: Optional[threading.Timer] = None
         self._wake = math.inf
@@ -51,18 +55,22 @@ class RecentContext:
             for key, entry in list(self._items.items()):
                 if entry.expires <= now:
                     del self._items[key]
+            for identity, (captured, _) in list(self._seen.items()):
+                if captured + ORDINARY <= now:
+                    del self._seen[identity]
             self._schedule()
 
     def _schedule(self) -> None:
         if self.clock is not time.monotonic:  # Tests advance the injected clock explicitly.
             return
         deadline = min((entry.expires for entry in self._items.values()), default=math.inf)
-        if self._timer and self._wake <= deadline and self._items:
+        deadline = min(deadline, min((t + ORDINARY for t, _ in self._seen.values()), default=math.inf))
+        if self._timer and self._wake <= deadline and deadline < math.inf:
             return
         if self._timer:
             self._timer.cancel()
             self._timer = None
-        if not self._items:
+        if deadline == math.inf:
             return
         owner = weakref.ref(self)
 
@@ -84,6 +92,7 @@ class RecentContext:
         with self._lock:
             self._after = math.inf
             self._items.clear()
+            self._seen.clear()
             self._schedule()
 
     def resume(self) -> None:
@@ -100,28 +109,44 @@ class RecentContext:
             key = (session, case)
             if not all(isinstance(s, str) and s.strip() and len(s) <= 512 for s in key):
                 return None
+            now = self.clock()
+            if not math.isfinite(captured) or not 0 <= now - captured < ORDINARY:
+                return None
+            identity = hash(key)
+            stamp = info.get("ts_ms") if type(info.get("ts_ms")) is int else None
+            prior = self._seen.get(identity)
+            if prior is None and captured <= self._after:
+                return None
+            # Compare original milliseconds when available. Translating wall time
+            # to the monotonic clock again on delivery can introduce small jitter.
+            previous, original = prior or (-math.inf, None)
+            incoming, latest = (stamp, original) if stamp is not None and original is not None else (captured, previous)
+            if incoming < latest:
+                return None
+            if incoming > latest:
+                if prior is None and len(self._seen) >= MAX_MARKS:
+                    oldest = min(self._seen, key=lambda k: self._seen[k][0])
+                    # Fail closed for out-of-order unknown keys after eviction.
+                    self._after = max(self._after, self._seen.pop(oldest)[0])
+                self._seen[identity] = (captured, stamp)
+                self._schedule()
+            values = {k: info[k] for k in _LIMITS if k in info}
             if (allowed is not True or complete is not True or relevant is not True
                     or not isinstance(fragment, bytes) or len(fragment) > 32768
-                    or any(has_secret(s) for s in key)):
-                self._items.pop(key, None)
-                return None
-            values = {k: info[k] for k in _LIMITS if k in info}
-            if (any(not isinstance(v, str) or has_secret(v) for v in values.values())
+                    or any(has_secret(s) for s in key)
+                    or any(not isinstance(v, str) or has_secret(v) for v in values.values())
                     or not (values.get("text", "").strip() or fragment)):
                 self._items.pop(key, None)
                 return None
-            now = self.clock()
-            current = self._items.get(key)
-            if (not math.isfinite(captured) or captured <= self._after
-                    or not 0 <= now - captured < ORDINARY
-                    or (current and captured < current.captured)):
+            if incoming == latest:
                 return None
+            current = self._items.get(key)
             values = {k: v[:_LIMITS[k]] for k, v in values.items()}
             if current and current.fragment == fragment and all(
                     values.get(k) == current.info.get(k) for k in _LIMITS):
                 return None
-            if type(info.get("ts_ms")) is int:
-                values["ts_ms"] = info["ts_ms"]
+            if stamp is not None:
+                values["ts_ms"] = stamp
             entry = _Entry(values, fragment, captured, captured + ORDINARY)
             self._items[key] = entry
             self._items.move_to_end(key)
