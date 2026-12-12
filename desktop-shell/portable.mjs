@@ -10,6 +10,14 @@ const root = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 const meta = JSON.parse(readFileSync(join(root, "package.json")));
 
+// Explicit allowlist. Neither the repository root nor development dependencies,
+// test profiles, secrets, Python or private Git history belong in this bundle.
+const files = [
+  ...modules, deskPath, "contracts/schemas.json", "desktop/contract-validate.mjs", "desktop/mock-backend.mjs",
+  ...["main.cjs", "desk-preload.cjs", "overlay-preload.cjs", "assets.mjs",
+    "service.mjs", "backend.mjs", "shell.html", "overlay.html"].map(name => "desktop-shell/" + name),
+];
+
 export function assemble(exe, out) {
   const app = join(out, "resources/app");
   assets("Offline replay"); // Verify the exact synthetic source before bundling.
@@ -19,13 +27,6 @@ export function assemble(exe, out) {
   });
   copyFileSync(exe, join(out, "Pip.exe"));
 
-  // Explicit allowlist. Neither the repository root nor development dependencies,
-  // test profiles, secrets, Python or private Git history belong in this bundle.
-  const files = [
-    ...modules, deskPath, "contracts/schemas.json", "desktop/contract-validate.mjs", "desktop/mock-backend.mjs",
-    ...["main.cjs", "desk-preload.cjs", "overlay-preload.cjs", "assets.mjs",
-      "service.mjs", "backend.mjs", "shell.html", "overlay.html"].map(name => "desktop-shell/" + name),
-  ];
   for (const file of files) {
     const dst = join(app, file);
     mkdirSync(dirname(dst), { recursive: true });
