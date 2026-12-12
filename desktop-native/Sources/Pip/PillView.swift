@@ -227,15 +227,7 @@ struct PillLabel: View {
                     .transition(.opacity)
             }
             line
-            if face.demo {
-                Text("Demo")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(ink)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .modifier(Chip(strong: strong, edged: false))   // a tag, not something to press
-                    .accessibilityLabel("This is a demo offer")
-            }
+            // No visible "Demo" tag (Kai, 12 Dec): demo runs are named in the menu and the pitch instead.
             switch face.accessory {
             case .none:
                 Color.clear.frame(width: 2, height: 1)
