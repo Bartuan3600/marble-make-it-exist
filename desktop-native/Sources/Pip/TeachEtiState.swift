@@ -103,11 +103,12 @@ struct TeachRecordingSession: Equatable, Codable, Sendable {
     static let idle = TeachRecordingSession(isRecording: false, elapsedSeconds: 0, activeApps: [],
                                             capturedSteps: [], blueprintName: "")
 
-    /// "Recording · 4 steps"
-    var stepsLine: String {
+    var stepCountText: String {
         let count = capturedSteps.count
-        return "Recording · \(count) \(count == 1 ? "step" : "steps")"
+        return "\(count) \(count == 1 ? "step" : "steps")"
     }
+
+    var stepsLine: String { "Recording · \(stepCountText)" }
 
     /// "Excel + Preview": the first two apps, the rest counted.
     var appsLine: String {
@@ -501,7 +502,7 @@ final class TeachEtiModel {
         saved.removeAll { $0 == name }
         saved.insert(name, at: 0)
         session.isRecording = false
-        let look = PillLook(text: "Preview saved · \(session.capturedSteps.count) steps",
+        let look = PillLook(text: "Preview saved · \(session.stepCountText)",
                             accessory: .none, dog: .done, demo: true)
         ownsPill = true
         onPill(look, true)
@@ -678,7 +679,7 @@ final class TeachEtiModel {
         ownsPill = true
         var look = Self.recordingLook(session)
         look.demo = preview
-        if preview { look.text = "Preview · \(session.capturedSteps.count) steps" }
+        if preview { look.text = "Preview · \(session.stepCountText)" }
         onPill(look, false)
     }
 

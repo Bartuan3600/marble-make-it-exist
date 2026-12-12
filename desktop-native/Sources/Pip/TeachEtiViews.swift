@@ -48,7 +48,7 @@ struct TeachEtiCard: View {
                 if recording {
                     HStack(spacing: 6) {
                         RecordDot()
-                        Text("\(teach.session.elapsedText) · \(teach.session.stepsLine.replacingOccurrences(of: "Recording · ", with: ""))")
+                        Text("\(teach.session.elapsedText) · \(teach.session.stepCountText)")
                             .monospacedDigit()
                             .contentTransition(reduceMotion ? .opacity : .numericText())
                     }
@@ -97,7 +97,8 @@ struct TeachEtiCard: View {
             }
             let steps = teach.session.capturedSteps
             if steps.count > 4 {
-                Text("\(steps.count - 4) earlier steps").font(Theme.small()).padding(.vertical, 4)
+                Text(steps.count == 5 ? "1 earlier step" : "\(steps.count - 4) earlier steps")
+                    .font(Theme.small()).padding(.vertical, 4)
             }
             ForEach(Array(steps.enumerated().suffix(4)), id: \.element.id) { index, step in
                 if index > 0 { Rectangle().fill(strong ? Theme.ink : Theme.line).frame(height: 1) }
@@ -112,8 +113,9 @@ struct TeachEtiCard: View {
     private var footer: some View {
         HStack(spacing: 6) {
             Image(systemName: "viewfinder").font(.system(size: 11, weight: .semibold))
-            Text(teach.isPreview ? "\(teach.session.cropCount) sample images"
-                                 : "\(teach.session.cropCount) images on this Mac")
+            let count = teach.session.cropCount
+            let noun = count == 1 ? "image" : "images"
+            Text(teach.isPreview ? "\(count) sample \(noun)" : "\(count) \(noun) on this Mac")
                 .lineLimit(1)
             Spacer(minLength: 8)
             TextField("Routine name", text: $teach.session.blueprintName)
