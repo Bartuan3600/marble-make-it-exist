@@ -171,6 +171,7 @@ final class BackendTests: XCTestCase {
                                paths: paths, today: "2026-12-07")
         let env = plan.environment
         XCTAssertEqual(env["MOCK_MODE"], "true")
+        XCTAssertEqual(env["PYTHONNOUSERSITE"], "1")
         XCTAssertEqual(env["PIP_DIARY_PATH"], "/tmp/pip-test/Pip/diary.sqlite")
         XCTAssertEqual(env["PIP_LEARNED_PATH"], "/tmp/pip-test/Pip/learned.json")
         XCTAssertEqual(env["PIP_TODAY"], "2026-12-07")
@@ -213,6 +214,20 @@ final class BackendTests: XCTestCase {
         XCTAssertEqual(RepoLocator.find(env: ["PIP_REPO_ROOT": root.path], stored: nil, bundle: elsewhere)?.path, root.path)
         XCTAssertEqual(RepoLocator.find(env: [:], stored: root.path, bundle: elsewhere)?.path, root.path)
         XCTAssertNil(RepoLocator.find(env: ["PIP_REPO_ROOT": "/nope"], stored: "/also/nope", bundle: elsewhere))
+    }
+
+    func testAnAppWithItsOwnEngineAndPythonNeedsNoProjectFolder() throws {
+        let app = FileManager.default.temporaryDirectory.appendingPathComponent("etc-\(UUID().uuidString)/Etc.app")
+        defer { try? FileManager.default.removeItem(at: app.deletingLastPathComponent()) }
+        let fm = FileManager.default
+        XCTAssertEqual(RepoLocator.python(in: app), "/usr/bin/python3")
+        for file in ["engine/backend/api/server.py", "engine/backend/watch/__main__.py", "python/bin/python3"] {
+            let url = app.appendingPathComponent("Contents/Resources/" + file)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            XCTAssertTrue(fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o755]))
+        }
+        XCTAssertEqual(RepoLocator.find(env: [:], stored: nil, bundle: app)?.lastPathComponent, "engine")
+        XCTAssertEqual(RepoLocator.python(in: app), app.appendingPathComponent("Contents/Resources/python/bin/python3").path)
     }
 
     func testPortPickerAvoidsATakenPort() throws {

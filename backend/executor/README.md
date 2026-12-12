@@ -30,3 +30,7 @@ Set `PIP_REPLAY_VERIFIED=1` to try replay in a single session. After a successfu
 - POST `/api/v1/observe` with one StepEvent or an object containing an `events` array. Use the six contract kinds. Omit sensitive fields. Recall can store titles and short values for learning. Never send screenshots to this route.
 - POST `/api/v1/outcome` for manual feedback. Include the session, case and proposal ID. The executor records its own actions, including `finished`. Only `/execute`, `/confirm-send` and `/undo` can change desk state. Treat a returned `next_proposal` as a new suggestion. For `repeat_targets`, request a fresh notice and approval for each case.
 - GET `/api/v1/routines` and `/api/v1/learned` for summary lists. Confirm a pending learned item through `/outcome` with `kind=confirm_learning`, its `learned_id` and `detail` set to `Yes` or `Just today`. Use `undo_learning` to remove it.
+
+## LLM UI click executor
+
+For the gated UI loop and Mac post-completion review, see [UI_CLICK_EXECUTOR.md](UI_CLICK_EXECUTOR.md).
