@@ -283,6 +283,16 @@ public extension LocalVoice {
         }
         let started = voice.begin { [weak self] text in
             guard let self, self.generation == token, self.current == target else { return }
+            // A recognizer can close a long silent stream on its own. Renew only an unanswered,
+            // still-visible prompt. Never loop on an immediate device failure or a dropped correction.
+            if continuous, self.state == .listening, self.finalDeadline == nil,
+               self.now() - start >= .seconds(5), self.status.heard == nil,
+               !self.utterance.interrupted, text?.isEmpty != false {
+                self.cancel()
+                guard self.current == target, self.listenWhileVisible, self.generation == token &+ 1 else { return }
+                self.start(automatic: true)
+                return
+            }
             // New work is only ever offered, never done, on these words: less sure words are good enough.
             var text = text
             if text == nil, case .open = target { text = self.status.heard }
