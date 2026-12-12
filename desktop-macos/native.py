@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import plistlib
 import re
 import subprocess
 import sys
@@ -13,7 +12,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from bundle import APP, checksum, require, sha, verify_layout
+from bundle import APP, checksum, macho, require, sha, verify_layout
 
 SYSTEM = "/usr/bin:/bin:/usr/sbin:/sbin"
 
@@ -22,16 +21,23 @@ def run(*args, **kwargs):
     return subprocess.run([str(s) for s in args], check=True, timeout=180, **kwargs)
 
 
-def preflight(arch):
+def preflight(arch, package_only=False):
     require(sys.platform == "darwin", "Native verification and DMG creation require macOS")
-    require(platform.machine() == {"arm64": "arm64", "x64": "x86_64"}[arch], "Select the native architecture")
+    host = platform.machine()
+    require(host in ("arm64", "x86_64"), "Unsupported build host")
+    matches = host == {"arm64": "arm64", "x64": "x86_64"}[arch]
+    if package_only:
+        require(not matches, "On matching hardware omit --package-only and run the native smoke")
+    else:
+        require(matches, "Select the native architecture or explicitly request --dmg --package-only")
     translated = subprocess.run(["/usr/sbin/sysctl", "-in", "sysctl.proc_translated"],
                                 capture_output=True, text=True, timeout=5)
     require(translated.stdout.strip() != "1", "Use a native terminal, outside Rosetta")
     require(int(platform.mac_ver()[0].split(".")[0]) >= 13, "Electron requires macOS 13 or later")
     for tool in ("ditto", "codesign", "hdiutil", "plutil"):
         require(os.access("/usr/bin/" + tool, os.X_OK), "Missing " + tool)
-    print("Native preflight", platform.mac_ver()[0], platform.machine(), flush=True)
+    print("macOS", platform.mac_ver()[0], host, "target", arch,
+          "PACKAGE ONLY · NOT LAUNCH-TESTED" if package_only else "native preflight", flush=True)
 
 
 def seal(app):
@@ -52,7 +58,8 @@ def seal(app):
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
 
 
-def smoke(app, source, home):
+def validate_app(app, source, arch):
+    """Read the extracted files without executing any target code."""
     resources = app / "Contents/Resources"
     run("/usr/bin/plutil", "-lint", app / "Contents/Info.plist")
     package = resources / "app"
@@ -62,6 +69,29 @@ def smoke(app, source, home):
             "Unexpected app payload")
     for name in manifest:
         require(sha(package / name) == manifest[name], "App file changed: " + name)
+    for path in (app / "Contents/MacOS/Pip", resources / "python/bin/python3.13"):
+        require(os.access(path, os.X_OK), "Missing executable permission on " + path.name)
+        with path.open("rb") as binary:
+            macho(binary.read(65536), path.name, arch)
+
+
+def fingerprint(app):
+    """Compare the full signed tree, including nested code and framework links."""
+    entries = {}
+    for path in app.rglob("*"):
+        if path.is_symlink():
+            value = ("link", os.readlink(path))
+        elif path.is_file():
+            value = ("file", sha(path))
+        else:
+            continue
+        entries[path.relative_to(app).as_posix()] = value
+    return entries
+
+
+def smoke(app, home):
+    resources = app / "Contents/Resources"
+    package = resources / "app"
     exe = resources / "python/bin/python3.13"
     env = {"HOME": str(home), "PATH": SYSTEM, "MOCK_MODE": "true", "TMPDIR": str(home)}
     worker = [exe, "-I", "-S", "-B", "-X", "utf8", package / "desktop_macos/worker.py"]
@@ -72,16 +102,19 @@ def smoke(app, source, home):
     # exits before creating any BrowserWindow, tray, or macOS permission check.
     result = run(app / "Contents/MacOS/Pip", "--pip-offline-smoke", "--user-data-dir=" + str(home),
                  cwd=home, env=env, stdout=subprocess.PIPE)
-    require(b"PIP_OFFLINE_OK" in result.stdout, "Embedded Electron / Recall smoke failed")
-    print("Clean system PATH, embedded Python and Electron, two playbooks, Watch off:", app, flush=True)
+    require(b"PIP_EDIT_UNDO_OK" in result.stdout and b"PIP_OFFLINE_OK" in result.stdout,
+            "Embedded Electron / Recall edit and Undo smoke failed")
+    print("Clean system PATH, bundled Python and Electron, INV-204 edited mock approval and Undo, Watch off", app, flush=True)
 
 
-def make_dmg(folder, app, out, source, home):
+def make_dmg(folder, app, out, source, home, arch, package_only):
     os.symlink("/Applications", folder / "Applications")
+    warning = f"{arch} package only. Not launch-tested on this architecture.\n" if package_only else ""
     (folder / "Install Pip.txt").write_text(
-        "Drag Pip to Applications, then open Pip. The offline tutorial needs no permissions.\n"
+        warning + "Drag Pip to Applications, then open Pip. The offline tutorial needs no permissions.\n"
         "Local prototype with ad-hoc signatures only. Follow your Mac's security policy.\n", encoding="utf-8")
-    dmg = folder.parent / "Pip-macOS.dmg"
+    dmg = folder.parent / (f"Pip-macOS-{arch}-package-only.dmg" if package_only else "Pip-macOS.dmg")
+    original = fingerprint(app)
     run("/usr/bin/hdiutil", "create", "-volname", "Pip", "-format", "UDZO", "-fs", "HFS+",
         "-srcfolder", folder, dmg)
     run("/usr/bin/hdiutil", "verify", dmg)
@@ -92,12 +125,15 @@ def make_dmg(folder, app, out, source, home):
         require(os.readlink(mount / "Applications") == "/Applications", "Missing Applications link")
         mounted = mount / "Pip.app"
         run("/usr/bin/codesign", "--verify", "--deep", "--strict", mounted)
-        require(sha(mounted / "Contents/MacOS/Pip") == sha(app / "Contents/MacOS/Pip"), "Mounted app differs")
+        require(fingerprint(mounted) == original, "Mounted app differs")
         copy = folder.parent / "fresh copy/Pip.app"
         copy.parent.mkdir()
         run("/usr/bin/ditto", mounted, copy)
         run("/usr/bin/codesign", "--verify", "--deep", "--strict", copy)
-        smoke(copy, source, home)
+        require(fingerprint(copy) == original, "Fresh copy differs")
+        validate_app(copy, source, arch)
+        if not package_only:
+            smoke(copy, home)
     finally:
         run("/usr/bin/hdiutil", "detach", mount)
     dest = out / dmg.name
@@ -111,8 +147,12 @@ def main():
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--zip", type=Path)
     parser.add_argument("--dmg", action="store_true")
+    parser.add_argument("--package-only", action="store_true",
+                        help="On a different Mac chip, create and check the DMG without launching its binaries")
     args = parser.parse_args()
-    preflight(args.arch)
+    if args.package_only and not args.dmg:
+        parser.error("--package-only requires --dmg")
+    preflight(args.arch, args.package_only)
     require(re.fullmatch("[a-f0-9]{7,40}", args.source_sha), "Invalid source SHA")
     out = HERE / "dist" / args.arch
     out.mkdir(parents=True, exist_ok=True)
@@ -132,12 +172,15 @@ def main():
         run("/usr/bin/ditto", "-x", "-k", archive, folder)
         app = folder / "Pip.app"
         seal(app)
-        smoke(app, source, home)
+        validate_app(app, source, args.arch)
+        if not args.package_only:
+            smoke(app, home)
         if args.dmg:
-            make_dmg(folder, app, out, source, home)
-        # Keep the qualified app available for separately authorized Finder QA.
-        parent = Path(tempfile.mkdtemp(prefix="verified-", dir=out))
+            make_dmg(folder, app, out, source, home, args.arch, args.package_only)
+        parent = Path(tempfile.mkdtemp(prefix="package-only-" if args.package_only else "verified-", dir=out))
         app.rename(parent / "Pip.app")
+        if args.package_only:
+            print("PACKAGE ONLY · NOT LAUNCH-TESTED. Verify on a native", args.arch, "Mac before use.")
         print("Ad-hoc only. No Developer ID or notarization.", parent / "Pip.app")
 
 
