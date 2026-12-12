@@ -78,8 +78,8 @@ public struct WhyCard: Equatable, Sendable {
 
 public extension TableBatch {
     init(table: any TableWriter, source: any TableReader, key: String,
-         limit: @escaping @Sendable () -> AmountLimit? = { nil }) {
-        self.init(table: table, source: source, key: key, limit: limit, today: { DayDate(date: Date()).iso })
+         limit: @escaping @Sendable () -> AmountLimit? = { nil }, names: @escaping @Sendable () -> [String] = { [] }) {
+        self.init(table: table, source: source, key: key, limit: limit, names: names, today: { DayDate(date: Date()).iso })
     }
 }
 

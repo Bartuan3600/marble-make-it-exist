@@ -184,7 +184,7 @@ private struct CopyPattern {
         }
     }
 
-    init?(source: TableState, target: TableState, key: String, selected: String? = nil, limit: AmountLimit? = nil) {
+    init?(source: TableState, target: TableState, key: String, selected: String? = nil, limit: AmountLimit? = nil, names: [String] = []) {
         let width = target.headers.count
         let empty = [String](repeating: "", count: width)
         for t in [source, target] {
@@ -239,6 +239,7 @@ private struct CopyPattern {
         for (index, row) in source.rows.enumerated() {
             let id = row[keyIndex]
             guard !used.contains(id), selected == nil || selected == id else { continue }
+            if let name = OwnRule.match(names, in: row) { left.append(.init(caseID: id, unclear: false, name: name)); continue }
             switch limit?.verdict(headers: source.headers, row: row, numbers: source.numbers?[index]) ?? .allowed {
             case .allowed: remaining.append(row)
             case .over: left.append(.init(caseID: id, unclear: false))
@@ -276,7 +277,7 @@ extension CopyPattern {
 
     /// A form: the person typed one source ID into the last record; its empty fields take the source
     /// row's values for fields of the same name. A filled field that disagrees with that row stops it.
-    init?(completing source: TableState, target: TableState, key: String, limit: AmountLimit? = nil) {
+    init?(completing source: TableState, target: TableState, key: String, limit: AmountLimit? = nil, names: [String] = []) {
         for t in [source, target] {
             guard Self.safe(t.documentID), Self.safe(t.sheet), Self.safe(t.table),
                   (2...26).contains(t.headers.count), t.headers.allSatisfy(Self.safe),
@@ -294,6 +295,7 @@ extension CopyPattern {
         guard anchors.count == 1, let anchor = anchors.first, let input = byKey[Self.trimmed(row[anchor])] else { return nil }
         func named(_ c: Int) -> Int? { source.headers.firstIndex { $0.lowercased() == target.headers[c].lowercased() } }
         if let n = named(anchor), n != keyIndex { return nil }
+        guard OwnRule.match(names, in: source.rows[input]) == nil else { return nil }
         if limit?.verdict(headers: source.headers, row: source.rows[input], numbers: source.numbers?[input]) ?? .allowed != .allowed {
             return nil
         }
@@ -429,6 +431,8 @@ public struct TablePreview: Equatable, Sendable {
     public struct LeftOut: Codable, Equatable, Sendable {
         public let caseID: String
         public let unclear: Bool
+        /// The name in the person's own rule that kept this row out.
+        public var name: String?
     }
 
     static func range(_ index: Int, width: Int) -> String {
@@ -501,12 +505,16 @@ public actor TableBatch {
     private let today: @Sendable () -> String
     /// The person's saved limit, asked for at every new offer.
     private let limit: @Sendable () -> AmountLimit?
+    /// Names whose rows the person keeps ("Leave Fern Press to me"), asked for at every new offer.
+    private let names: @Sendable () -> [String]
 
     public init(table: any TableWriter, source: any TableReader, key: String,
                 limit: @escaping @Sendable () -> AmountLimit? = { nil },
+                names: @escaping @Sendable () -> [String] = { [] },
                 today: @escaping @Sendable () -> String) {
         self.today = today
         self.limit = limit
+        self.names = names
         self.table = table
         self.source = source
         self.key = key
@@ -545,7 +553,7 @@ public actor TableBatch {
         current = nil
         original = base
         inputs = data
-        guard dismissedOn != today(), let pattern = pattern(data, base, limit: limit()) else { return nil }
+        guard dismissedOn != today(), let pattern = pattern(data, base, limit: limit(), names: names()) else { return nil }
         if requireNewRow {
             // The row the person just finished (a table) or just started (a form) is the only change.
             let typed = pattern.completing ? pattern.first : pattern.first - 1
@@ -567,9 +575,9 @@ public actor TableBatch {
         return run
     }
 
-    private func pattern(_ data: TableState, _ base: TableState, limit: AmountLimit?) -> CopyPattern? {
-        if table.completesRows { return CopyPattern(completing: data, target: base, key: key, limit: limit) }
-        return CopyPattern(source: data, target: base, key: key, limit: limit)
+    private func pattern(_ data: TableState, _ base: TableState, limit: AmountLimit?, names: [String]) -> CopyPattern? {
+        if table.completesRows { return CopyPattern(completing: data, target: base, key: key, limit: limit, names: names) }
+        return CopyPattern(source: data, target: base, key: key, limit: limit, names: names)
     }
 
     func reviewForInput(_ id: TableRun.ID) -> TableRun? {
@@ -601,8 +609,8 @@ public actor TableBatch {
     public func applyLimit(_ id: TableRun.ID) -> TableRun? {
         guard let run = current, run.id == id, run.phase == .review, let original, let inputs else { return nil }
         let limit = limit()
-        guard let before = pattern(inputs, original, limit: nil),
-              let now = pattern(inputs, original, limit: limit) else {
+        guard let before = pattern(inputs, original, limit: nil, names: []),
+              let now = pattern(inputs, original, limit: limit, names: names()) else {
             stop()
             return nil
         }

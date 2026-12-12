@@ -262,7 +262,7 @@ The window describes Eti as a helper for any repeated work and says what is read
 lists the work apps installed on this Mac as **Works now** or **Next**. Routines keeps
 what works, with switches, apart from **Eti learns next** (writing text, clicking, any
 app). Those are plans: they have no switch and do nothing yet. Connectors shows Numbers,
-Mail and Reminders with macOS's real permission state and a **Connect** button. Everything
+saved files, Mail and Reminders with their real state and a button to connect. Everything
 under **Coming next** is a plan without a button.
 
 Activity lists what Etc. did. Table runs are kept in `table-runs.json` and
@@ -284,6 +284,10 @@ the local API noticed in mail. A pending lesson does nothing until you press
 `rules.json`. Plain code compares the amount in the source table. A row without a
 readable amount, or in another currency, is left to you as well. The rule only
 takes rows out. It never approves anything and doesn't apply to mail follow-ups.
+
+**Add** takes any sentence. Eti follows “Leave Fern Press to me” and “Skip Fern Press”:
+rows with that name in a cell are left to you. Any other sentence is kept with the tag
+Note and changes nothing. These are in `own-rules.json`.
 
 ## What counts as a save
 

@@ -47,6 +47,8 @@ final class AppModel {
     var tableRuns: [TableRecord] = []
     /// The table pairs the person taught by example, newest first.
     var learnedRoutines: [LearnedRoutine] = []
+    /// The person's own sentences, newest first. Eti follows the ones that name something; the rest are notes.
+    var ownRules: [OwnRule] = []
     /// The person's limit for table offers.
     var rule: RuleBook.Rule?
     /// `--demo-setup`: the first start plays its walk with made-up work, and says so.
@@ -122,6 +124,7 @@ final class AppModel {
     @ObservationIgnored private var runBook = TableRunBook(url: nil)
     @ObservationIgnored private var ruleBook = RuleBook(url: nil)
     @ObservationIgnored private var routineBook = RoutineBook(url: nil)
+    @ObservationIgnored private var ownRuleBook = OwnRuleBook(url: nil)
     /// The run that last taught a routine. Each run teaches once, so a forgotten routine stays forgotten.
     @ObservationIgnored private var taughtBy: String?
     @ObservationIgnored private let store = EventKitReminderStore()
@@ -184,6 +187,7 @@ final class AppModel {
             runBook = TableRunBook(url: paths.tableRuns)
             ruleBook = RuleBook(url: paths.rules)
             routineBook = RoutineBook(url: paths.learnedRoutines)
+            ownRuleBook = OwnRuleBook(url: paths.ownRules)
         }
         documentFiles = tableDemo ? nil : DocumentSource.current(CommandLine.arguments)
         if documentFiles != nil {
@@ -192,6 +196,7 @@ final class AppModel {
         tableRuns = runBook.all
         rule = ruleBook.rule
         learnedRoutines = routineBook.all
+        ownRules = ownRuleBook.all
         actions = ActionService(target: ReminderTarget(store: store), book: book)
         driver = PillDriver(actions: actions) { [weak self] action, offer in
             guard let client = await self?.feedClient else { return .unknown("no feed") }
@@ -298,11 +303,11 @@ final class AppModel {
         let input = OfferInput(voice: MacVoice())
         input.listenAfterOffers = listenAfterOffers
         tableRoutine.input = input
-        let rules = ruleBook, routines = routineBook
+        let rules = ruleBook, routines = routineBook, own = ownRuleBook
         tableRoutine.keepLimit = { rules.keep($0) }
         tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments)
                                   ?? documentFiles.map(DocumentSource.make) ?? NumbersSource.make(),
-                              routine: tableRoutine, limit: { rules.limit }, isOff: { routines.isOff($0) })
+                              routine: tableRoutine, limit: { rules.limit }, names: { own.names }, isOff: { routines.isOff($0) })
         syncTables()
         opensAtLogin = LoginItem.isOn
 
@@ -684,9 +689,9 @@ final class AppModel {
         tables?.stop()
         documentFiles = spec
         tableRoutine.bringFront = spec == nil ? { await TableRoutine.bringNumbersFront() } : { true }
-        let rules = ruleBook, routines = routineBook
+        let rules = ruleBook, routines = routineBook, own = ownRuleBook
         tables = TableWatcher(source: spec.map(DocumentSource.make) ?? NumbersSource.make(), routine: tableRoutine,
-                              limit: { rules.limit }, isOff: { routines.isOff($0) })
+                              limit: { rules.limit }, names: { own.names }, isOff: { routines.isOff($0) })
         Log.write(spec == nil ? "documents: back to Numbers" : "documents: \(spec!.sources.count) source file(s)")
         syncTables()
     }
@@ -769,17 +774,33 @@ final class AppModel {
 
     var lessons: [LearnedItem] { learned.filter { $0.status == "pending" || $0.status == "active" } }
 
-    /// nil: saved. Otherwise one line that says what Eti can take.
+    /// A sentence the person added. Eti follows one amount limit and any number of names; every other
+    /// sentence is kept as a note, and the window says so. nil: saved.
     func addRule(_ text: String) -> String? {
-        // The window asks for the amount only; the whole sentence works too.
-        guard let limit = AmountLimit(phrase: text) ?? AmountLimit(phrase: "Leave rows over \(text) to me") else {
-            return "Type one amount, like €1,000."
+        if let limit = AmountLimit(phrase: text) {
+            guard ruleBook.keep(limit) else { return "Eti couldn’t save that." }
+            rule = ruleBook.rule
+        } else {
+            guard text.count <= OwnRuleBook.longest else { return "That’s too long. Try one short sentence." }
+            guard ownRuleBook.add(text) else { return "Eti couldn’t save that." }
+            ownRules = ownRuleBook.all
         }
-        guard ruleBook.keep(limit) else { return "Eti couldn’t save that rule." }
-        rule = ruleBook.rule
         Log.write("rule saved")
         tableRoutine.limitChanged()
         return nil
+    }
+
+    func forget(_ own: OwnRule) {
+        guard ownRuleBook.forget(own.id) else { return }
+        ownRules = ownRuleBook.all
+        Log.write("own rule forgotten")
+        tableRoutine.limitChanged()
+    }
+
+    /// "Add" on Routines: the person shows Eti the first one in Numbers.
+    func showInNumbers() {
+        if documentFiles != nil { stopUsingDocumentFiles() }
+        Task { await TableRoutine.bringNumbersFront() }
     }
 
     func forgetRule() {
