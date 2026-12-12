@@ -7,7 +7,9 @@ example or a new card is evaluated without touching this file. Each case gets a
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import sys
 from typing import Any, Optional
 
@@ -125,6 +127,18 @@ class StubModel:
         return "promises_date", 0.9
 
 
+class StubPick:
+    """Keyless stand-in that always names one option with a fixed probability (e.g. the live 0.69)."""
+    model = "stub-pick"
+
+    def __init__(self, option: str, prob: float) -> None:
+        self.option, self.prob, self.calls = option, prob, 0
+
+    def classify(self, question: str, options: list, context: dict) -> tuple:
+        self.calls += 1
+        return self.option, self.prob
+
+
 def _accept(engine: RecallEngine, n: int) -> None:
     for cid, text in FOLLOWUPS[:n]:
         p = engine.evaluate_notice(_inv(cid, text))
@@ -179,6 +193,20 @@ def scenario_rules_fast(engine: RecallEngine) -> dict:
     return out
 
 
+# ------------------------------------------------------ #101 scenarios
+def scenario_model_new_wording(engine: RecallEngine) -> dict:
+    return engine.evaluate_notice(_inv("INV-9301", "We are in a cash squeeze. Earliest we can do is the 22nd of "
+                                                   "December."))
+
+
+def scenario_model_refused_date(engine: RecallEngine) -> dict:
+    return engine.evaluate_notice(_inv("INV-9302", "We will not pay on 18 December. The invoice is disputed."))
+
+
+def scenario_model_paid(engine: RecallEngine) -> dict:
+    return engine.evaluate_notice(_inv("INV-9303", "Our payment cleared on 8 December."))
+
+
 SCENARIOS = [
     ("note: 'set it for Wednesday'", scenario_note_wednesday, {},
      {"decision": "offer", "action_type": "schedule_followup", "followup": "2026-12-16", "kind": "offer"}, False),
@@ -205,6 +233,82 @@ SCENARIOS = [
     ("rules_fast: clear rule skips the model", scenario_rules_fast, {"rules_fast": True, "llm": "stub"},
      {"decision": "offer", "action_type": "schedule_followup", "followup": "2026-12-14", "decided_by": "rules_fast"},
      False),
+    ("model reads new wording -> question", scenario_model_new_wording, {"llm": "pick69"},
+     {"decision": "offer", "action_type": "schedule_followup", "followup": "2026-12-23", "kind": "question"}, False),
+    ("model wrong on a refused date -> silent", scenario_model_refused_date, {"llm": "pick69"},
+     {"decision": "stay_silent"}, True),
+    ("model wrong on a paid reply -> silent", scenario_model_paid, {"llm": "pick69"},
+     {"decision": "stay_silent", "reason": "payment_already_made"}, True),
+]
+
+
+# ------------------------------------------- #101: catch mistakes, hand-over, share
+DRAFT_118 = ("Hi Alder Studio,\n\nThanks for your reply about INV-118. Could you let us know the exact date the "
+             "payment will be made, so we can note it on our side?\n\nBest regards")
+REPLY_118 = "We are looking into this and expect to pay soon."
+PERSONAL = re.compile(r"\b(?:INV|P|O)-\d+\b|demo-0|learned_from|examples|origin|notes|trust_state|manual_seconds|"
+                      r"case_records|suggested|Fern Workshop|Linden")
+
+
+def _two_open_cases(engine: RecallEngine) -> None:
+    engine.evaluate_notice(_event(session_id="eval-s", case_id="INV-204", case_title="Fern Workshop"))
+    engine.evaluate_notice(_event(session_id="eval-s", case_id="INV-118", case_title="Alder Studio",
+                                  visible_text=REPLY_118))
+
+
+def _warning(w: Optional[dict]) -> str:
+    return f"warning {w['kind']}" if w else "silent"
+
+
+def r4_wrong_customer(engine: RecallEngine) -> str:
+    _two_open_cases(engine)
+    return _warning(engine.check_before({"session_id": "eval-s", "case_id": "INV-118", "action": "send",
+                                         "draft_text": DRAFT_118.replace("Alder Studio", "Fern Workshop")}))
+
+
+def r4_clean(engine: RecallEngine) -> str:
+    _two_open_cases(engine)
+    return _warning(engine.check_before({"session_id": "eval-s", "case_id": "INV-118", "action": "send",
+                                         "draft_text": DRAFT_118}))
+
+
+def r4_paid(engine: RecallEngine) -> str:
+    engine.evaluate_notice(_event(session_id="eval-s", case_id="INV-342", case_title="Linden Supply",
+                                  visible_text="We paid this on Tuesday, can you check?"))
+    return _warning(engine.check_before({"session_id": "eval-s", "case_id": "INV-342", "action": "send",
+                                         "draft_text": "Hi Linden Supply, about INV-342: please pay."}))
+
+
+def r4_handover(engine: RecallEngine) -> str:
+    p = engine.evaluate_notice(_inv("INV-204", INV204))
+    engine.record_outcome("eval-s", "INV-204", "accepted", proposal_id=p["proposal_id"])
+    h = engine.record_stop("eval-s", "INV-204", p["proposal_id"], "user_stopped")["handover"]
+    return f"{h['reason']} | done {len(h['done'])} | left {'; '.join(h['left'])} | {h['value_text']}"
+
+
+def r4_export(engine: RecallEngine) -> str:
+    leaks = [m.group(0) for rid in ("invoice-follow-up", "purchase-routing", "log-new-orders")
+             for m in [PERSONAL.search(json.dumps(engine.export_routine(rid), ensure_ascii=False))] if m]
+    return "nothing personal" if not leaks else "leak: " + ", ".join(leaks)
+
+
+def r4_import(engine: RecallEngine) -> str:
+    data = dict(engine.export_routine("invoice-follow-up"), status="active", trust="auto_when_sure")
+    out = engine.import_routine(data)
+    card = engine.get_routine(out["routine_id"])
+    p = engine.evaluate_notice(_inv("INV-700", "We will pay on 18 December.", surface="desktop",
+                                    workflow_hint="unknown", routine_hint=out["routine_id"]))
+    return f"{card['status']}/{card['trust']}/send confirm {card['limits']['confirm_before_sending']}/{p.get('kind')}"
+
+
+RECALL4 = [
+    ("mistake: wrong-customer draft caught", r4_wrong_customer, "warning wrong_customer", False),
+    ("mistake: clean draft stays silent", r4_clean, "silent", True),
+    ("mistake: reminder to a paid reply caught", r4_paid, "warning reply_rules_out", False),
+    ("hand-over after a stopped run", r4_handover,
+     "user_stopped | done 2 | left Schedule follow-up | I would have set the follow-up to Mon 14 Dec.", False),
+    ("share: export has no personal data", r4_export, "nothing personal", False),
+    ("share: import arrives as a draft", r4_import, "draft/ask_first/send confirm True/question", False),
 ]
 
 
@@ -297,6 +401,8 @@ def main(argv: Optional[list] = None) -> int:
         kw = dict(kw)
         if kw.get("llm") == "stub":
             kw["llm"] = StubModel()
+        elif kw.get("llm") == "pick69":
+            kw["llm"] = StubPick("promises_date", 0.69)
         eng = _fresh(store, telemetry, **kw)
         try:
             proposal = run(eng)
@@ -316,6 +422,18 @@ def main(argv: Optional[list] = None) -> int:
             sil_ok += ok
         rows.append(("scenario: " + name, want, got, "yes" if ok else "NO",
                      f"{float(meta.get('latency_ms') or 0.0):.1f}"))
+    for name, run, want, is_silence in RECALL4:
+        eng = _fresh(store, telemetry, popup_budget=10)
+        try:
+            got = run(eng)
+        except Exception as exc:  # a broken case is a failed case, not a crash
+            got = f"error ({type(exc).__name__})"
+        ok = got == want
+        correct += ok
+        if is_silence:
+            sil_total += 1
+            sil_ok += ok
+        rows.append(("recall4: " + name, want, got, "yes" if ok else "NO", "-"))
     head = ("case", "expected", "got", "ok", "ms")
     widths = [max(len(str(r[i])) for r in rows + [head]) for i in range(5)]
     for r in [head] + rows:

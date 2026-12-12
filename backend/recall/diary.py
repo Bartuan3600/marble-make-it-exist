@@ -23,7 +23,7 @@ from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
 KINDS = ("noticed", "offered", "held_back", "accepted", "waved_off", "edited", "answered", "finished", "undone",
-         "learned", "note", "step", "teach")
+         "learned", "note", "step", "teach", "warned", "dismissed", "stopped")
 STEP_KINDS = ("open", "read", "click", "type", "save", "switch")  # StepEvent.kind (contract PR #48)
 MAX_ROWS = int(os.environ.get("PIP_DIARY_MAX_ROWS", "") or 20000)  # cap for the in-memory diary
 MAX_SCREENS = 500
@@ -353,6 +353,12 @@ class SessionDiary:
             info = self._recent.get((str(session_id or ""), str(case_id or "")))
             if info is not None:
                 info.update(changes)
+
+    def session_titles(self, session_id: str) -> Dict[str, str]:
+        """case_id -> case title of the offers remembered for one session (memory only; #101 wrong customer)."""
+        with self._lock:
+            return {k[1]: str(v.get("case_title") or "") for k, v in self._recent.items()
+                    if k[0] == str(session_id or "") and v.get("case_title")}
 
     def remember_screen(self, session_id: str, case_id: str, info: dict) -> None:
         """Latest screen text (max 2000 chars) + app/window for one case. Memory only."""

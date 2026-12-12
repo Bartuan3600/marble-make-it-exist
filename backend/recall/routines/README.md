@@ -313,3 +313,72 @@ nothing to say. Counts, ids and routine names only, never screen or note text.
 A Numbers order log (synthetic data): status new + all fields -> "Mark O-1042 logged? ⌥→"; an
 empty field -> a question with a draft asking for the details (Confirm & Send); already logged ->
 quiet. Added with zero engine changes.
+
+## Recall 4 (#101): hooks for the API and UI owners
+
+No new Proposal fields and no contract change. New information is in return values and span metadata.
+
+```python
+# API / executor owner
+app.recall.check_before(event)          # right before a save or send -> None (normal) or one warning dict
+app.recall.record_stop(session_id, case_id, proposal_id, reason, step_index=None)   # a run stopped / failed
+app.recall.record_outcome(..., kind="failed" | "stopped", detail=reason)            # same, forwarded
+# UI owner
+app.recall.dismiss_warning(session_id, case_id, kind)   # the person closed a warning
+app.recall.handover(session_id, case_id)                 # where a case stands, in plain sentences
+app.recall.export_routine(id)                            # portable dict to send to a colleague
+app.recall.import_routine(data, note=None)               # add a colleague's routine as a draft
+```
+
+### Model reads new wording (item 0)
+When the model picks an option and only its cue word is missing from the quoted sentence ("Earliest we
+can do is the 22nd of December."), code may still turn it into a question (kind `question`, never sure,
+never auto, an accept does not count for the trust ladder): the option is `safe_when_unsure`, none of
+its `never_if` / `unclear_if` phrases and no other option's cue is on screen, and the date it needs is
+exactly one day named on screen, not in the past. Anything else stays silent as before (paid, copy
+request, refused date, two dates, a past day). Spans: `model_rescue`, `agreement: model_only_no_cue`.
+`dates.py` also reads "22nd December", "Dec 22nd", "the 22nd of December" and "the 22nd" (month
+implied only when exactly one such day falls in the next 31 days, else no day).
+
+### Mistake-catcher
+Call `check_before` with: `session_id`, `case_id`, `action` (`save` | `send`), optional `action_type`
+(`schedule_followup` | `draft_reminder` | `route_purchase`), `values` (`{"followup-date": "2026-12-15",
+"amount": "€310"}`), `draft_text`, `recipient`, `target_case_id`, `case_title`, `open_cases`
+(`[{case_id, case_title}]`), `workflow_hint` / `routine_id`, and `visible_text` (the case on screen; if
+missing, the last text Pip saw for this case is used). Code-first checks from the card and the case
+facts: `wrong_case`, `wrong_customer` (another customer of this session or a named recipient),
+`reply_rules_out` (the card's stop options such as already paid / asks for a copy, or the option's
+`never_if` such as "will not pay"), `date_mismatch` (past, weekend / closed day, before the promised
+day), `amount_mismatch` (one amount on screen differs), `missing_piece` (the draft lacks the case id or
+an amount the template always has). Result: `None`, or `{kind, message, evidence_quote, suggestion,
+severity}`. It never blocks. At most once per case and kind per session; a dismissed kind is not
+repeated. Before a send it always shows and costs no pop-up; before a save it respects the quiet budget
+(then `None`, written to the diary). Live seam: an injectable `mistake_pointer` (`point(context) ->
+{kind, quote}`) may only point at a quote of what goes out; `checks.confirm_pointer` must confirm it
+against the texts. Span `mistake_check` + score `mistake_caught` carry ids and enums only.
+
+UI: show the message with the quote and a "Use <suggestion>" button; Close calls `dismiss_warning`.
+
+### Hand-over
+`record_stop` takes a reason enum (`user_stopped`, `run_failed`, `unsure`, `screen_changed`,
+`needs_input`, `send_waiting`, `timeout`; anything else counts as `run_failed`, free text is never
+stored) and returns `{recorded, reason, handover}`. The contract's OutcomeEvent enum stays unchanged.
+A stopped run is not done: Pip may offer the case again, stats leave it out (`stopped` count), and
+`user_stopped` drops the option back to asking first. `handover(session_id, case_id)` -> `{reason,
+reason_text, steps [{label, done}], done ["✓ ..."], left, value_text, evidence_quote, next, sentences,
+finished}` from the card's workflow, the diary and the last offer. No ids beyond the case id; no screen
+text beyond the evidence quote already shown on the offer.
+
+### Share a routine
+`export_routine(id)` keeps name, question, where, facts, workflow, options (cues, action, templates,
+flags), limits, thresholds and `words`. It drops learned items, trust, all examples, case and rollout
+ids, origins and notes, case records, `manual_seconds`, the suggested lifecycle, and for a watched
+routine the words, case id pattern and id it took from screens (a routine that needs those words is
+refused). The person's own sentence edits are part of their routine and are exported. Every string
+goes through `privacy.has_secret`; a card that fails is refused (`share.ShareError`, plain message).
+`import_routine` validates the full card, gives it a free id (`<id>-shared`) and title ("(shared)"),
+stores it in the overlay as a draft that asks first (`suggested.origin: "shared"`, trust reset,
+`confirm_before_sending` kept on), and replays it on your own last 10 cases of that kind ("Fits 7 of
+your last 10 cases." / "No past cases yet."). A `note` goes through `preview_edit`; nothing changes until
+`apply_edit(routine_id, preview_token)`. After that it follows the normal ladder (accepts + past-case
+test before it turns active).

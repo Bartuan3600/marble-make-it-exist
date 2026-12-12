@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from backend.recall.dates import find_payment_date, sentence_around, short_label
+from backend.recall.dates import find_all_dates, find_payment_date, sentence_around, short_label
 
 SCHEMA_VERSION = 1
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -698,6 +698,7 @@ class OptionCheck:
     blocked_by: Optional[str] = None
     learned_id: Optional[str] = None  # set by the engine when a learned item matched
     cue_hits: List[str] = field(default_factory=list)  # every 'any' phrase found in the quoted sentence
+    model_only_ok: bool = False  # set by the engine: the model's pick may be asked as a question (#101)
 
 
 def _fact_condition(cond: dict, facts: Facts) -> bool:
@@ -763,6 +764,44 @@ def check_option(option: dict, text: str, facts: Facts) -> OptionCheck:
         res.quote_span = (cue[1], cue[2])
     res.rule_ok = True
     return res
+
+
+def model_only_ok(card: dict, chk: OptionCheck, checks: List[OptionCheck], text: str, facts: Facts,
+                  today: date) -> bool:
+    """#101: the model picked this option and only the cue word is missing from the quoted sentence
+    (new wording, e.g. "Earliest we can do is the 22nd of December."). Code still has to confirm
+    everything else before Pip may ASK (never offer as sure, never run on its own):
+    - the option is safe_when_unsure and does something; its facts held and no never_if matched
+      (check_option stopped only at `no_cue_in_quote`), and none of its unclear_if phrases is on screen;
+    - no OTHER option's cue phrase is on screen and no other option matches by its rules;
+    - every date fact the option relies on: exactly one distinct day named on screen, not in the past.
+    """
+    opt = chk.option
+    if chk.blocked_by != "no_cue_in_quote" or opt.get("catch_all") or not opt.get("safe_when_unsure") \
+            or opt["action"]["type"] == "none":
+        return False
+    cues = opt.get("cues") or {}
+    if find_phrase(cues.get("unclear_if") or [], text) or find_phrase(cues.get("never_if") or [], text):
+        return False
+    for c in checks:
+        if c is chk or c.option.get("catch_all"):
+            continue
+        other = (c.option.get("cues") or {}).get("any") or []
+        if c.rule_ok or (other and find_phrase(other, text)):
+            return False
+    date_facts = {f["name"] for f in card["facts"] if f["type"] == "date"}
+    needed = {cond["fact"] for cond in cues.get("facts") or [] if cond.get("fact") in date_facts}
+    if opt["action"]["type"] == "schedule_followup":
+        needed.add(opt["action"]["date"]["next_workday_after"])
+    if needed:
+        days = {m.value for m in find_all_dates(text, today)}
+        if len(days) != 1:
+            return False  # none, or two different days: a real conflict
+        for name in needed:
+            v = facts.values.get(name)
+            if not isinstance(v, date) or v < today or v not in days:
+                return False
+    return True
 
 
 def quote_for(text: str, span: Optional[Tuple[int, int]]) -> Optional[str]:
