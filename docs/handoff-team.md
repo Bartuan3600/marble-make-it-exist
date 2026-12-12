@@ -1,4 +1,4 @@
-# Team handoff: Etc. (Sat 12 Dec, ~10:45)
+# Team handoff: Etc. (Sat 12 Dec, updated ~11:15)
 
 Written by Kai's agent, approved by Kai. Read this first, then `desktop-native/README.md`.
 
@@ -13,7 +13,7 @@ Written by Kai's agent, approved by Kai. Read this first, then `desktop-native/R
 
 ## Branches
 - `issue/119` (PR #133, draft): the native app. Pill, routine card, Numbers scene, voice UI, real-pill wiring to the Numbers engine. Main working branch for the app.
-- `issue/138` (PR #139): Maxi's rehearsal build: demo workbook `desktop-native/fixtures/Payables (sample).numbers`, recording setup in its README, Reminder checks. Will be merged into `issue/119`.
+- `issue/138` (PR #139): Maxi's rehearsal build: demo workbook `desktop-native/fixtures/Payables (sample).numbers`, recording setup in its README, Reminder checks. **Merged into `issue/119`** (17a915a).
 - Never commit to `main`. One issue = one branch.
 
 ## Run it
@@ -28,9 +28,11 @@ Works and is pushed:
 - Numbers engine: learns from one typed row, fills the rest, verifies each, Undo. Passed live on Kai's Mac (Numbers Creator Studio 16).
 - Real pill offers "Same for the other 3?" in live Numbers.
 
-In progress (Kai's agent, lands within the hour):
-- Main window as a story (headline, Notice → Recall → Ask → Finish strip, rows, Reminders), first-start screen with permissions and "Answer by voice?", routines with Pause, launch at login, app icon.
-- Real voice: live transcription, "yes" acts ~0.6 s after you stop talking (code done, not tested with a real mic).
+Also pushed (11:00, not yet seen live with real data):
+- Main window as a story (headline, Notice → Recall → Ask → Finish strip, rows, Reminders), first-start screen with permissions and "Answer by voice?", routines with Pause, open at login, app icon.
+- Real voice: live transcription, "yes" acts ~0.6 s after you stop talking. Not tested with a real mic yet.
+
+Rehearsal (Kai, now): open a copy of `Payables (sample).numbers`, type INV-204 / Alder Studio / €1,840.00 in Invoice Log row 2, approve, Undo.
 
 Open (Maxi): live rehearsal on the recording Mac, Mail → Reminder live, voice model download, engine details (#129 pause core, display names, undo of failed rows).
 
