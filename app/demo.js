@@ -14,6 +14,7 @@ const caseId = () => purchase ? field("item")?.textContent.split(" · ")[0] : fi
 let watching = false, purchase = false, stage = "idle", generation = 0;
 let expiry, proposal, snapshot, ghost, mode, lastFrame, lastRevision;
 let draftCorrection = null;
+let receiptNote = "";
 
 // German Shepherd Pip (Soft Ambient Variant 4): the real animated mascot from desktop/pip-ui.mjs with its 60 fps spring motion
 // (mouse eye-tracking, Jump-Flip Salto when Watch turns on or Pip finishes, Lupe while Pip looks, Brille while it works, breathing, ear twitch).
@@ -46,18 +47,19 @@ function syncPill() {
   const text = !watching ? "Watch off · Pip is asleep"
     : stage === "idle" ? "Watching · ready"
     : stage === "preview" ? "Reviewing the suggestion · Esc to dismiss"
-    : stage === "receipt" ? "Saved · all done"
-    : stage === "ask" ? "Waiting for your choice"
+    : stage === "receipt" ? receiptNote
+    : stage === "ask" ? WAITING
     : "Pip is working…";
   if (!offer) $("ambient").textContent = text;
   const mood = sleepy ? "sleeping" : offer ? "peek" : stage === "idle" ? "idle" : stage === "preview" ? "peek"
-    : stage === "receipt" ? "done" : stage === "ask" ? "asking" : "working";
+    : stage === "receipt" ? (receiptNote === WAITING ? "asking" : "done") : stage === "ask" ? "asking" : "working";
   const was = $("pill").dataset.mascot;
   pillLive.state(mood);
   if (mood === "done" && was !== "done") pillLive.salto();
   $("pill").dataset.state = offer ? "offer" : "ambient";
   pillLive.invalidate();
 }
+const WAITING = "Waiting for your choice";
 function setStage(next) { stage = next; syncPill(); }
 
 async function api(path, body) {
@@ -324,6 +326,8 @@ function receipt(result, answer) {
   $("monitor").hidden = true;
   if (result.status === "failed") return fail(new Error(result.receipt_text));
   if (result.case_id !== caseId()) return reset();
+  receiptNote = result.status === "awaiting_send_confirmation" ? WAITING
+    : result.status === "undone" ? "Undone · previous values restored" : "Saved · all done";
   setStage("receipt");
   $("mode").textContent = result.driver;
   if (result.status === "needs_user_input") {

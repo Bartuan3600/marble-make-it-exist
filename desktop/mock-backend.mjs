@@ -107,13 +107,37 @@ function sentenceAround(text, start, end) {
 // ---------------------------------------------------------------- phrases + facts (cards.py)
 const normalize = (t) => String(t || "").replace(/[\u2019\u2018]/g, "'").replace(/[\u201C\u201D]/g, '"');
 const escapeRe = (s) => s.replace(/[.*+?^$\{\}()|[\]\\]/g, "\\$&");
+/**
+ * The cards are written for Python, where (?i:...) ignores case for one group. Safari before 26, Firefox before 132 and
+ * Node before 23 throw a SyntaxError on it, so spell the cases out: (?i:paid) -> (?:[pP][aA][iI][dD]).
+ * A group with a character class keeps the native syntax.
+ */
+function portableSource(src) {
+  let out = "";
+  for (let i = 0; i < src.length; ) {
+    if (src[i] === "\\") { out += src.slice(i, i + 2); i += 2; continue; }
+    if (!src.startsWith("(?i:", i)) { out += src[i++]; continue; }
+    let body = "(?:", depth = 1, j = i + 4;
+    for (; j < src.length && depth; j++) {
+      const c = src[j];
+      if (c === "[") return src;
+      if (c === "\\") { body += src.slice(j, j + 2); j++; continue; }
+      if (c === "(") depth++;
+      else if (c === ")") depth--;
+      body += /[a-z]/i.test(c) ? "[" + c.toLowerCase() + c.toUpperCase() + "]" : c;
+    }
+    out += body;
+    i = j;
+  }
+  return out;
+}
 const phraseCache = new Map();
 function compilePhrase(phrase, caseSensitive = false) {
   const key = (caseSensitive ? "S" : "I") + phrase;
   let rx = phraseCache.get(key);
   if (!rx) {
     const flags = caseSensitive ? "g" : "gi";
-    if (phrase.startsWith("re:")) rx = new RegExp(phrase.slice(3), flags);
+    if (phrase.startsWith("re:")) rx = new RegExp(portableSource(phrase.slice(3)), flags);
     else {
       const words = normalize(phrase).split(/\s+/).filter(Boolean);
       const alnum = (c) => /[\p{L}\p{N}]/u.test(c);
@@ -564,7 +588,7 @@ function createRoutineStore(source = GENERATED) {
     },
   };
 }
-return { DEFAULT_TODAY, MIN_IDLE_MS, PILL_MAX, PILL_KEY, REASON_TEXT, utcDate, parseIso, isoOf, shortLabel, isWorkday, nextWorkday, findPaymentDate, sentenceAround, resolveToday, decideOffline, describeRoutine, listRoutineCards, createRoutineStore };
+return { DEFAULT_TODAY, MIN_IDLE_MS, PILL_MAX, PILL_KEY, REASON_TEXT, utcDate, parseIso, isoOf, shortLabel, isWorkday, nextWorkday, findPaymentDate, sentenceAround, portableSource, resolveToday, decideOffline, describeRoutine, listRoutineCards, createRoutineStore };
 })();
 // ==== END GENERATED offline rules ====
 

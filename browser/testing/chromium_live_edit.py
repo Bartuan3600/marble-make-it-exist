@@ -114,9 +114,12 @@ def main():
             assert count("/api/v1/execute") == 0, requests
             results.append("INV-204 cleared: card+cue refreshed on first input, Alt+Right -> 0 execute")
             # 3. type 17 Dec (mm/dd/yyyy segments), the card must follow
-            page.evaluate("document.activeElement.blur()")  # focus restarts on the month segment
-            page.focus("#date")
-            page.keyboard.type("12172026")
+            for digits in ("12172026", "17122026"):  # macOS Chrome orders the segments by system region, not by page locale
+                page.evaluate("document.activeElement.blur()")  # focus restarts on the first segment
+                page.focus("#date")
+                page.keyboard.type(digits)
+                if page.input_value("#date") == "2026-12-17":
+                    break
             assert page.input_value("#date") == "2026-12-17", page.input_value("#date")
             c = card(page)
             assert "Schedule follow-up: Thu 17 Dec" in c and "Follow-up date: 2026-12-17" in c, c
@@ -141,7 +144,7 @@ def main():
             assert "Reminder draft: Hi" in c, c
             quote1 = page.evaluate("document.querySelector('.pip-card blockquote').textContent")
             page.focus("#body")
-            page.keyboard.press("Control+A")
+            page.keyboard.press("ControlOrMeta+A")
             page.keyboard.press("Delete")
             assert page.input_value("#body") == ""
             c = card(page)

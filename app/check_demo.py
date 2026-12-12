@@ -31,6 +31,7 @@ def check_blank_draft_edits(page, app, mode, shots, timeout):
     send = panel.get_by_text("Confirm & Send", exact=True)
     undo = panel.get_by_text("Undo", exact=True)
     correction = panel.locator("#draft-correction")
+    ambient = page.locator("#ambient")
     outbox_before = len(app.executor.outbox)
 
     def save_draft():
@@ -43,6 +44,7 @@ def check_blank_draft_edits(page, app, mode, shots, timeout):
         offer.click()
         panel.get_by_role("button", name="Save draft").click()
         expect(send).to_be_visible(timeout=timeout)
+        expect(ambient).to_have_text("Waiting for your choice")
         expect(invoice.locator("#status")).to_have_text("Status: Reminder drafted")
         expect(undo).to_be_visible()
         calls.clear()
@@ -78,6 +80,7 @@ def check_blank_draft_edits(page, app, mode, shots, timeout):
     expect(invoice.locator("#status")).to_have_text("Status: Open")
     expect(correction).to_have_count(0)
     expect(undo).to_have_count(0)
+    expect(ambient).to_have_text("Undone · previous values restored")
     assert "confirm-send" not in calls and len(app.executor.outbox) == outbox_before, calls
     print("Blank Keep draft / Confirm & Send keep the draft and Undo, without confirm-send or cancel", flush=True)
 
@@ -91,6 +94,7 @@ def check_blank_draft_edits(page, app, mode, shots, timeout):
     expect(body).not_to_have_attribute("aria-invalid", "true")
     keep.dblclick()
     expect(panel.locator("h2")).to_have_text("Reminder drafted", timeout=timeout)
+    expect(ambient).to_have_text("Saved · all done")
     expect(undo).to_be_visible()
     expect(body).to_have_value("Corrected practice reminder")
     expect(invoice.locator("#status")).to_have_text("Status: Reminder drafted")

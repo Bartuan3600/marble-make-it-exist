@@ -13,7 +13,7 @@ import { createApiClient } from "./api-client.mjs";
 import { createMockBackend } from "./mock-backend.mjs";
 import { validateDef, ENDPOINT_DEFS } from "./contract-validate.mjs";
 import { keyToAction } from "./keys.mjs";
-import { decideOffline, resolveToday, isoOf, GENERATED } from "./offline-rules.mjs";
+import { decideOffline, resolveToday, isoOf, GENERATED, portableSource } from "./offline-rules.mjs";
 import { renderBlock, spliceBlock, spliced, TARGETS } from "./gen-routines.mjs";
 import {
   humanReason, learnedText, notesView, panelView, createWebSpeech,
@@ -553,6 +553,19 @@ test("no new served module: every import of a shipped file is already in the fix
   assert.deepEqual([...readFileSync(path.join(REPO, "desktop/pill-state.mjs"), "utf8").matchAll(/^import .* from "([^"]+)"/gm)].map((m) => m[1]), ["./keys.mjs"]);
   assert.deepEqual([...readFileSync(path.join(REPO, "desktop/mock-backend.mjs"), "utf8").matchAll(/^import /gm)], []);
   assert.deepEqual([...readFileSync(path.join(REPO, "browser/api-client.js"), "utf8").matchAll(/^import /gm)], []);
+});
+
+test("card regexes run on browsers without regex modifiers (Safari before 26, Node 20)", () => {
+  assert.equal(portableSource("(?i:ab|c\\d)\\s*(?:x)"), "(?:[aA][bB]|[cC]\\d)\\s*(?:x)");
+  assert.equal(portableSource("\\(?i:a"), "\\(?i:a", "an escaped parenthesis is not a group");
+  const strings = (v) => typeof v === "string" ? [v] : v && typeof v === "object" ? Object.values(v).flatMap(strings) : [];
+  const sources = strings(GENERATED).filter((s) => s.includes("(?i:"));
+  assert.ok(sources.length >= 5);
+  for (const s of sources) {
+    const out = portableSource(s);
+    assert.doesNotMatch(out, /\(\?i:/, s);
+    new RegExp(out);
+  }
 });
 
 test("offline rules reproduce EVERY example of every active routine card (no hardcoded regexes)", () => {
