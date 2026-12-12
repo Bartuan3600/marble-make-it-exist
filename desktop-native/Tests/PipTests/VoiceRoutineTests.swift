@@ -107,6 +107,15 @@ final class VoiceRoutineTests: XCTestCase {
         XCTAssertEqual(controller.latest?.run.preview.rows.count, 2)
         XCTAssertTrue(book.everywhere.isEmpty)
         XCTAssertEqual(log.snapshot, before)
+        // A standalone rule never implies permission to fill the remaining rows.
+        try voice.say("Always skip Acme everywhere")
+        try await waitFor { controller.hasRoutinePrompt }
+        try voice.say("Yes")
+        try await waitFor { controller.canObserve && !controller.hasRoutinePrompt }
+        XCTAssertEqual(controller.stage, .review)
+        XCTAssertEqual(controller.latest?.run.preview.rows.count, 1)
+        XCTAssertEqual(book.everywhere, ["Always skip Acme"])
+        XCTAssertEqual(log.snapshot, before)
         controller.withdraw()
         XCTAssertNil(voice.reply)
     }
@@ -132,8 +141,9 @@ final class VoiceRoutineTests: XCTestCase {
         XCTAssertNil(voice.reply)
         staleYes("Yes")
         XCTAssertEqual(controller.stage, .review)
-        controller.offer(review, from: batch)
-        controller.accept()
+        controller.returnedToVoiceWindow()
+        XCTAssertTrue(controller.input?.status.listening == true)
+        try voice.say("Yes")
         try await waitFor { controller.stage == .result }
         let staleSave = try XCTUnwrap(voice.reply)
         controller.leftVoiceWindow()

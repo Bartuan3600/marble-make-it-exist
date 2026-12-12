@@ -163,6 +163,7 @@ final class TableWatcher {
         let found = await Task.detached { locate() }.value
         guard !Task.isCancelled, !isSpokenTo() else { return }
         if found != place { routine.leftVoiceWindow() }
+        else if found != nil { routine.returnedToVoiceWindow() }
         guard routine.canObserve, source.isActive() else { return }
         if found != place || (watches.isEmpty && !hasOpenTable && Date().timeIntervalSince(lastClassified) > 5) {
             await settle(on: found)
@@ -189,9 +190,9 @@ final class TableWatcher {
         // The table changed under the review: the engine dropped it, so the pill drops it too.
         // A correction or a rule may have replaced the review while the engine answered: ask about the
         // one that is still on the pill, or a good offer would leave without a word.
-        if let id = routine.reviewID, let batch = routine.batch {
+        if routine.canObserve, let id = routine.reviewID, let batch = routine.batch {
             let pending = await batch.pendingReviewID
-            if pending != id, routine.reviewID == id { routine.withdraw() }
+            if pending != id, routine.canObserve, routine.reviewID == id { routine.withdraw() }
         }
         guard !Task.isCancelled else { return }
         say()

@@ -159,7 +159,7 @@ final class TableRoutine {
     var canListen: () -> Bool = { true }
     private var windowLeft = false
     var watchingVoiceWindow: Bool {
-        !windowLeft && (stage == .review || candidate != nil) && input?.listenWhileVisible == true
+        (stage == .review || candidate != nil) && input?.listenWhileVisible == true
     }
 
     func leftVoiceWindow() {
@@ -169,6 +169,13 @@ final class TableRoutine {
         voice = nil
         understood = nil
         if stage == .review || candidate != nil { publish() }
+    }
+
+    /// The watcher has checked both the front app and the exact document and sheet.
+    func returnedToVoiceWindow() {
+        guard windowLeft, !changing, watchingVoiceWindow, canListen(), let run else { return }
+        windowLeft = false
+        listen(for: run)
     }
 
     private func listen(for review: TableRun, cue: OfferCue? = nil) {
@@ -267,7 +274,7 @@ final class TableRoutine {
     /// ⌃⏎ or a click. Only the review the person sees is approved, by its own id.
     func accept() {
         if stage == .result { return saveRoutine() }
-        if proposed != nil { return confirmRule(spoken: false) }
+        if proposed != nil { return confirmRule(approval: nil) }
         guard stage == .review, !changing, let batch, let review = run, review.face.clickAccepts else { return }
         stage = .working
         routineNotice = nil
@@ -303,6 +310,7 @@ final class TableRoutine {
         switch stage {
         case .review:
             guard let batch, let id = run?.id else { return leave(finished: false) }
+            proposed = nil
             step()
             input?.show(nil)
             Task {
@@ -497,7 +505,7 @@ final class TableRoutine {
         if note.intent == .stop { return waveOff() }
         guard !changing else { return }
         if proposed != nil {
-            if note.intent == .approve { confirmRule(spoken: true) }
+            if note.intent == .approve { confirmRule(approval: note) }
             else if note.intent == .why { toggleWhy(); listenAgain() }
             else { routineNotice = "Say yes to confirm or no to cancel."; publish(); listenAgain() }
             return
@@ -536,6 +544,7 @@ final class TableRoutine {
                 self.understood = nil
                 self.whyPinned = true                     // the why lines say it
             case .approve:
+                guard !spoken || (!self.windowLeft && self.canListen()) else { return }
                 self.accept()
                 guard self.stage == .review else { return }
                 self.understood = (.unclear, nil)         // this review cannot be approved as it is
@@ -563,6 +572,7 @@ final class TableRoutine {
     private func proposeRule(_ text: String, scope: RuleScope, andRun: Bool, for shown: TableRun, batch: TableBatch) {
         guard savedRoutines != nil, shown.preview.destination.lowercased().contains(".numbers › "),
               !shown.needsClarification else {
+            changing = false
             routineNotice = "Rules need a Numbers review."
             publish()
             return
@@ -590,15 +600,15 @@ final class TableRoutine {
 
     /// The second yes addresses the displayed rule and its exact, narrowed review. If
     /// another edit changed even one row, show it again and wait for fresh approval.
-    private func confirmRule(spoken: Bool) {
+    private func confirmRule(approval: Instruction?) {
         guard stage == .review, !changing, let proposed, let savedRoutines, let batch, let shown = run else { return }
         changing = true
         input?.show(nil)
         Task {
             defer { self.changing = false }
-            if spoken {
-                guard let answer = Instruction("yes", for: .table(shown.id)),
-                      await batch.respond(to: answer, today: DayDate(date: Date())) == .approve else {
+            if let approval {
+                guard await batch.respond(to: approval, today: DayDate(date: Date())) == .approve,
+                      !self.windowLeft, self.canListen() else {
                     if self.reviewID == shown.id { self.withdraw() }
                     return
                 }
@@ -622,7 +632,8 @@ final class TableRoutine {
             self.run = revised
             self.follow(revised)
             self.changing = false
-            if proposed.andRun, revised.preview.rows == shown.preview.rows {
+            if proposed.andRun, revised.preview.rows == shown.preview.rows,
+               approval == nil || (!self.windowLeft && self.canListen()) {
                 return self.accept()
             }
             self.routineNotice = SavedRoutineBook.isActionable(proposed.text) ? "Rule saved. Review the rows."
