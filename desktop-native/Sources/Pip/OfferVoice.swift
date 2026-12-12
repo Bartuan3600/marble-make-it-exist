@@ -64,7 +64,7 @@ final class MailVoice {
 
     var micAvailable: Bool { face?.micAvailable == true }
     /// The talk key is held: the wave-off key then forgets the words instead.
-    var isTalking: Bool { face?.listening == true && face?.listenEndsAt == nil }
+    var isTalking: Bool { input.holdingTalkKey }
 
     /// After every machine change: the offer on the pill that voice may answer, or nil.
     func show(_ shown: ReviewTarget?) {
