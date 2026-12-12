@@ -315,6 +315,9 @@ struct SettingsView: View {
                         .toggleStyle(.switch)
                         .tint(Theme.honey)
                 }
+                if model.voicePreparationNote != nil, model.listenAfterOffers {
+                    Button("Retry English voice setup") { model.prepareVoiceIfNeeded(retry: true) }
+                }
                 Line(label: "Talk key", detail: "Hold it in any app, say what to do, let go. The microphone is on only while you hold it."
                      + (Permissions.speechStaysOnMac ? "" : " Apple turns the speech into text.")) {
                     Picker("Talk key", selection: $model.talkKey) {
@@ -353,11 +356,11 @@ struct SettingsView: View {
         .onAppear { apps = model.watchedApps }
     }
 
-    /// What the switch does. While `VoiceSetting.previewOnly` is set, also that nothing listens yet.
     private var listenDetail: String {
-        let does = "When an offer appears, Eti listens for a few seconds so you can answer by voice. "
-            + "The pill shows a wave for as long as the microphone is on. Off: only the talk key turns the microphone on."
-        return VoiceSetting.previewOnly ? does + " Not connected yet: only the voice demo uses it." : does
+        guard model.listenAfterOffers else { return "The microphone is off." }
+        if model.access.microphone != .allowed { return "Allow Microphone and Speech Recognition in macOS to answer by voice." }
+        let status = model.voicePreparationNote ?? model.voiceModel.line
+        return status + " Eti listens while the Numbers offer is open. Click the mic to stop."
     }
 }
 

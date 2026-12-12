@@ -74,9 +74,10 @@ final class AppModel {
     }
     /// macOS is showing its microphone or speech question right now.
     var askingForVoice = false
-    /// Which voice model answers. Only the basic one exists until PipCore can prepare a better one
-    /// (`MacVoice.prepareModel(progress:)` then sets `.downloading` and `.ready` here).
     var voiceModel = VoiceModelState.basic
+    private(set) var voicePreparationNote: String?
+    @ObservationIgnored private var voicePreparation: Task<Void, Never>?
+    @ObservationIgnored private var preparedVoice = false
     /// macOS's own login item for Etc. Off unless the person turns it on.
     var opensAtLogin = false
     var loginNote: String?
@@ -216,6 +217,9 @@ final class AppModel {
         umask(0o077)                              // everything the app and its children create is private
         try? paths.prepare()
         Log.open(paths)
+        MacVoice.onDiagnostic = { reason, code in
+            Log.write("voice \(reason.rawValue) code=\(code ?? 0)")
+        }
         Log.write("start demo=\(demoMode) routine-demo=\(routineDemo?.kind.rawValue ?? "-") today=\(today ?? "-")")
 
         book = ReceiptBook(url: paths.receipts)
@@ -401,7 +405,13 @@ final class AppModel {
             return await self.driver.respond(to: note, via: client)
         }
         let input = OfferInput(voice: MacVoice())
-        input.onDiagnostic = { reason in Log.write("voice table \(reason.rawValue)") }
+        input.onDiagnostic = { [weak self] reason in
+            Log.write("voice table \(reason.rawValue)")
+            if reason == .accessGranted {
+                self?.access.microphone = Permissions.microphone()
+                self?.prepareVoiceIfNeeded()
+            }
+        }
         mailVoice.input.onDiagnostic = { reason in Log.write("voice mail \(reason.rawValue)") }
         input.listenAfterOffers = listenAfterOffers
         tableRoutine.input = input
@@ -976,6 +986,7 @@ final class AppModel {
         if started, AXIsProcessTrusted() != canHearKey { listenForTalkKey() }
         access.reminders = Permissions.reminders(reminders)
         access.microphone = Permissions.microphone()
+        prepareVoiceIfNeeded()
         opensAtLogin = LoginItem.isOn
         Task.detached {
             let numbers = Permissions.numbers()
@@ -1232,6 +1243,30 @@ final class AppModel {
         Log.write("login item \(opensAtLogin ? "on" : "off")")
     }
 
+    /// Only prepare the local model after voice consent and macOS access. Reopening
+    /// Settings must not start repeated downloads after a failure.
+    func prepareVoiceIfNeeded(retry: Bool = false) {
+        guard MacVoice.microphoneEnabled, listenAfterOffers, access.microphone == .allowed,
+              voicePreparation == nil, !preparedVoice || retry else { return }
+        preparedVoice = true
+        voicePreparationNote = nil
+        voiceModel = .downloading
+        voicePreparation = Task { [weak self] in
+            let result = await MacVoice.prepareModel()
+            guard let self, !Task.isCancelled else { return }
+            self.voicePreparation = nil
+            Log.write("voice model \(result.rawValue)")
+            guard MacVoice.microphoneEnabled, self.listenAfterOffers else { return }
+            self.voiceModel = result == .ready ? .ready : .basic
+            switch result {
+            case .ready:
+                self.tableRoutine.input?.resumeAfterModelReady()
+            case .unsupported, .consentOff: break
+            default: self.voicePreparationNote = "English voice model unavailable. You can still use the keys."
+            }
+        }
+    }
+
     /// The person pressed "Allow…" for Numbers: macOS asks its own question (only while Numbers runs).
     func askForNumbers() {
         Task.detached {
@@ -1249,6 +1284,7 @@ final class AppModel {
             _ = await MacVoice.requestAccess()
             askingForVoice = false
             access.microphone = Permissions.microphone()
+            prepareVoiceIfNeeded()
         }
     }
 
@@ -1260,12 +1296,18 @@ final class AppModel {
     func setAnswersByVoice(_ on: Bool) {
         MacVoice.microphoneEnabled = on
         guard on else {
+            voicePreparation?.cancel()
+            voicePreparation = nil
+            preparedVoice = false
+            voiceModel = .basic
+            voicePreparationNote = nil
             listenAfterOffers = false
             return
         }
         switch access.microphone {
         case .allowed:
             listenAfterOffers = true
+            prepareVoiceIfNeeded(retry: true)
         case .notAsked:
             listenAfterOffers = true
             askForMicrophone()
