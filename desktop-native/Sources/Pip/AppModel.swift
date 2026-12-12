@@ -283,7 +283,7 @@ final class AppModel {
         tableRoutine.input = input
         let rules = ruleBook
         tableRoutine.keepLimit = { rules.keep($0) }
-        tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments) ?? NumbersSource.make(),
+        tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments) ?? NumbersSource.make(repo: repoRoot),
                               routine: tableRoutine, limit: { rules.limit })
         syncTables()
         opensAtLogin = LoginItem.isOn

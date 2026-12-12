@@ -1,6 +1,6 @@
 import Foundation
 
-/// Loopback HTTP, injectable so tests need no network.
+/// Injectable so tests need no network.
 public protocol HTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (status: Int, body: Data)
 }
@@ -16,13 +16,15 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
 public struct URLSessionTransport: HTTPTransport {
     private let session: URLSession
 
-    public init() {
+    public init() { self.init(loopback: true) }
+
+    init(loopback: Bool) {
         let config = URLSessionConfiguration.ephemeral
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.httpCookieStorage = nil
         config.urlCache = nil
-        config.connectionProxyDictionary = [:]   // loopback only, never through a proxy
-        config.timeoutIntervalForRequest = 40
+        if loopback { config.connectionProxyDictionary = [:] }
+        config.timeoutIntervalForRequest = loopback ? 40 : 5
         config.urlCredentialStorage = nil
         session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
     }

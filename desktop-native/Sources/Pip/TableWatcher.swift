@@ -24,6 +24,7 @@ struct TableSource {
     var locate: @Sendable () -> TablePlace?
     /// Blocking. Called off the main thread, only when the place changed.
     var pairs: @Sendable (TablePlace) -> [TablePair]
+    var tracing: LangfuseTables? = nil
 }
 
 /// Finds the tables to watch and forwards every change to PipCore's engine (`TableBatch.observe`).
@@ -88,10 +89,15 @@ final class TableWatcher {
     }
 
     /// A finished run leaves its batch done. A fresh batch on the same tables can learn again.
+    private func newBatch(_ pair: TablePair) -> TableBatch {
+        TableBatch(table: pair.table, source: pair.source, key: pair.key, limit: limit,
+                   diagnostics: source.tracing?.sink())
+    }
+
     private func renew(_ batch: TableBatch) {
         guard let index = watches.firstIndex(where: { $0.batch === batch }) else { return }
         let pair = watches[index].pair
-        let fresh = TableBatch(table: pair.table, source: pair.source, key: pair.key, limit: limit)
+        let fresh = newBatch(pair)
         watches[index].batch = fresh
         Task { _ = await fresh.observe() }   // the baseline: only rows typed from now on count
     }
@@ -142,7 +148,7 @@ final class TableWatcher {
         let chosen = await Task.detached { pairs(found) }.value
         guard place == found else { return }
         watches = chosen.prefix(Self.maxSources).map { pair in
-            Watch(pair: pair, batch: TableBatch(table: pair.table, source: pair.source, key: pair.key, limit: limit))
+            Watch(pair: pair, batch: newBatch(pair))
         }
         Log.write("tables: \(found.tables.count) on the sheet, \(watches.count) source(s) to learn from")
         for watch in watches { _ = await watch.batch.observe() }
@@ -154,11 +160,14 @@ final class TableWatcher {
 enum NumbersSource {
     static let bundleID = "com.apple.Numbers"
 
-    static func make() -> TableSource {
-        TableSource(
+    static func make(repo: URL?) -> TableSource {
+        let tracing = LangfuseTables.configured(repo: repo)
+        Log.write(tracing == nil ? "tables: cloud tracing off" : "tables: Langfuse enabled")
+        return TableSource(
             isActive: { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleID },
             locate: { locate() },
-            pairs: { pairs(at: $0) })
+            pairs: { pairs(at: $0) },
+            tracing: tracing)
     }
 
     /// Names only: the front saved document, its active sheet and that sheet's tables. No cell is read here.
