@@ -265,6 +265,10 @@ final class AppModel {
             case .machine: self.driver.send(.undo)
             }
         }
+        pill.scene.onDropRow = { [weak self] item in
+            guard let self, !self.teach.ownsPill, case .table = self.owner else { return }
+            self.tableRoutine.leaveOut(item)
+        }
         pill.onHover = { [weak self] inside in
             guard let self else { return }
             if self.teach.ownsPill { self.teach.hover(inside); return }
@@ -341,10 +345,11 @@ final class AppModel {
                 guard let self, self.watching else { return [] }
                 return self.watchedApps.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             }
-            teach.bridge?.assistURL = { [weak self] in self?.modelAPI?.base.absoluteString }
+            teach.bridge?.assist = { [weak self] in self?.modelAPI?.helperAccess ?? [:] }
         }
         teach.mayStart = { [weak self] in
             guard let self else { return false }
+            self.tableRoutine.endNudge()
             return self.routineOnScreen == nil && !self.tableRoutine.isOnScreen && !self.tell.isOnScreen
                 && !self.driver.machine.isVisible
         }
@@ -365,6 +370,7 @@ final class AppModel {
         routineDemo?.listensAfterOffers = { [weak self] in self?.listenAfterOffers ?? true }
         tableRoutine.onChange = { [weak self] look, nod in self?.tableChanged(look, nod: nod) }
         tableRoutine.mayShow = { [weak self] in self?.routineOnScreen == nil && self?.teach.ownsPill == false }
+        tableRoutine.mayNudge = { [weak self] in self?.driver.machine.isVisible == false && self?.tell.isOnScreen == false }
         // PipCore's voice input. The first offer with "Listen after offers" on lets macOS ask for the
         // microphone and speech recognition; without them there is no mic chip, keys only.
         mailVoice.input.listenAfterOffers = listenAfterOffers
@@ -463,8 +469,7 @@ final class AppModel {
 
     /// The local API, while it may ask a model.
     private var modelAPI: LocalAPI? {
-        guard supervisor.models.isOn, let port = supervisor.apiPort else { return nil }
-        return LocalAPI(port: port)
+        supervisor.models.isOn ? supervisor.localAPI : nil
     }
 
     /// false: this does not look like an OpenAI key, or the Keychain refused it.
@@ -532,8 +537,7 @@ final class AppModel {
             feedClient = nil
             feed = nil
             driver.send(.feed(nil))               // no feed: never a stale or fake offer
-            if let port {
-                let client = FeedClient(port: port)
+            if let port, let client = supervisor.feed {
                 feedClient = client
                 let follower = FeedFollower(client: client)
                 follower.start { [weak self] snapshot in await self?.feedArrived(snapshot, port: port) }
@@ -550,11 +554,10 @@ final class AppModel {
     }
 
     func loadRoutines() async {
-        guard let port = supervisor.apiPort else {
+        guard let api = supervisor.localAPI else {
             routinesLoaded = false
             return
         }
-        let api = LocalAPI(port: port)
         guard let cards = try? await api.routines() else {
             routinesLoaded = false
             return
@@ -589,6 +592,7 @@ final class AppModel {
     private func pillChanged(from before: PillMachine.Phase) {
         guard !teach.ownsPill else { return }
         let machine = driver.machine
+        if machine.isVisible { tableRoutine.endNudge() }   // a real offer comes before a quiet line
         mailVoice.show(routineOnScreen == nil && !tableRoutine.isOnScreen && !tell.isOnScreen ? Self.voiceTarget(machine) : nil)
         var look = machine.face.map(PillLook.init)
         if case .offer = machine.phase { look?.voice = mailVoice.face }
@@ -711,6 +715,7 @@ final class AppModel {
     private func talk(_ event: TalkEvent) {
         if event == .press {
             guard watching, !teach.ownsPill else { return }
+            tableRoutine.endNudge()
             talkingTo = owner
             switch owner {
             case .table where tableRoutine.stage != .review:
@@ -753,6 +758,7 @@ final class AppModel {
     /// table watcher as always. The words are never logged.
     func tellEti(_ words: String) {
         guard !teach.ownsPill, routineOnScreen == nil, !tableRoutine.isBusy else { return }
+        tableRoutine.endNudge()
         if tableRoutine.isOnScreen { tableRoutine.stage == .review ? tableRoutine.withdraw() : tableRoutine.waveOff() }
         let work = SpokenWork(words)
         guard let tables, tables.isRunning else { return tell.say("Filling tables is off. Turn it on in Etc.") }
@@ -847,7 +853,8 @@ final class AppModel {
         let said = look.map { "\($0.text) | \($0.routine?.items.map { "\($0.state)" }.joined(separator: ",") ?? "-")" }
         if tableStage != before || said != tableSaid {
             tableSaid = said
-            Log.write("table \(tableStage) <\(said ?? "")>")
+            // A quiet line can name a column of the person's table, so it is not logged.
+            Log.write("table \(tableStage) <\(tableStage == .nudge ? "" : said ?? "")>")
         }
         guard let look else {
             // Over: back to whatever the real machine shows (usually nothing).
@@ -1107,9 +1114,9 @@ final class AppModel {
     /// The person's answer to something the brain noticed in mail.
     func answer(_ item: LearnedItem, keep: Bool) {
         let sorry = "Eti’s local brain didn’t take that answer. Try again when Mail is watched."
-        guard let port = supervisor.apiPort else { historyNote = sorry; return }
+        guard let api = supervisor.localAPI else { historyNote = sorry; return }
         Task {
-            let taken = await LocalAPI(port: port).answer(learned: item.id, keep: keep)
+            let taken = await api.answer(learned: item.id, keep: keep)
             historyNote = taken ? nil : sorry
             Log.write("lesson \(keep ? "kept" : "forgotten") \(taken ? "ok" : "refused")")
             await loadRoutines()

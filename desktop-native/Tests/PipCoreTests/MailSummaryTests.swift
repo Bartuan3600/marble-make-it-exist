@@ -54,6 +54,22 @@ final class MailSummaryTests: XCTestCase {
         return (parts.path, items[0].value ?? "", items[1].value ?? "")
     }
 
+    func testAConflictIsLeftForThePersonToCheck() async throws {
+        let wrong = ["CS-2", "Fern Press", "November 2026", "€861.50"], blank = ["", "", "", ""]
+        let source = Memory(TableState(documentID: "/tmp/S", sheet: "S", table: "Statements", headers: headers, rows: docs))
+        let log = Memory(TableState(documentID: "/tmp/L.numbers", sheet: "S", table: "Log", headers: headers,
+                                    rows: [wrong, blank, blank, blank]))
+        let batch = TableBatch(table: log, source: source, key: headers[0],
+                               mapping: headers.map { .init(source: $0, destination: $0) }, today: { "a" })
+        let offer = await batch.observe()
+        let done = await batch.approve(try XCTUnwrap(offer).id)
+        let mail = try mail(try XCTUnwrap(done))
+        XCTAssertEqual(mail.subject, "3 commission statements logged for November 2026")
+        XCTAssertTrue(mail.body.contains("Total: €4,195.00"), mail.body)
+        XCTAssertTrue(mail.body.hasSuffix("Left for me to check: CS-2."), mail.body)
+        XCTAssertEqual(log.state.rows[0], wrong)
+    }
+
     func testFourRows() async throws {
         let mail = try mail(try await run(docs))
         XCTAssertEqual(mail.subject, "4 commission statements logged for November 2026")

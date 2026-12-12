@@ -975,8 +975,12 @@ class RecallEngine:
         if cached is not None:  # prepared earlier for this exact text, card and learned state
             meta.update(llm_used=True, decision_cache="hit", model_option=cached["option"],
                         model_probability=round(cached["prob"], 3))
+            if cached.get("ahead") and not meta.get("prepare"):  # this notice is what that call was paid for
+                meta["model_call"] = cached.pop("ahead")
+                self.diary.remember_decision(key, {k: cached[k] for k in ("option", "prob")})  # traced once
             return cached["option"], cached["prob"]
         llm_client.take_last()
+        asked_ms = int(time.time() * 1000)
         try:
             try:
                 out = clf.classify(card["question"], options, context)
@@ -992,7 +996,8 @@ class RecallEngine:
             meta.update(llm_used=False, llm_fallback=True, llm_fallback_reason="bad_model_output")
             return None
         meta.update(llm_used=True, model_option=option_id, model_probability=round(prob, 3), decision_cache="stored")
-        self.diary.remember_decision(key, {"option": option_id, "prob": prob})
+        ahead = {"ahead": {**call, "read_ahead": True, "started_ms": asked_ms}} if call and meta.get("prepare") else {}
+        self.diary.remember_decision(key, {"option": option_id, "prob": prob, **ahead})
         if len(out) > 2 and isinstance(out[2], dict) and out[2]:
             top = sorted(out[2].items(), key=lambda kv: -float(kv[1]))[:4]
             meta["model_probabilities"] = {str(k): round(float(v), 3) for k, v in top}
@@ -2636,10 +2641,12 @@ class RecallEngine:
         self.last_trace_id = trace_id
         call = meta.get("model_call")
         if trace_id and call:  # numbers only; the decision above says what came of it
+            call = dict(call)
+            asked_ms = call.pop("started_ms", start_wall)  # a read-ahead call ran before this notice
             try:
                 self.telemetry.record_span("model_call", {"observation_type": "generation", **call,
                                                           "mock_mode": is_mock_mode()}, trace_id=trace_id,
-                                           start_ms=start_wall, end_ms=start_wall + call["ms"])
+                                           start_ms=asked_ms, end_ms=asked_ms + call["ms"])
             except Exception:
                 pass
         record_score = getattr(self.telemetry, "record_score", None)

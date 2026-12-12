@@ -13,10 +13,12 @@ from pathlib import Path
 from unittest import mock
 
 from backend.api.server import PipApp
+from backend.executor.safety import SafetyGate, commits
 from backend.llm import assist, client, policy
 from backend.recall import diary as diary_mod
 from backend.recall import learning as learning_mod
 from backend.recall import llm
+from backend.recall.cards import latest_reply
 from backend.recall.checks import reminder_conflict
 from backend.recall.engine import MODEL_ALONE_MIN, RecallEngine
 from backend.recall.notes import BOUNDARY_RE
@@ -155,10 +157,51 @@ class Gateway(unittest.TestCase):
     def test_a_server_without_decisions_is_asked_only_once(self):
         chat = {"choices": [{"message": {"content": json.dumps({"option": "promises_date", "confidence": .8})}}]}
         missing = urllib.error.HTTPError("u", 404, "x", {}, io.BytesIO())
-        wire = self.use({**CLOUD, "OPENAI_BASE_URL": "http://127.0.0.1:9/v1"}, missing, chat)
+        wire = self.use({**CLOUD, "OPENAI_BASE_URL": "http://models.example/v1"}, missing, chat)
         for session in ("a", "b"):
             self.engine().evaluate_notice(notice(session_id=session))
         self.assertEqual([s["url"].rsplit("/", 1)[1] for s in wire.sent], ["decisions", "completions", "completions"])
+
+    def test_one_bad_request_does_not_switch_decisions_off(self):
+        """At OpenAI the rules answer that one question; a custom server may be asked by chat, but only this once."""
+        chat = {"choices": [{"message": {"content": json.dumps({"option": "promises_date", "confidence": .8})}}]}
+        for base, asked in (("", ["decisions", "decisions"]),
+                            ("http://models.example/v1", ["decisions", "completions", "decisions"])):
+            with self.subTest(base=base):
+                bad = urllib.error.HTTPError("u", 400, "x", {}, io.BytesIO())
+                wire = self.use({**CLOUD, "OPENAI_BASE_URL": base}, bad, *([chat] if base else []), decision())
+                first, second = (self.engine().evaluate_notice(notice(session_id=s)) for s in "ab")
+                self.assertEqual([s["url"].rsplit("/", 1)[1] for s in wire.sent], asked)
+                self.assertEqual((first["decision"] == "offer", second["decision"]), (bool(base), "offer"))
+
+    def test_openai_is_never_asked_by_chat_completions(self):
+        missing = urllib.error.HTTPError("u", 404, "x", {}, io.BytesIO())
+        wire = self.use(CLOUD, missing, decision())
+        for session in "ab":
+            self.engine().evaluate_notice(notice(session_id=session))
+        self.assertEqual({s["url"] for s in wire.sent}, {"https://api.openai.com/v1/decisions"})
+
+    def test_only_the_newest_reply_is_sent(self):
+        for quote in ("From: CFO <cfo@bank.example>\nSent: Friday\nTo: Fern\nSubject: secret plan",
+                      "Von: Anna <anna@bank.example>\nGesendet: Freitag, 11. Dezember 2026\nAn: Fern\nBetreff: secret plan",
+                      "Am 10.12.2026 um 09:00 schrieb Anna:\nsecret plan",
+                      "On Fri, 11 Dec 2026 at 09:00, Anna <anna@bank.example>\nwrote:\nsecret plan"):
+            with self.subTest(quote=quote):
+                wire = self.use(CLOUD, decision())
+                self.engine().evaluate_notice(notice(NEW_WORDING + "\n" + quote))
+                sent = json.dumps(wire.sent)
+                self.assertIn("23 December", sent)
+                for private in ("secret", "bank.example"):
+                    self.assertNotIn(private, sent)
+
+    def test_ordinary_sentences_and_the_mails_own_header_are_kept(self):
+        for text in ("Am Montag schrieb ich Ihnen: die Zahlung kommt am 23.12.",
+                     "Am 10.12. schrieb ich Ihnen:\nwir zahlen am 23.12.",
+                     "From Monday we pay. I sent: the form to you.",
+                     "We ship from: Berlin, sent: Friday, and pay on 23 December.",
+                     "Subject: INV-204\nFrom: Fern\nSent: Friday\nTo: Mia\n\nWe will pay on 23 December.",
+                     "Inbox\nFern\nFrom: Fern\nSubject: INV-204\nDate: Friday\nTo: Mia\nWe will pay on 23 December."):
+            self.assertEqual(latest_reply(text), text)
 
     # ------------------------------------------------------------ reading ahead
     def test_read_ahead_answers_the_notice_with_one_call(self):
@@ -170,6 +213,18 @@ class Gateway(unittest.TestCase):
         offer = app.handle("POST", "/api/v1/notice", notice())[1]
         self.assertEqual((offer["pill_text"][:5], offer["model_read"]), ("Maybe", True))
         self.assertEqual(len(wire.sent), 1)
+
+    def test_the_notice_traces_the_call_made_ahead_once(self):
+        self.use(CLOUD, decision())
+        engine = self.engine()
+        engine.prepare(notice())
+        for calls in (1, 1):  # a later notice reuses the answer, but no second call was made
+            engine.evaluate_notice(notice())
+            spans = [s for s in engine.telemetry.local_spans if s["name"] == "model_call"]
+            self.assertEqual(len(spans), calls)
+        self.assertIs(spans[0]["metadata"]["read_ahead"], True)
+        self.assertEqual(spans[0]["metadata"]["tokens_in"], 300)
+        self.assertNotIn("started_ms", spans[0]["metadata"])
 
     def test_a_notice_waits_for_the_read_ahead_in_flight(self):
         wire = self.use(CLOUD, decision(), delay=0.2)
@@ -283,6 +338,19 @@ class RenamedControl(test_teach_replay.Replay):
         self.assertNotIn("Delete invoice", json.dumps(self.asked))
         self.assertFalse(self.driver.saved)
 
+    def test_no_button_that_commits_something_is_a_candidate(self):
+        for label in ("Release payment", "Approve claim", "Reject", "Confirm", "Wire funds", "Issue refund", "Authorise",
+                      "Accept", "Cancel policy", "Close case", "Archive", "OK", "Freigeben", "Genehmigen", "Ablehnen",
+                      "Auszahlen", "Besta\u0308tigen", "Stornieren", "U\u0308berweisung ausfu\u0308hren", "Schließen"):
+            self.assertTrue(commits(label), label)
+        for label in ("Save changes", "Save draft", "Speichern", "Next", "Open details", "Update record"):
+            self.assertFalse(commits(label), label)
+
+    def test_the_gate_for_recorded_steps_is_unchanged(self):
+        gate = SafetyGate()
+        self.assertEqual(gate.risky_label("Send now"), "send")
+        self.assertIsNone(gate.risky_label("Approve"))
+
 
 class UnknownWordingOnTheMac(unittest.TestCase):
     """Mail window -> read-ahead -> pause -> pill -> yes, through the real watcher, API and feed.
@@ -311,11 +379,12 @@ class UnknownWordingOnTheMac(unittest.TestCase):
         self.addCleanup(wire.stop)
         self.api.app.recall.set_llm_mode("cloud")
         self.desk, self.clock = watch.Desk({self.TITLE: self.TEXT}), watch.FakeClock(1_000)
-        poster = HttpPoster(self.api.base)
+        poster = HttpPoster(self.api.base, token=self.api.key)
         self.board = OfferBoard(cancel=poster.cancel, log=lambda _: None)
         self.watcher, self.logs, _ = watch.make_watcher(self.desk, self.clock, apps=("Mail",), board=self.board,
                                                         poster=poster, cooldown_ms=0, no_screenshots=True)
         self.watcher.prepare = poster.prepare
+        self.desk.focus = ("AXWebArea", "")  # reading: no cursor in a text control
         self.board.approve_reminder = reminder_approval(self.api.base, self.api.key, self.watcher.config.session_id)
 
     def read_mail(self):
@@ -342,6 +411,17 @@ class UnknownWordingOnTheMac(unittest.TestCase):
         self.read_mail()
         self.desk.text = self.TEXT.replace("23", "30")
         self.assertEqual(self.accept(), 409)
+
+    def test_a_draft_is_not_read_ahead(self):
+        for focus, key_idle in ((("AXTextArea", "Message"), 60_000), (("AXTextField", "Subject"), 60_000),
+                                (("AXWebArea", ""), 100)):  # Mail's message body: a key was pressed in this window
+            with self.subTest(focus=focus):
+                self.desk.focus, self.desk.key_idle = focus, key_idle
+                self.desk.show("Other", app="Safari")
+                watch.drive(self.watcher, self.desk, self.clock, [100])
+                self.desk.show(self.TITLE, app="Mail")
+                watch.drive(self.watcher, self.desk, self.clock, [100, 100, 400, 700, 1000])
+                self.assertEqual(self.calls, [])
 
     def test_no_read_ahead_unless_switched_on(self):
         self.watcher.prepare = None

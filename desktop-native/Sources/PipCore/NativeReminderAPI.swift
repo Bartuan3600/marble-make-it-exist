@@ -3,7 +3,7 @@ import Foundation
 /// One API process and its watcher share a short-lived secret. Never store it with a receipt.
 struct NativeReminderAPI: Sendable {
     private let endpoint: URL
-    private let token: String
+    let token: String
     private let http: HTTPTransport
 
     init?(port: Int, http: HTTPTransport = URLSessionTransport()) {

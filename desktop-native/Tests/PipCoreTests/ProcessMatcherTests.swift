@@ -31,6 +31,11 @@ final class ProcessMatcherTests: XCTestCase {
         XCTAssertEqual(match(found)?.process.id, id, "\(found)", line: line)
     }
 
+    private func assertAsks(_ id: String, _ text: String, line: UInt = #line) {
+        guard case let .unsure(all) = recognise(document(text)) else { return XCTFail("no question", line: line) }
+        XCTAssertEqual(all.map(\.id), [id], line: line)
+    }
+
     private func assertQuiet(_ signals: ActivitySignal..., line: UInt = #line) {
         let found = ProcessMatcher.recognise(signals, now: now)
         XCTAssertEqual(found, .nothing, line: line)
@@ -275,10 +280,67 @@ final class ProcessMatcherTests: XCTestCase {
         assertQuiet(document(""))
     }
 
-    func testATitleWithoutLabelsIsQuiet() {
-        assertQuiet(document("Commission statement\nInsurer: Nordlicht"))
-        assertQuiet(document("COMMISSION STATEMENT\nCommission Statement\nReference: 4"))
-        assertQuiet(document("Invoice\nDate: 3 Dec\nTotal: 20.00"))
+    func testAClearTitleWithTooFewLabelsIsAQuestion() {
+        assertAsks("commission-statements", "Commission statement\nInsurer: Nordlicht")
+        assertAsks("commission-statements", "COMMISSION STATEMENT\nCommission Statement\nReference: 4")
+        assertAsks("supplier-invoices", "Invoice\nDate: 3 Dec\nTotal: 20.00")
+        assertQuiet(document("Commission statement\nSee you on Monday"))
+    }
+
+    func testATitleAboutAKindOfPaperIsNoQuestion() {
+        assertQuiet(document("Travel expenses policy\nTotal: no more than 900.00"))
+        assertQuiet(document("Expense report template\nEmployee: your name"))
+        assertQuiet(document("How to read an invoice\nDate: on the right"))
+        assertQuiet(document("What a commission statement says\nPeriod: the month\nCommission: your money\nBroker: you"))
+        assertQuiet(document("Reminder\nTeam lunch\nAmount due: 5.00"))
+        assertQuiet(document("Reminder: team lunch\nDate: 3 Dec\nTotal: 8 people"))
+    }
+
+    // MARK: Statements without a number
+
+    func testAStatementWithoutANumberNeedsALabelOfItsTrade() {
+        let bare = "Commission statement\nPeriod: November 2026\nCommission: 5.00"
+        assertAsks("commission-statements", bare)
+        assertKnown("commission-statements", bare + "\nBroker: Elm Partners")
+        assertKnown("commission-statements", "Provisionsabrechnung\nMonat: November 2026\nProvision: 5,00\nVermittler: Ulme GmbH")
+        assertKnown("commission-statements", "Provisionsabrechnung November 2026\nProvision: 5,00\nMaklernummer 12")
+        assertAsks("commission-statements", bare + "\nBroker of the year: to be named")
+        assertQuiet(document("Commission plan\nPeriod: 2027\nCommission: 5 %\nBroker: all"))
+        assertQuiet(document("Period: November 2026\nCommission: 5.00\nBroker: Elm, the commission statement follows"))
+    }
+
+    // MARK: Reminders and corrected invoices
+
+    func testOtherTitlesOfAReminder() {
+        let body = "\nInvoice no.: B-310\nInvoice date: 3 October 2026\nSupplier: Birch\nTotal due: 120.00"
+        for title in ["Reminder", "2nd Reminder", "Final reminder", "Final notice", "Account overdue", "Letzte Zahlungsaufforderung",
+                      "Second notice: overdue account", "Reminder: invoice B-310 is not paid", "OVERDUE", "Reminder 3",
+                      "Reminder of your unpaid invoice"] {
+            assertKnown("payment-reminders", "Birch Office Supplies\n" + title + body)
+        }
+        for line in ["Reminder fee 5.00", "A reminder costs 5.00", "Overdue invoices cost interest"] {
+            assertKnown("supplier-invoices", "Birch Office Supplies\n" + line + body)
+            assertKnown("supplier-invoices", "Invoice" + body + "\n" + line)
+        }
+    }
+
+    func testACancelledOrCreditedInvoiceIsQuiet() {
+        for line in ["This document cancels and credits our invoice B-300.", "It reverses invoice B-300",
+                     "Hiermit stornieren wir die Rechnung B-300.", "Die Rechnung B-300 wird storniert."] {
+            assertQuiet(document(invoice + "\n" + line))
+        }
+        for title in ["Stornorechnung", "Rechnungskorrektur (Storno)", "Refund", "Remittance advice", "Zahlungsavis", "Credit memo"] {
+            assertQuiet(document(title + "\n" + invoice.replacingOccurrences(of: "Invoice\n", with: "")))
+        }
+        for line in ["API credits 500", "Orders can be cancelled before Friday.", "No refund after 14 days", "Please pay the invoice on time.",
+                     "Wird die Rechnung nicht bezahlt, stornieren wir den Auftrag."] {
+            assertKnown("supplier-invoices", invoice + "\n" + line)
+        }
+    }
+
+    func testTheHeadOfAColumnIsNotATitle() {
+        assertKnown("supplier-invoices", "INVOICE NO\nDATE\nB-310\n03/12/2026\nBIRCH\nTOTAL\n120.00")
+        assertQuiet(document("INVOICE NO\nB-310\nTOTAL\n120.00"))
     }
 
     func testPartsOfWordsDoNotCount() {

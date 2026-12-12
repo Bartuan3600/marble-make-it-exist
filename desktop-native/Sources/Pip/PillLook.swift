@@ -16,6 +16,8 @@ struct PillLook: Equatable {
         /// `step` of `of` are finished. `stop`: the person can stop the run from the pill.
         case progress(step: Int, of: Int, stop: Bool)
         case undo
+        /// Only the ×: something Eti noticed and cannot do. There is nothing to say yes to.
+        case dismiss
     }
 
     var text: String
@@ -26,6 +28,8 @@ struct PillLook: Equatable {
     /// A click on the pill means yes.
     var clickAccepts: Bool
     var routine: RoutineLook?
+    /// A click on a row of the card takes it out of the offer.
+    var canDropRows = false
     /// The microphone and what was heard. nil: this pill has nothing to do with voice.
     var voice: VoiceFace?
     /// Teach Eti is recording: the pill shows the apps in use and a Done chip (TeachEtiViews.swift).

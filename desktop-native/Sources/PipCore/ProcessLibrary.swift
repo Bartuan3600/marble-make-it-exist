@@ -8,6 +8,24 @@ public enum ProcessLibrary {
         contractRenewals, claims, newHires, paymentReminders, bankStatements,
     ]
 
+    /// More titles of a process. They count as a title only: the word "reminder" inside a text says nothing.
+    static let moreTitles = [
+        "payment-reminders": ["reminder", "final notice", "second notice", "third notice", "past due notice",
+                              "account overdue", "overdue account", "overdue", "Zahlungsaufforderung", "Erinnerung"],
+        "delivery-notes": ["Warenbegleitschein", "delivery slip"],
+        "new-hires": ["Personalbogen"],
+    ]
+
+    /// Labels that tell a commission statement from other papers but are no column of the log.
+    static let hints = [
+        "commission-statements": [
+            "Broker", "Broker name", "Broker no.", "Broker number", "Agent", "Agency", "Agency code", "Agency no.", "Intermediary",
+            "Policy", "Policy no.", "Policy number", "Policies", "Policyholder", "Commission rate", "Premium",
+            "Vermittler", "Vermittlernummer", "Makler", "Maklernummer", "Partnernummer", "Police", "Policennummer",
+            "Vertrag", "Vertragsnummer", "Versicherungsnehmer", "Provisionssatz", "Courtagesatz", "Beitrag",
+        ],
+    ]
+
     private typealias Field = KnownProcess.Field
     private typealias Step = KnownProcess.Step
 
@@ -30,7 +48,8 @@ public enum ProcessLibrary {
             Field("Commission", aliases: ["Commission due", "Commission amount", "Commission total", "Commission payable",
                                           "Commission earned", "Commission (EUR)", "Total commission", "Net commission",
                                           "Provision", "Provision (EUR)", "Provision gesamt", "Provisionsbetrag",
-                                          "Gesamtprovision", "Auszahlungsbetrag", "Payout", "Payout amount"]),
+                                          "Gesamtprovision", "Summe Provision", "Courtage", "Courtage gesamt", "Courtagebetrag",
+                                          "Auszahlungsbetrag", "Payout", "Payout amount"]),
         ],
         steps: [
             Step(.eti, .readDocuments, "Read the statements"),
@@ -86,7 +105,7 @@ public enum ProcessLibrary {
                                       "Reisenummer", "Belegnummer"], isKey: true),
             Field("Employee", aliases: ["Employee name", "Traveller", "Traveler", "Mitarbeiter", "Reisender"]),
             Field("Trip", aliases: ["Travel dates", "Destination", "Purpose of trip", "Reiseziel", "Reisezeitraum"]),
-            Field("Total", aliases: ["Total expenses", "Amount to reimburse", "Reimbursement", "Gesamtbetrag",
+            Field("Total", aliases: ["Total expenses", "Amount to reimburse", "Reimbursement", "Gesamt", "Gesamtbetrag",
                                      "Erstattungsbetrag"]),
         ],
         steps: ["Check the receipts", "Enter the expenses", "Approve the payment"])
@@ -153,9 +172,9 @@ public enum ProcessLibrary {
                                        "Rechnungsnummer"], isKey: true),
             Field("Supplier", aliases: ["Vendor", "Creditor", "Lieferant", "Gläubiger"]),
             Field("Due date", aliases: ["Due", "Due since", "Original due date", "New due date", "Fällig am",
-                                        "Fälligkeitsdatum", "Fälligkeit"]),
+                                        "Fälligkeitsdatum", "Fälligkeit", "Zahlbar bis"]),
             Field("Amount", aliases: ["Amount due", "Amount overdue", "Open amount", "Outstanding amount", "Total due",
-                                      "Offener Betrag", "Mahnbetrag", "Gesamtbetrag"]),
+                                      "Amount outstanding", "Offener Betrag", "Mahnbetrag", "Gesamtforderung", "Gesamtbetrag"]),
         ],
         steps: ["Find the invoice", "Check if it was paid", "Pay it or answer"])
 
@@ -164,7 +183,7 @@ public enum ProcessLibrary {
         phrases: ["bank statement", "account statement", "statement of account", "Kontoauszug"],
         table: ["bank", "payments", "Zahlungen"],
         fields: [
-            Field("Statement", aliases: ["Statement no.", "Statement number", "Auszug", "Auszugsnr.", "Auszugsnummer",
+            Field("Statement", aliases: ["Statement no.", "Statement number", "Auszug", "Auszug Nr.", "Auszugsnr.", "Auszugsnummer",
                                          "Kontoauszug Nr."], isKey: true),
             Field("Account", aliases: ["Account no.", "Account number", "IBAN", "Konto", "Kontonummer"]),
             Field("Period", aliases: ["Statement period", "Zeitraum"]),

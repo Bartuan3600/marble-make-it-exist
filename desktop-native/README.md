@@ -1,5 +1,7 @@
 # Etc. on macOS
 
+[What Etc. is, what it can do and what is untested](../README.md) · [Known work, the main flow](#known-work)
+
 Open a fictional invoice reply in Apple Mail. Etc. can suggest a follow-up day.
 A click or Control–Return approves one Reminder. After the item is read back, switch
 messages and use Undo. History keeps the original item ID across restarts.
@@ -24,8 +26,9 @@ The Command Line Tools alone may lack XCTest.
 
 ## Teach Eti on Home
 
-Preview runs use made-up steps. Choose **On this Mac** to review one of the four
-bundled file sets. Drop unchanged inputs from the demo kit on the card or choose
+Preview runs use made-up steps, marked "Sample": nothing is read, written or checked. Choose **On this Mac** to review one of the four
+bundled file sets. Their card says "Bundled example · exact files" because only files identical to the
+kit are accepted; that is not a computed match. Drop unchanged inputs from the demo kit on the card or choose
 **Review files**. Confirm with Control-Return. Escape dismisses the offer.
 
 * PDF and notes produce new copies in Application Support/Pip/Teach. Each copy
@@ -44,7 +47,7 @@ images stay under Application Support/Pip/Teach.
 
 Open **Saved routines** to select a recording. Alternatively **Match recording**
 listens for the first click or copy in selected apps for up to 45 seconds. A
-unique match at or above 70% opens the same routine on Home. The matching click
+unique match at or above 70% (the sum of the signals that fit) opens the same routine on Home. The matching click
 has already happened, so it is skipped. Use the example picker separately for
 the bundled files.
 
@@ -59,8 +62,8 @@ change, which cannot verify delivery to an external service.
 For recordings with named next-row columns, choose a CSV, TSV or XLSX file with
 matching headers. For a plain unnamed editor in a TXT or Markdown recording,
 choose a text file. Eti writes a verified copy and offers Undo. Unsupported
-anchors and mixed table/UI flows require manual review. Spoken refinements are
-notes and never authorize an action.
+anchors and mixed table/UI flows require manual review. The microphone for notes appears only in
+Preview runs. Such a note is saved as a note, not applied, and never authorizes an action.
 
 ## Make a download
 
@@ -114,7 +117,7 @@ in the temporary folder printed by Terminal. The check leaves the files open.
 
 The check uses the live table adapter with Terminal controls. It does not test
 the floating pill, voice or the app’s own permissions. The app’s
-`--demo-numbers` flag plays a scripted example.
+`--demo-numbers` flag plays a scripted example. It writes nothing, so its window entry claims no read-back.
 
 ## Saved files: Excel, Word, CSV, text and PDF
 
@@ -173,7 +176,7 @@ supplies confirmation, checks the saved rows and verifies that Undo restores the
 cd desktop-native
 trial=$(mktemp -d)
 swiftc -swift-version 6 -strict-concurrency=complete -warnings-as-errors -parse-as-library \
-  Sources/PipCore/TableTransfer.swift Tests/TransferCheck.swift -o "$trial/check"
+  Sources/PipCore/{TableTransfer,TableMemory,TableChange}.swift Tests/TransferCheck.swift -o "$trial/check"
 "$trial/check"
 ```
 
@@ -326,6 +329,20 @@ The other examples cover an already-paid invoice, a withdrawn promise, an old
 quote, a mismatched invoice ID and an uncertain date. None should create a dated
 offer. A draft is not sent. Use Control–Escape to dismiss and Control–/ to inspect
 the reason on a US keyboard.
+
+## Tell Eti what to do
+
+Hold the talk key in any app, speak, let go: "log these", "log the invoices", "log these, but leave out
+Meridian", "finish the rest". Or type it on Home. Eti shows the same plan card as for work it noticed by
+itself. Nothing is written before the yes.
+
+- The talk key is **fn**, or **right ⌘** when Wispr Flow is installed (both would listen to fn). Settings
+  can change it or turn it off. Any other key pressed meanwhile means a shortcut, and Eti forgets the press.
+- `SpokenWork` reads the words with plain rules. It knows the kinds of work in `ProcessLibrary`; anything
+  else gets "I can't do that yet". The words are never logged.
+- "These" is the document that was in front in the last 90 seconds. A named kind finds its newest document.
+- The table is the one that was open last, or the one this work went to before. Eti opens it.
+- It works in English. Speech is turned into text on the Mac if macOS can do that, otherwise by Apple.
 
 ## Known work
 

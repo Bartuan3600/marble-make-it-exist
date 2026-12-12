@@ -107,6 +107,19 @@ public extension TableBatch {
     }
 }
 
+public extension TableBatch {
+    /// The person takes one row out of the review on screen. The old approval ID is void, and the
+    /// rows below move up. nil: nothing changed (the last row, another review, an unknown row), or the
+    /// tables are no longer what was shown and the review has ended.
+    func leaveOut(_ caseID: String, from id: TableRun.ID) -> TableRun? {
+        guard pendingReviewID == id, let rows = reviewForInput(id)?.preview.rows, rows.count > 1,
+              rows.contains(where: { $0.caseID == caseID }) else { return nil }
+        let change = TableChange(understood: true, keep: rows.map(\.caseID).filter { $0 != caseID })
+        // Only a date needs today, and this change has none.
+        return revise(id) { $0.applying(change, today: DayDate(date: Date())) }
+    }
+}
+
 private extension TablePreview {
     /// A model may only leave rows out and move the one date column to a later day. Anything else: nil, and
     /// Eti asks. The rows keep their own values; the free rows of the table are filled from the top again.

@@ -87,6 +87,9 @@ Loopback only: the server binds `127.0.0.1`, answers only `Host: 127.0.0.1:N` or
 `file://`, `null`), sends no CORS headers and grants no preflight, and takes `POST` only as
 `application/json` (max 4 KiB). Use it from Node / the Electron main process, not a renderer.
 
+With `PIP_REMINDER_TOKEN` set (the Mac app sets it for each launch), every read and every answer also needs
+`Authorization: Bearer <token>`; without it the feed answers 403. The watcher sends the same token to the API.
+
 `GET /v1/offer[?after=REV&wait=S&session=ID]` returns at once, or with `after` + `wait` (max 30 s)
 as soon as `revision > after` (long-poll). A different `session` answers at once (restarted watcher).
 

@@ -13,6 +13,7 @@ import urllib.request
 from collections import deque
 from typing import Any, Callable, Deque, Dict, List, Optional
 
+from backend import loopback
 from backend.recall.privacy import SECRET_VALUE
 
 OPENAI_URL = "https://api.openai.com/v1"
@@ -101,7 +102,7 @@ def output_text(payload: dict) -> str:
 
 def post_json(url: str, body: dict, headers: dict, timeout_s: float) -> dict:
     req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310 (configured endpoint)
+    with loopback.open_url(req, timeout_s) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 

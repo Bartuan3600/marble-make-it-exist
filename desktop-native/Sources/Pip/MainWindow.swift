@@ -315,7 +315,8 @@ struct SettingsView: View {
                         .toggleStyle(.switch)
                         .tint(Theme.honey)
                 }
-                Line(label: "Talk key", detail: "Hold it in any app, say what to do, let go. The microphone is on only while you hold it.") {
+                Line(label: "Talk key", detail: "Hold it in any app, say what to do, let go. The microphone is on only while you hold it."
+                     + (Permissions.speechStaysOnMac ? "" : " Apple turns the speech into text.")) {
                     Picker("Talk key", selection: $model.talkKey) {
                         ForEach(TalkKeyChoice.allCases) { Text($0.label).tag($0) }
                     }

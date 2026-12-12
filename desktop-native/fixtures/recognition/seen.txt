@@ -1,0 +1,713 @@
+@@ comm-en-clean | commission-statements
+Harbour Mutual Insurance
+Commission Statement
+Broker: Lindqvist & Partners
+Statement period: November 2026
+Policy number: HM-448102
+Policyholder: Adele Fournier
+Premium: EUR 1,240.00
+Commission rate: 12 %
+Commission: EUR 148.80
+Payment date: 05 December 2026
+@@ comm-de-clean | commission-statements
+Nordwind Versicherung AG
+Provisionsabrechnung
+Vermittler: Maklerbüro Sander
+Abrechnungszeitraum: November 2026
+Vertragsnummer: NW-882041
+Versicherungsnehmer: Tobias Rehm
+Beitrag: 840,00 EUR
+Provisionssatz: 10 %
+Provision: 84,00 EUR
+@@ comm-en-varied | commission-statements
+BLUEFIN LIFE
+Monthly intermediary remuneration advice
+Agency code 77-201     Run date 30/11/2026
+Dear partner, please find below the brokerage earned on business placed with us in November.
+Client name        Contract no.    Net premium   Brokerage %   Brokerage due
+O. Haddad          BL-10021        2,100.00      7.5           157.50
+M. Petrov          BL-10044        980.00        7.5           73.50
+Total brokerage payable to you: GBP 231.00
+@@ comm-de-varied | commission-statements
+Alpina Leben
+Courtageabrechnung 11/2026
+Maklernummer 4711
+Kunde / Police / Jahresprämie / Courtage
+Familie Oberhofer / AL-3381 / 1.920,00 / 230,40
+Jana Wirth / AL-3390 / 600,00 / 72,00
+Courtage gesamt 302,40 EUR
+Auszahlung zum 15.12.2026
+@@ comm-en-messy | commission-statements
+MERIDIAN COVER
+COMMISSION STATEMENT
+POLICY
+NO.
+POLICYHOLDER
+PREMIUM
+COMMISSION
+MC-5501
+MC-5517
+R. OKAFOR
+S. BRANDT
+1,400.00
+860.00
+140.00
+86.00
+PERIOD
+11/2026
+TOTAL 226.00
+@@ comm-de-messy | commission-statements
+Vermittler
+Sander GmbH
+Monat
+November 2026
+Vertrag
+NW-1200
+Kunde
+Eva Lorenz
+Beitrag
+510,00
+Provision
+51,00
+Provisionssatz
+10 %
+Seite 1 von 1
+Nordwind Versicherung AG
+@@ inv-en-clean | supplier-invoices
+Larch Office Supply Ltd
+INVOICE
+Invoice number: LO-20391
+Invoice date: 2 December 2026
+Due date: 1 January 2027
+Bill to: Fernhill Studio
+Net amount: EUR 410.00
+VAT 19%: EUR 77.90
+Total amount: EUR 487.90
+IBAN: DE00 1234 5678 9012 3456 00
+@@ inv-de-clean | supplier-invoices
+Bürobedarf Kranz GmbH
+Rechnung
+Rechnungsnummer: 2026-1188
+Rechnungsdatum: 02.12.2026
+Fällig am: 16.12.2026
+Nettobetrag: 220,00 EUR
+MwSt. 19 %: 41,80 EUR
+Gesamtbetrag: 261,80 EUR
+@@ inv-en-varied | supplier-invoices
+Tidepool Cloud, Inc.
+Receipt & tax invoice for your subscription
+Invoice #TC-99102                 Issued Dec 1, 2026
+Billed to  Fernhill Studio, Accounts Payable
+Description                Qty     Unit price      Amount
+Team plan (Dec 2026)       12      $15.00          $180.00
+Subtotal $180.00
+Tax $0.00
+Amount due $180.00
+Pay by Dec 15, 2026
+@@ inv-de-varied | supplier-invoices
+Malerbetrieb Huber | Lindenweg 4 | 80331 München
+RE-Nr. 4402            München, 03.12.2026
+Für die ausgeführten Arbeiten in Ihrem Büro erlauben wir uns zu berechnen:
+Pos. 1  Wände streichen   18 Std. à 52,00 €    936,00 €
+Pos. 2  Material                                 140,00 €
+Zwischensumme 1.076,00 €
+zzgl. 19 % USt. 204,44 €
+Rechnungsbetrag 1.280,44 €
+Zahlbar innerhalb von 14 Tagen ohne Abzug.
+@@ inv-en-messy | supplier-invoices
+INVOICE NO
+DATE
+DUE
+OK-7781
+01/12/2026
+31/12/2026
+OKAPI DESIGN
+DESCRIPTION
+AMOUNT
+LOGO REWORK
+900.00
+VAT
+171.00
+TOTAL
+1,071.00
+@@ inv-de-messy | supplier-invoices
+Rechnungs-Nr.
+Datum
+Kunden-Nr.
+20418
+04.12.2026
+5521
+Oﬃce‑Möbel Grün GmbH
+Schreibtisch höhenverstellbar
+549,00
+Netto
+549,00
+MwSt
+104,31
+Brutto
+653,31
+Bankverbindung
+DE00 5555 0000 1111 2222 33
+@@ inv-en-notitle-lig | supplier-invoices
+Pacific Oﬀice Fit‑out
+ref PO-118 your order of 12 Nov
+Invoice
+number
+PF-3001
+Oﬃce ﬁt-out, ﬁrst instalment
+Invoice
+total
+4,200.00
+EUR
+Payment terms 30 days
+@@ del-en-clean | delivery-notes
+Larkspur Tea Trading
+Delivery Note
+Delivery note number: DN-5520
+Delivery date: 9 December 2026
+Order number: PO-2231
+Ship to: Fernhill Studio
+Item: Green tea 1 kg
+Quantity delivered: 24
+Received by: ____________
+@@ del-de-clean | delivery-notes
+Kranz Logistik
+Lieferschein
+Lieferscheinnummer: LS-90021
+Lieferdatum: 08.12.2026
+Bestellnummer: B-7781
+Artikel: Kopierpapier A4
+Menge: 40 Kartons
+Empfänger: Fernhill Studio
+@@ del-en-varied | delivery-notes
+PACKING SLIP
+Northfreight Distribution        Shipment 88-1204
+Shipped 07 Dec 2026 via road     3 parcels, 41 kg
+Your PO 4500129
+SKU       Description            Ordered   Shipped   Backorder
+A-11      Desk lamp, black       10        8         2
+A-19      Cable tray             20        20        0
+Please check the goods on arrival and sign below.
+@@ del-de-varied | delivery-notes
+Warenbegleitschein
+Holzwerk Tannhof KG
+Wir liefern Ihnen heute, 09.12.2026, zu Ihrer Bestellung 3340:
+12 Stk. Regalboden Eiche
+ 4 Stk. Seitenteil Eiche
+Ware vollständig und unbeschädigt erhalten: ________________
+@@ del-de-messy | delivery-notes
+LIEFERSCHEIN NR
+DATUM
+90455
+10.12.2026
+IHRE BESTELLUNG
+B-8120
+ARTIKEL
+MENGE
+DRUCKERPATRONE SCHWARZ
+6
+DRUCKERPATRONE FARBE
+4
+@@ trav-en-clean | travel-expenses
+Travel Expense Report
+Employee: Nora Whitfield
+Trip: Vienna, client workshop
+Travel dates: 24 to 26 November 2026
+Hotel: EUR 312.00
+Train: EUR 118.40
+Meals: EUR 64.50
+Total: EUR 494.90
+@@ trav-de-clean | travel-expenses
+Reisekostenabrechnung
+Mitarbeiter: Jonas Vetter
+Reiseziel: Hamburg
+Reisezeitraum: 01.12.2026 bis 02.12.2026
+Übernachtung: 129,00 EUR
+Fahrtkosten: 96,20 EUR
+Verpflegungspauschale: 28,00 EUR
+Gesamt: 253,20 EUR
+@@ trav-en-varied | travel-expenses
+Expense claim, N. Whitfield
+Cost centre 410
+Date       What                      Category    Paid
+24/11      Rail Munich-Vienna        Transport   118.40
+24/11      Hotel Donau, 2 nights     Lodging     312.00
+25/11      Dinner with client        Meals       64.50
+To be reimbursed: 494.90 EUR
+Signature of traveller / approved by
+@@ trav-de-messy | travel-expenses
+Name
+Vetter, Jonas
+Reise von
+bis
+01.12.2026
+02.12.2026
+Zweck der Reise
+Kundentermin Hamburg
+Hotel
+129,00
+Bahn
+96,20
+Tagegeld
+28,00
+Summe
+253,20
+@@ po-en-clean | purchase-orders
+Fernhill Studio
+Purchase Order
+PO number: PO-2260
+Order date: 3 December 2026
+Supplier: Larch Office Supply Ltd
+Item: Standing desk
+Quantity: 4
+Unit price: EUR 390.00
+Total: EUR 1,560.00
+Requested delivery date: 18 December 2026
+@@ po-de-clean | purchase-orders
+Bestellung
+Bestellnummer: B-8801
+Bestelldatum: 04.12.2026
+Lieferant: Bürobedarf Kranz GmbH
+Artikel: Monitorarm
+Menge: 6
+Einzelpreis: 79,00 EUR
+Gesamtpreis: 474,00 EUR
+Gewünschter Liefertermin: 15.12.2026
+@@ po-en-varied | purchase-orders
+Okapi Retail Group, Procurement
+ORDER 4500129 / 1 December 2026
+Please supply the following goods to our Leeds warehouse no later than 14 December:
+10 x Desk lamp, black @ 22.50
+20 x Cable tray @ 8.00
+Order value 385.00 GBP excl. VAT
+Quote this order number on your invoice and delivery note.
+Authorised by T. Marsh
+@@ po-de-messy | purchase-orders
+BESTELL-NR.
+DATUM
+LIEFERANT
+4500377
+05.12.2026
+HOLZWERK TANNHOF KG
+POS
+ARTIKEL
+MENGE
+PREIS
+1
+REGALBODEN EICHE
+12
+38,00
+SUMME
+456,00
+LIEFERTERMIN
+KW 51
+@@ con-en-clean | contract-renewals
+Contract Renewal Notice
+Contract number: C-1190
+Customer: Fernhill Studio
+Provider: Tidepool Cloud, Inc.
+Current term ends: 31 January 2027
+Renewal date: 1 February 2027
+Notice period: 30 days
+Annual fee: EUR 2,160.00
+@@ con-de-clean | contract-renewals
+Vertragsverlängerung
+Vertragsnummer: V-5561
+Vertragspartner: Kranz Logistik
+Vertragsende: 31.03.2027
+Verlängerung bis: 31.03.2028
+Kündigungsfrist: 3 Monate
+Jahresbetrag: 1.800,00 EUR
+@@ con-en-varied | contract-renewals
+Subject: Your maintenance agreement is about to roll over
+Dear Ms Whitfield,
+The service agreement SA-203 for your lift installation expires on 28 February 2027. Unless you cancel in writing by 30 November, it continues automatically for a further twelve months at EUR 96.00 per month.
+Kind regards, Upright Lifts
+@@ con-de-varied | contract-renewals
+Ihr Wartungsvertrag WV-77 läuft aus
+Sehr geehrte Frau Lorenz,
+der Vertrag endet am 28.02.2027. Ohne Kündigung bis zum 30.11.2026 verlängert er sich automatisch um zwölf Monate. Die Laufzeit und der monatliche Preis von 96,00 EUR bleiben gleich.
+Aufzüge Steiger GmbH
+@@ clm-en-clean | claims
+Harbour Mutual Insurance
+Claim Report
+Claim number: CL-30021
+Policy number: HM-448102
+Claimant: Adele Fournier
+Date of loss: 28 November 2026
+Description of damage: Water damage in kitchen
+Estimated amount: EUR 3,400.00
+@@ clm-de-clean | claims
+Schadenmeldung
+Schadennummer: SCH-7712
+Versicherungsnummer: NW-882041
+Versicherungsnehmer: Tobias Rehm
+Schadendatum: 27.11.2026
+Schadenort: Regensburg
+Schadenhöhe: 1.250,00 EUR
+@@ clm-en-varied | claims
+First notice of loss
+Reported by phone on 30 Nov 2026, 09:14
+Insured: Omar Haddad, policy BL-10021
+On 29 November a delivery van reversed into the insured's parked car in Elm Road. Rear bumper and tail light broken. No injuries. Police ref 5512/26. Repair estimate attached: 1,120 GBP.
+@@ clm-de-messy | claims
+SCHADEN-NR.
+VERSICHERUNGSSCHEIN
+SCHADENTAG
+SCH-7790
+AL-3381
+30.11.2026
+NAME
+OBERHOFER
+HERGANG
+ROHRBRUCH IM KELLER
+GESCHÄTZTE SCHADENHÖHE
+2.800,00
+@@ hire-en-clean | new-hires
+New Hire Form
+Employee name: Priya Raman
+Start date: 4 January 2027
+Job title: Support Specialist
+Department: Customer Operations
+Manager: Nora Whitfield
+Work email: priya.raman@example.test
+@@ hire-de-clean | new-hires
+Personalbogen
+Name: Lena Hofstetter
+Eintrittsdatum: 01.01.2027
+Position: Sachbearbeiterin
+Abteilung: Buchhaltung
+Geburtsdatum: 14.05.1996
+Vorgesetzter: Jonas Vetter
+@@ hire-en-varied | new-hires
+Welcome aboard! Onboarding checklist for IT and Facilities
+Priya Raman joins Customer Operations on 4 January 2027 as Support Specialist, reporting to Nora Whitfield.
+[ ] Laptop ordered  [ ] Badge printed  [ ] Accounts created
+Contract type: permanent, 40 hours
+@@ hire-de-messy | new-hires
+EINTRITT
+ABTEILUNG
+STELLE
+01.01.2027
+BUCHHALTUNG
+SACHBEARBEITERIN
+NAME, VORNAME
+HOFSTETTER, LENA
+STEUER-ID
+00 000 000 000
+KRANKENKASSE
+MUSTERKASSE
+@@ rem-en-clean | payment-reminders
+Larch Office Supply Ltd
+Payment Reminder
+Invoice number: LO-20391
+Invoice date: 2 October 2026
+Original due date: 1 November 2026
+Amount outstanding: EUR 487.90
+Reminder fee: EUR 5.00
+New due date: 20 December 2026
+@@ rem-de-clean | payment-reminders
+Mahnung
+Rechnungsnummer: 2026-1044
+Rechnungsdatum: 01.10.2026
+Offener Betrag: 261,80 EUR
+Mahngebühr: 5,00 EUR
+Zahlbar bis: 18.12.2026
+@@ rem-en-varied | payment-reminders
+Second notice: overdue account
+Dear Accounts Payable,
+Our records show that invoice TC-98001 of 1 October for $180.00 has not been paid. It is now 41 days past due. Please settle the balance within 7 days to avoid interruption of service.
+Invoice number: TC-98001
+Amount due: $180.00
+Tidepool Cloud, Inc.
+@@ rem-de-varied | payment-reminders
+Freundliche Zahlungserinnerung
+Sehr geehrte Damen und Herren,
+sicher haben Sie übersehen, unsere Rechnung Nr. 4391 vom 02.10.2026 über 1.280,44 EUR zu begleichen. Bitte überweisen Sie den Betrag bis zum 17.12.2026.
+Malerbetrieb Huber
+@@ rem-de-formal | payment-reminders
+Kranz GmbH
+2. Mahnung
+Rechnung Nr. 2026-1044
+Rechnungsdatum 01.10.2026
+Rechnungsbetrag 261,80 EUR
+Mahnkosten 10,00 EUR
+Gesamtforderung 271,80 EUR
+Zahlungsziel 18.12.2026
+@@ rem-en-messy | payment-reminders
+OVERDUE
+INVOICE NO
+INVOICE DATE
+TOTAL
+OK-7702
+01/10/2026
+1,071.00
+DAYS OVERDUE
+41
+PLEASE PAY IMMEDIATELY
+OKAPI DESIGN
+@@ bank-en-clean | bank-statements
+Oakmoor Bank
+Bank Statement
+Account holder: Fernhill Studio
+Account number: 00123456
+Statement period: 1 to 30 November 2026
+Opening balance: EUR 8,210.00
+Closing balance: EUR 9,004.12
+Date        Description            Debit     Credit
+03/11/2026  Larch Office Supply    487.90
+@@ bank-de-clean | bank-statements
+Kontoauszug
+Kontoinhaber: Fernhill Studio
+IBAN: DE00 1234 5678 9012 3456 00
+Auszug Nr.: 11/2026
+Alter Kontostand: 8.210,00 EUR
+Neuer Kontostand: 9.004,12 EUR
+Buchungstag  Verwendungszweck  Betrag
+03.11.2026   Rechnung 2026-1188 Kranz  -261,80
+@@ bank-en-varied | bank-statements
+Oakmoor Bank     Your current account, November 2026
+Sort code 00-11-22     Account 00123456
+Balance brought forward 8,210.00
+03 Nov  DD  LARCH OFFICE SUPPLY INV LO-20391     487.90      7,722.10
+12 Nov  CR  OKAPI RETAIL GROUP                  1,282.02     9,004.12
+Balance carried forward 9,004.12
+@@ bank-de-messy | bank-statements
+KONTOSTAND ALT
+BUCHUNG
+WERT
+BETRAG EUR
+8.210,00 H
+03.11.
+03.11.
+261,80 S
+ÜBERWEISUNG KRANZ RECHNUNG 2026-1188
+PROVISION GUTSCHRIFT NORDWIND
+84,00 H
+KONTOSTAND NEU
+8.032,20 H
+@@ no-credit-en | none
+Larch Office Supply Ltd
+Credit Note
+Credit note number: CN-118
+Original invoice number: LO-20391
+Invoice date: 2 December 2026
+Net amount: EUR -100.00
+VAT 19%: EUR -19.00
+Total amount: EUR -119.00
+@@ no-credit-de | none
+Rechnungskorrektur (Stornorechnung)
+Rechnungsnummer: 2026-1188-S
+Rechnungsdatum: 10.12.2026
+Nettobetrag: -220,00 EUR
+MwSt. 19 %: -41,80 EUR
+Gesamtbetrag: -261,80 EUR
+Bezug: Rechnung 2026-1188
+@@ no-credit-en-late | none
+Okapi Design
+Invoice number: OK-7781-C
+Invoice date: 5 December 2026
+Amount: EUR -1,071.00
+This document cancels and credits our invoice OK-7781 in full. No payment is required.
+@@ no-quote-en | none
+Larch Office Supply Ltd
+Quotation
+Quote number: Q-771
+Valid until: 31 December 2026
+Net amount: EUR 1,560.00
+VAT 19%: EUR 296.40
+Total amount: EUR 1,856.40
+@@ no-quote-de | none
+Angebot
+Angebotsnummer: A-3320
+Datum: 02.12.2026
+Artikel: Monitorarm
+Menge: 6
+Einzelpreis: 79,00 EUR
+Gesamtpreis: 474,00 EUR
+Gültig bis: 31.12.2026
+@@ no-proforma-en | none
+Proforma Invoice
+Not a demand for payment
+Invoice number: PF-20
+Invoice date: 2 December 2026
+Net amount: EUR 900.00
+Total amount: EUR 1,071.00
+@@ no-nda-en | none
+Mutual Non-Disclosure Agreement
+This agreement is made on 1 December 2026 between Fernhill Studio and Okapi Design.
+Start date: 1 December 2026
+Term: 2 years. Either party may terminate with a notice period of 30 days.
+Confidential information means any information disclosed by either party.
+@@ no-brokercontract-en | none
+Broker Agreement
+between Harbour Mutual Insurance and Lindqvist & Partners
+1. The broker receives a commission of 12 % of the premium for each policy placed.
+2. Commission rate: as per Annex A
+3. The insurer provides a commission statement at the end of each month.
+Signed: 1 March 2026
+@@ no-newsletter-en | none
+The Ledger Weekly
+Five ways to speed up your invoice approvals
+Finance teams lose days chasing invoice numbers, due dates and totals. This week we look at payment reminders that work, purchase orders that match, and what a good bank statement import should do.
+Unsubscribe
+@@ no-newsletter-de | none
+Versicherungsmagazin Newsletter
+Provision unter Druck: Was Makler jetzt wissen müssen
+Die Provisionsabrechnung wird digital. Beitrag, Provision und Vertragsnummer sollen künftig in einem Format kommen.
+Abmelden
+@@ no-meeting-en | none
+Meeting notes, 8 December 2026
+Attendees: Nora, Jonas, Priya
+- Commission: Nordwind still pays late, Jonas to call them
+- Premium change for 2027 discussed
+- Invoice from Larch approved
+Next meeting: 15 December
+@@ no-meeting-de | none
+Protokoll Teamrunde 08.12.2026
+Teilnehmer: Eva, Jonas
+Provision: Nordwind zahlt zu spät
+Bestellung: Monitorarme sind unterwegs
+Vertrag: Kranz verlängern, ja oder nein?
+Nächster Termin: 15.12.2026
+@@ no-jobad-en | none
+We are hiring: Accounts Payable Clerk
+Department: Finance
+Start date: as soon as possible
+Job title: Accounts Payable Clerk
+You will process supplier invoices, match purchase orders and delivery notes, and post travel expenses.
+Apply by 10 January 2027
+@@ no-payslip-de | none
+Entgeltabrechnung November 2026
+Mitarbeiter: Jonas Vetter
+Personalnummer: 1120
+Abteilung: Buchhaltung
+Bruttobetrag: 3.900,00 EUR
+Nettobetrag: 2.480,15 EUR
+Auszahlungsbetrag: 2.480,15 EUR
+@@ no-recipe-en | none
+Tomato soup for six
+Ingredients: 1.5 kg tomatoes, 2 onions, 400 ml stock
+Total time: 50 minutes
+Serve with bread.
+@@ no-premiuminvoice-en | supplier-invoices
+Harbour Mutual Insurance
+Premium Invoice
+Invoice number: HM-P-9001
+Policy number: HM-448102
+Policyholder: Fernhill Studio
+Premium: EUR 1,240.00
+Due date: 1 January 2027
+Total amount: EUR 1,240.00
+@@ no-hotelinvoice-de | supplier-invoices
+Hotel Donaublick
+Rechnung
+Rechnungsnummer: 88120
+Rechnungsdatum: 26.11.2026
+Gast: Nora Whitfield
+Übernachtung: 2 x 156,00 EUR
+Anreise: 24.11.2026  Abreise: 26.11.2026
+Gesamtbetrag: 312,00 EUR
+@@ no-ordermail-en | none
+Order confirmation
+Thank you for your order! Order number: 771-002
+Order date: 2 December 2026
+Item: Wireless headphones
+Quantity: 1
+Total: EUR 79.00
+Your parcel will arrive Friday.
+@@ h-comm-en | commission-statements
+Cedar Assurance
+Statement of Commission
+Intermediary: Vale Brokers
+Month: October 2026
+Policies in force: 41
+Commission due: GBP 612.40
+@@ h-comm-de | commission-statements
+Rheintal Versicherung
+Provisionsabrechnung Oktober 2026
+Partnernummer 5512
+Summe Provision 612,40 EUR
+Auszahlungsbetrag 612,40 EUR
+@@ h-inv-en | supplier-invoices
+TAX INVOICE
+NUMBER
+DATE
+A-5510
+03/12/2026
+BALANCE DUE
+$75.00
+@@ h-inv-de | supplier-invoices
+Rechnung
+Belegnr. 7781 vom 03.12.2026
+Summe inkl. MwSt. 75,00 EUR
+@@ h-del-de | delivery-notes
+LIEFERSCHEIN
+NR.
+7731
+LIEFERDATUM
+08.12.2026
+STK
+4
+@@ h-trav-en | travel-expenses
+Travel Expenses
+Name: Omar Haddad
+Destination: Lisbon
+Grand total: EUR 611.00
+@@ h-po-de | purchase-orders
+Bestellung Nr. 8812
+Wir bestellen hiermit: 20 Stück Aktenordner
+Lieferanschrift: Lager Süd
+Gesamtbetrag: 44,00 EUR
+@@ h-con-en | contract-renewals
+Policy Renewal
+Your policy HM-1 renews on 1 March 2027
+Policy number: HM-1
+New premium: EUR 900.00
+@@ h-clm-de | claims
+SCHADENANZEIGE
+VERSICHERUNGSNEHMER
+HADDAD
+WAS IST PASSIERT
+GLASBRUCH
+@@ h-hire-de | new-hires
+Personalfragebogen
+Nachname: Raman
+Eintrittsdatum: 01.02.2027
+Steuerklasse: 1
+@@ h-rem-en | payment-reminders
+Final Reminder
+Invoice number: A-5400
+Invoice date: 3 October 2026
+Amount due: $75.00
+@@ h-bank-en | bank-statements
+Account Statement
+Date, Details, Out, In, Balance
+Closing balance: 77.10
+@@ h-no-article | none
+Bank statement imports: what can go wrong
+Account numbers get cut off and balances do not match.
+Closing balance: the number to check first
+@@ h-no-policy | none
+Travel Expenses Policy
+Hotel up to EUR 150 per night. Report expenses within 30 days.
+Total: no more than EUR 1,000 per trip
+@@ h-no-training | none
+Schulung: Rechnung richtig prüfen
+Rechnungsnummer: muss fortlaufend sein
+Rechnungsdatum: muss vorhanden sein
+@@ h-no-storno | none
+Stornorechnung
+Rechnungsnummer: S-12
+Rechnungsdatum: 03.12.2026
+Gesamtbetrag: 75,00 EUR
+@@ h-no-remit | none
+Remittance Advice
+We have paid the following invoice
+Invoice number: A-5510
+Amount: EUR 75.00
+Payment date: 9 December 2026
+@@ h-no-form | none
+Expense report template
+Instructions for managers
+Employee: fill in the full name

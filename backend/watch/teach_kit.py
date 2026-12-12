@@ -100,7 +100,7 @@ def plan(files, case, root):
         raise ValueError("Some fields are empty. No changes made.")
     signals = ["Exact example files", "All required fields present"]
     result = {"kind": case, "rows": rows, "items": labels, "destination": DEST[case],
-              "confidence": {"percent": 100, "executionMode": "instant_api" if case != 3 else "local_form",
+              "confidence": {"label": "Bundled example · exact files", "executionMode": "instant_api" if case != 3 else "local_form",
                              "matchedSignals": signals}}
     result["digest"] = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
     return result

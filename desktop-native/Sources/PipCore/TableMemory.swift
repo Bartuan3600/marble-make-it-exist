@@ -58,17 +58,22 @@ public extension AmountLimit {
 }
 
 public extension TablePreview {
-    /// "INV-206 left for you: over €1,000." nil: no rule kept anything out.
+    /// "INV-206 left for you: over €1,000." or "COM-1102 differs in the log, left for you."
+    /// nil: nothing was kept out.
     var leftOutLine: String? {
         guard !leftOut.isEmpty else { return nil }
         func names(_ items: [LeftOut]) -> String {
             items.count <= 3 ? items.map(\.caseID).joined(separator: ", ") : "\(items.count) rows"
         }
         var parts: [String] = []
+        let differing = leftOut.filter(\.differs)
+        if !differing.isEmpty {
+            parts.append("\(names(differing)) \(differing.count == 1 ? "differs" : "differ") in the log, left for you.")
+        }
         for name in leftOut.compactMap(\.name).reduce(into: [String](), { if !$0.contains($1) { $0.append($1) } }) {
             parts.append("\(names(leftOut.filter { $0.name == name })) left for you: \(name).")
         }
-        let over = leftOut.filter { $0.name == nil && !$0.unclear }, unclear = leftOut.filter { $0.name == nil && $0.unclear }
+        let over = leftOut.filter { $0.name == nil && !$0.unclear && !$0.differs }, unclear = leftOut.filter { $0.name == nil && $0.unclear }
         if !over.isEmpty, let limit { parts.append("\(names(over)) left for you: over \(limit.label).") }
         if !unclear.isEmpty { parts.append("\(names(unclear)) left for you: couldn’t compare the amount.") }
         return parts.isEmpty ? nil : parts.joined(separator: " ")

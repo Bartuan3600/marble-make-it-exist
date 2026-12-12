@@ -35,6 +35,10 @@ final class KnownWork {
     private var told: String?
     /// What the person told Eti to do. It is offered also when Eti offered it before and got a no.
     private(set) var wanted: SpokenWork?
+    private var nudges = NudgeBook()
+    private var nudge: Nudge?
+    /// The last look without a table in front, so that a PDF is not matched again every second.
+    private var glanced: (what: [ActivitySignal.What], seen: Recognition)?
 
     init(trail: ActivityTrail, limit: @escaping @Sendable () -> AmountLimit?, names: @escaping @Sendable () -> [String]) {
         self.trail = trail
@@ -54,6 +58,32 @@ final class KnownWork {
         batches = [:]
         told = nil
         wanted = nil
+        nudge = nil       // what was said stays said
+        glanced = nil
+    }
+
+    /// One quiet line about what Eti noticed and cannot do, once. nil: nothing to say, or not now.
+    /// Call it once for every look. `free`: nothing is on the pill and the person is not typing.
+    func line(free: Bool) -> Nudge? { nudges.next(nudge, free: free) }
+
+    /// The table app is not in front: only the open document is looked at, and there is nothing to offer.
+    func glance() async {
+        let now = Date()
+        let signals = trail.log.recent().filter { if case .window = $0.what { false } else { true } }
+        guard let document = Nudge.document(in: signals), now.timeIntervalSince(document.at) < 5 else {
+            nudge = nil
+            return
+        }
+        let what = signals.map(\.what)
+        let seen: Recognition
+        if let glanced, glanced.what == what {
+            seen = glanced.seen
+        } else {
+            seen = await Task.detached { ProcessMatcher.recognise(signals, now: now) }.value
+            glanced = (what, seen)
+            tell(seen)
+        }
+        nudge = Nudge(seen, in: signals, tables: [])
     }
 
     /// What the last minute looks like, with the open tables. nil: unknown work, or nothing Eti can finish here.
@@ -65,6 +95,7 @@ final class KnownWork {
             wanted.map { ProcessMatcher.recognise(signals, for: $0, now: Date()) } ?? ProcessMatcher.recognise(signals, now: Date())
         }.value
         tell(seen)
+        nudge = Nudge(seen, in: signals, tables: tables.map { ($0.name, $0.headers) })
         guard case .known(let match) = seen, match.process.canFinish, let document = match.document,
               let columns = match.columns, let key = match.process.key,
               let target = tables.first(where: { $0.headers == columns.map(\.destination) }) else { return nil }
@@ -133,10 +164,13 @@ final class SteadyDocuments: TableReader, @unchecked Sendable {
 
 extension PlanLook {
     /// The plan before the yes.
-    init(_ work: KnownWork.Current, rows: Int, table: String) {
+    init(_ work: KnownWork.Current, review: TablePreview) {
+        let rows = review.rows.count
         let count = work.documents.reading().rows.count
         self.init(process: work.match.process, reasons: work.match.reasons + work.documents.leftOut.prefix(1))
-        set(.readDocuments, .pending, detail: "\(count) PDF\(count == 1 ? "" : "s")")
+        // The files were read on this Mac to make the offer. The yes is for the steps after that.
+        set(.readDocuments, .done, detail: "\(count) PDF\(count == 1 ? "" : "s"), already read")
         set(.fillTable, .pending, detail: rows == 1 ? "1 row" : "\(rows) rows")
+        leftOut = review.leftOutLine
     }
 }

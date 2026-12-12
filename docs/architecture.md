@@ -1,6 +1,6 @@
 # How Eti decides · architecture
 
-**Rules first, a model only for what the rules cannot read, code before every write, and a person before every action.**
+**Rules first, a model only for what the rules cannot read, code before every write, and a person before every write.**
 
 ```mermaid
 flowchart LR
@@ -53,6 +53,10 @@ Measured on one M4 Mac and one network on 12 December 2026, a handful of calls e
 | pick one listed control that replaces a renamed one | decide which controls are listed: never one that sends, pays or deletes |
 | map a correction to one allowed change | check it, then ask for a fresh yes |
 
+The controls that send, pay or delete come from a fixed list of English and German words
+([safety.py](../backend/executor/safety.py)). A button in another language, or with a word that isn't on the list, is not
+filtered out. The person still confirms the new name before anything is clicked.
+
 When they disagree:
 
 | Rules | Model | Result |
@@ -65,15 +69,33 @@ When they disagree:
 | any | slow, offline, refused, wrong shape | the rules alone |
 
 A "Maybe" offer is checked again at your yes. If the mail changed, names a second day or the day does not fit, nothing is saved.
+This check is code, but it repeats the same date rules. It can tell that the mail names one day and that the follow-up
+fits it. It cannot tell a payment date from another date, such as a meeting.
 
 ## What leaves the Mac
 
 Nothing, until you add your own key in Settings and turn on **Ask OpenAI when unsure**.
 
-- Then: the latest reply in question, the rows you want changed, or the button names of a replay. [policy.py](../backend/llm/policy.py) lists it per job.
-- Never: field values of a replay, other cases from the session, passwords. Card, account and key-like numbers are masked. Requests to the Responses API set `store: false`. OpenAI may still keep abuse logs.
-- The key is in the Keychain and goes to one child process, the local API. The watcher and the replay helper ask that API over loopback. Other programs running as the same user could still reach it, so this limits exposure and is not a sandbox.
-- The call log keeps job, model, time, tokens and outcome. No text.
+- **For a mail:** Eti reads up to 4,000 characters of the matched window and cuts them to the latest reply: text
+  marked with `>`, "On … wrote:", "Am … schrieb …:" or an Outlook header block is left out. That text goes out with the case ID, the window's case title and the dates and amounts code read from it. If the cut fails to find
+  where the reply ends, older text can be in it.
+- **For a change to a table or a replay:** what you said and the rows under review, or the app, the window title and the
+  names of its controls. [policy.py](../backend/llm/policy.py) lists it per job.
+- **Masked first:** card-like numbers (13 to 19 digits), IBANs and common key formats. **Not masked:** names, mail addresses
+  and short account numbers.
+- **Not part of any request:** the field values of a replay, and notes about other cases from the session.
+- **Storage at OpenAI:** requests to the Responses API set `store: false`. The Decisions API, which reads unclear mails,
+  gets no such setting from us. OpenAI may keep abuse logs for both.
+- **The key** is in the Keychain. While the app runs it is also an environment variable of one child process, the local
+  API. Programs running as the same user can read it there. This limits exposure and is not a sandbox. The watcher and the replay helper ask the API and never get the key.
+- **On this Mac:** Eti's helpers talk over 127.0.0.1, never through a proxy. The app makes a new token at each launch, and the
+  local API and the offer feed refuse requests without it. Only the health check is open. The model is switched in
+  Settings, not over HTTP.
+- **Your drafts:** Eti does not read ahead while the cursor is in a text field. An offer check after a pause can still
+  include text you are writing in that window.
+- **Reused answers:** a successful answer for the same mail text is reused for ten minutes, then asked again.
+- **The call log** keeps job, model, time, tokens and outcome, no text. It stays in the local API's memory. The app exports no
+  model calls to Langfuse. The evaluation in [when-to-speak.md](langfuse-reference/when-to-speak.md) does that separately.
 
 ## Why not a local model?
 
@@ -83,7 +105,13 @@ The gateway still speaks to any OpenAI-compatible server on this Mac (`PIP_LLM_M
 
 ## What is scripted
 
-Anything started with a `--demo-*` flag, the preview runs in Teach Eti and the practice website. They carry a label and never call a model. Everything else acts on the real app or file.
+Anything started with a `--demo-*` flag, the preview runs in Teach Eti and the practice website. None of them calls a
+model. The pill itself shows no demo tag. The window says that a run is a demo, and Teach Eti marks its previews
+"Sample". `--demo-table` is in between: the real table code works on made-up tables in memory.
+
+The bundled examples in Teach Eti accept only the unchanged files from `demo-kit/`. They write real new copies and real
+Reminders, but the expense example fills Eti's own local page, not someone else's portal. Everything else acts on
+the real app or file.
 
 ## Where it is
 
