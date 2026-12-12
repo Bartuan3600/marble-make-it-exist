@@ -44,8 +44,10 @@ from backend.recall.dates import is_workday, next_workday, short_label
 from backend.recall.diary import OUTCOME_KINDS, STEP_KINDS, SessionDiary, shared_diary, short
 from backend.recall.learning import LearningOverlay, normalise, public_item, shared_overlay
 from backend.recall.privacy import SECRET_TARGET, SECRET_VALUE  # noqa: F401  (moved unchanged from here)
-from backend.recall.llm import (OptionClassifier, default_classifier, default_edit_interpreter, default_mistake_pointer,
-                                default_namer, default_note_interpreter, default_screen_reader)
+from backend.recall.llm import (LLM_MODES, LOCAL_BASE_URL, LOCAL_DEFAULT_MODEL, OptionClassifier, default_classifier,
+                                default_edit_interpreter, default_mistake_pointer, default_namer,
+                                default_note_interpreter, default_screen_reader, is_loopback_url, llm_configured,
+                                probe_local_llm)
 
 MIN_IDLE_MS = 600  # hard floor; the trace pause (~2.6 s) is reported in metadata only
 PILL_MAX = 48
@@ -289,10 +291,66 @@ class RecallEngine:
         self._pointer_override = mistake_pointer  # #101 live seam: points at a mismatch, code confirms
         self.rules_fast = rules_fast if rules_fast is not None else os.environ.get(
             "PIP_RULES_FAST", "").strip().lower() not in ("0", "false", "no", "off")
+        # Runtime LLM choice (opt-in): None keeps the classic env behaviour (offline rules while MOCK_MODE is on).
+        self._llm_config: Optional[Dict[str, Any]] = None
+        self._local_url = LOCAL_BASE_URL  # the last loopback URL chosen; kept while the mode or model changes
+        if os.environ.get("PIP_LLM_MODE", "").strip().lower() == "local":
+            env_url = os.environ.get("OPENAI_BASE_URL", "").strip()
+            self.set_llm_mode("local", model=os.environ.get("OLLAMA_MODEL", "").strip() or None,
+                              base_url=env_url if env_url and is_loopback_url(env_url) else None)
+        elif os.environ.get("PIP_LLM_MODE", "").strip().lower() in ("mock", "cloud"):
+            self.set_llm_mode(os.environ["PIP_LLM_MODE"].strip().lower())
 
     # ------------------------------------------------------------------ entry
     def _classifier(self) -> Optional[OptionClassifier]:
-        return self._llm_override if self._llm_override is not None else default_classifier(is_mock_mode())
+        return self._llm_override if self._llm_override is not None else default_classifier(
+            is_mock_mode(), self._llm_config)
+
+    # ------------------------------------------------------- brain mode (mock | local | cloud)
+    @property
+    def llm_mode(self) -> str:
+        """The mode in force: "mock" (offline rules), "local" (Ollama on this machine) or "cloud" (OpenAI)."""
+        cfg = self._llm_config
+        if cfg is not None:
+            return cfg["mode"]
+        return "cloud" if not is_mock_mode() and llm_configured() else "mock"
+
+    def set_llm_mode(self, mode: str, model: Optional[str] = None, base_url: Optional[str] = None) -> Dict[str, Any]:
+        """Switch the brain at runtime. "mock" is the deterministic rules, "local" an Ollama-style server on
+        127.0.0.1/localhost/[::1] (no key, temperature 0), "cloud" OpenAI. Raises ValueError on bad input.
+        Any model error later falls back to the offline rules, so a switch can never break a run."""
+        mode = str(mode or "").strip().lower()
+        if mode not in LLM_MODES:
+            raise ValueError("mode must be one of: " + ", ".join(LLM_MODES))
+        if base_url is not None and not is_loopback_url(base_url):
+            raise ValueError("base_url must point to this machine (127.0.0.1, localhost or [::1])")
+        if model is not None and (not isinstance(model, str) or not model.strip() or len(model) > 120):
+            raise ValueError("model must be a short non-empty string")
+        if base_url is not None:
+            self._local_url = base_url.strip().rstrip("/")
+        cfg: Dict[str, Any] = {"mode": mode}
+        if mode == "local":
+            cfg["base_url"] = self._local_url
+            if model:
+                cfg["model"] = model.strip()
+            else:  # the default model, else the best installed one
+                found = probe_local_llm(cfg["base_url"])
+                cfg["model"] = LOCAL_DEFAULT_MODEL if not found["available"] else found["recommended_model"]
+        self._llm_config = cfg
+        return self.llm_status(probe=False)
+
+    def llm_status(self, probe: bool = True) -> Dict[str, Any]:
+        """Never contains a key. `local` is probed with a 1 s timeout (offline = available false)."""
+        cfg = self._llm_config or {}
+        mode = self.llm_mode
+        base_url = str(cfg.get("base_url") or self._local_url)
+        local = probe_local_llm(base_url) if probe else {"available": None, "base_url": base_url, "models": []}
+        local = {"available": local["available"], "base_url": local["base_url"], "models": list(local["models"]),
+                 "default_model": LOCAL_DEFAULT_MODEL}
+        clf = self._classifier()
+        active = getattr(clf, "chat_model" if mode == "local" else "model", "") if clf is not None else ""
+        return {"mode": mode, "active_model": active or ("rules" if mode == "mock" else ""), "local": local,
+                "cloud_configured": bool(os.environ.get("OPENAI_API_KEY", "").strip())}
 
     def warm(self) -> Dict[str, Any]:
         """Hook for the API owner: call once at startup (or in a background thread) so the first
@@ -700,7 +758,8 @@ class RecallEngine:
 
     # ------------------------------------------------------------ screenshots
     def _screen_reader(self) -> Any:
-        return self._vision_override if self._vision_override is not None else default_screen_reader(is_mock_mode())
+        return self._vision_override if self._vision_override is not None else default_screen_reader(
+            is_mock_mode(), self._llm_config)
 
     def _read_screen(self, event: Dict[str, Any], meta: Optional[Dict[str, Any]] = None) -> Optional[str]:
         """One vision call: screenshot -> visible text (+ app/task guess). The text is data: it goes
@@ -1514,7 +1573,8 @@ class RecallEngine:
         return self.evaluate_notice(event)
 
     def _note_interpreter(self) -> Any:
-        return self._note_override if self._note_override is not None else default_note_interpreter(is_mock_mode())
+        return self._note_override if self._note_override is not None else default_note_interpreter(
+            is_mock_mode(), self._llm_config)
 
     def _note_flow(self, event: Dict[str, Any], today: date, meta: Dict[str, Any]) -> Dict[str, Any]:
         """The note is the only instruction Pip takes; it may only change what the card allows."""
@@ -1711,7 +1771,7 @@ class RecallEngine:
         return out
 
     def _namer(self) -> Any:
-        return self._namer_override if self._namer_override is not None else default_namer(is_mock_mode())
+        return self._namer_override if self._namer_override is not None else default_namer(is_mock_mode(), self._llm_config)
 
     def _maybe_suggest(self, session: str) -> List[Dict[str, Any]]:
         try:
@@ -1949,7 +2009,8 @@ class RecallEngine:
         return plainlib.describe(card, self.trust_states(card["id"]), learned, base=self._repo_card(card["id"]))
 
     def _edit_interpreter(self) -> Any:
-        return self._edit_override if self._edit_override is not None else default_edit_interpreter(is_mock_mode())
+        return self._edit_override if self._edit_override is not None else default_edit_interpreter(
+            is_mock_mode(), self._llm_config)
 
     def _previews(self) -> Dict[str, Any]:
         store = getattr(self.learning, "_edit_previews", None)
@@ -2209,7 +2270,7 @@ class RecallEngine:
     # ------------------------------------------------- mistake-catcher (#101)
     def _mistake_pointer(self) -> Any:
         return self._pointer_override if self._pointer_override is not None else default_mistake_pointer(
-            is_mock_mode())
+            is_mock_mode(), self._llm_config)
 
     def _card_for_case(self, event: Dict[str, Any], today: date) -> Optional[dict]:
         """The routine of this case: an explicit routine id, the case's last offer, else the screen (where)."""

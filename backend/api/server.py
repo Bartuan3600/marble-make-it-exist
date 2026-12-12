@@ -14,10 +14,14 @@ from backend.api.events import learned_items, observe, routine_cards, valid_outc
 from backend.executor.desk import UPSTREAM, purchase_html
 from backend.executor.runner import ExecutorRunner, is_mock_mode
 from backend.recall.engine import RecallEngine
+from backend.recall.llm import LLM_MODES
 from backend.store.playbooks import PlaybookStore
 from backend.telemetry.langfuse_client import TelemetryClient
 
 ROOT = Path(__file__).resolve().parents[2]
+# The brain switch answers under both prefixes: /v1/llm/* as asked and /api/v1/llm/* like every other route.
+LLM_STATUS_PATHS = {"/v1/llm/status", "/api/v1/llm/status"}
+LLM_MODE_PATHS = {"/v1/llm/mode", "/api/v1/llm/mode"}
 ASSETS = {
     "/app/demo.html",
     "/app/demo.css",
@@ -130,11 +134,27 @@ class PipApp:
         self.recall.warm()
         self.executor = ExecutorRunner(self.telemetry, self.recall)
 
+    def set_llm_mode(self, body):
+        """Brain switch for the practice desk: mock | local | cloud. Local URLs must be on this machine."""
+        mode, model, base_url = body.get("mode"), body.get("model"), body.get("base_url")
+        if not isinstance(mode, str) or mode.strip().lower() not in LLM_MODES:
+            return 400, {"error": "mode must be mock, local or cloud."}
+        for name, value in (("model", model), ("base_url", base_url)):
+            if value is not None and not isinstance(value, str):
+                return 400, {"error": name + " must be a string."}
+        try:
+            self.recall.set_llm_mode(mode, model=model, base_url=base_url)
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
+        return 200, self.recall.llm_status()
+
     def handle(self, method, path, payload=None):
         body = {} if payload is None else payload
         if not isinstance(body, dict):
             return 400, {"error": "Expected a JSON object."}
         if method == "GET":
+            if path in LLM_STATUS_PATHS:
+                return 200, self.recall.llm_status()
             if path == "/api/v1/health":
                 caps = self.executor.capabilities()
                 return 200, {
@@ -156,6 +176,8 @@ class PipApp:
                 run = self.executor.get_run(path.split("/")[-1])
                 return (200, run) if run else (404, {"error": "Unknown run."})
         if method == "POST":
+            if path in LLM_MODE_PATHS:
+                return self.set_llm_mode(body)
             if path == "/api/v1/observe":
                 return observe(self.recall, body)
             if path == "/api/v1/outcome":

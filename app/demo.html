@@ -41,6 +41,25 @@
         <button id="view" hidden>View last screen ↗</button>
         <button id="restart">Restart practice</button>
       </div>
+      <details id="brain">
+        <summary>Brain <b id="brain-now">Offline rules</b></summary>
+        <div class="brain-body">
+          <label for="llm-mode">Mode</label>
+          <select id="llm-mode" disabled>
+            <option value="mock">Offline rules</option>
+            <option value="local">Local LLM (Ollama)</option>
+            <option value="cloud">Cloud OpenAI</option>
+          </select>
+          <div id="llm-local" hidden>
+            <label for="llm-model">Local model</label>
+            <div class="brain-row">
+              <select id="llm-model"><option value="qwen2.5:7b">qwen2.5:7b</option></select>
+              <button id="llm-refresh" type="button" aria-label="Check Ollama again" title="Check Ollama again">↻</button>
+            </div>
+          </div>
+          <p id="llm-status" class="fine" role="status">Deterministic rules, nothing leaves this computer.</p>
+        </div>
+      </details>
       <p class="fine" id="privacy">Use fictional data only. No real email is sent.</p>
     </aside>
   </main>
