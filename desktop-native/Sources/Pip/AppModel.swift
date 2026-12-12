@@ -178,7 +178,9 @@ final class AppModel {
     private init() {
         let defaults = UserDefaults.standard
         defaults.register(defaults: ["watching": true, "watchedApps": BackendPlan.defaultApps,
-                                     VoiceSetting.listenAfterOffersKey: false])
+                                     // Hackathon build: voice is on until the person turns it off in Settings.
+                                     // macOS still asks for the microphone itself on first use.
+                                     VoiceSetting.listenAfterOffersKey: true, "etiVoiceConsent": true])
         // A demo flag skips the first-start screen (and does not mark it as read): the demo must play.
         let demoFlag = CommandLine.arguments.contains { $0.hasPrefix("--demo-") }
         let welcomed = defaults.bool(forKey: Self.welcomedKey) || demoFlag
