@@ -53,9 +53,9 @@ struct PillLook: Equatable {
         demo = face.demo
         let routine = face.routine.map(RoutineLook.init)
         why = face.why.map { card in
-            // The engine names the destination with the document's full path. Show its name only.
+            // The engine names the destination with the document's full path. Show the short place only.
             let what = face.routine.map { card.what.replacingOccurrences(of: $0.destination,
-                                                                          with: RoutineLook.place($0.destination)) }
+                                                                          with: TableSpot($0.destination).short) }
             return WhyLook(what: what ?? card.what, reason: card.reason, source: card.source)
         }
         clickAccepts = face.clickAccepts
@@ -174,23 +174,71 @@ struct RoutineLook: Equatable {
 
 extension RoutineLook {
     /// The engine's review as the card draws it. Nothing is copied that the face does not carry.
+    /// The destination is one short line ("Numbers · Desk"); the cells come with the details.
     init(_ face: RoutineFace) {
-        self.init(destination: "Numbers · " + Self.place(face.destination),
-                  destinationDetail: face.destinationDetail,
-                  items: face.items.map { Item(id: $0.id, label: $0.label, detail: $0.detail, state: $0.state) },
+        self.init(destination: TableSpot(face.destination).short,
+                  destinationDetail: TableSpot.span(face.items.map(\.range)),
+                  items: face.items.map { Item(id: $0.id, label: $0.shortName, detail: $0.detail, state: $0.state) },
                   remainingCount: face.remainingCount, learnedFrom: face.learnedFrom,
                   verifiedRunCount: face.verifiedRunCount, verifiedCount: face.verifiedCount,
                   elapsedMS: face.elapsedMS)
     }
+}
 
-    /// "/path/Workshop.numbers › Workshop › Desk" → "Workshop › Workshop › Desk". The path stays off screen.
-    static func place(_ destination: String) -> String {
-        var parts = destination.components(separatedBy: " › ")
-        if let first = parts.first, first.hasPrefix("/") {
-            parts[0] = URL(fileURLWithPath: first).deletingPathExtension().lastPathComponent
+/// Where a table run goes, read from the engine's destination "document › sheet › table".
+/// The document is a full file path there. Only its name is ever shown; the path stays off screen.
+struct TableSpot: Equatable {
+    /// The document on disk, when the engine named one by its path.
+    var file: URL?
+    var document: String
+    var sheet: String
+    var table: String
+
+    init(_ destination: String) {
+        let parts = destination.components(separatedBy: " › ")
+        let first = parts.first ?? ""
+        if first.hasPrefix("/") {
+            let url = URL(fileURLWithPath: first)
+            file = url
+            document = url.deletingPathExtension().lastPathComponent
+        } else {
+            document = first
         }
-        return parts.joined(separator: " › ")
+        sheet = parts.count > 2 ? parts[1] : ""
+        table = parts.count > 1 ? parts[parts.count - 1] : ""
     }
+
+    /// The place's own name: the table, or the document when the engine names no table.
+    var name: String { table.isEmpty ? document : table }
+    /// One short line for the card and VoiceOver, e.g. "Numbers · Desk".
+    var short: String { "Numbers · " + name }
+
+    /// "A3:C3", "A4:C4", "A5:C5" → "A3:C5". Rows that do not follow each other stay a list.
+    static func span(_ ranges: [String]) -> String {
+        func cell(_ text: Substring) -> (column: String, row: Int)? {
+            let column = text.prefix(while: \.isLetter)
+            guard !column.isEmpty, let row = Int(text.dropFirst(column.count)) else { return nil }
+            return (String(column), row)
+        }
+        let rows = ranges.compactMap { range -> (from: String, to: String, row: Int)? in
+            let ends = range.split(separator: ":")
+            guard ends.count == 2, let a = cell(ends[0]), let b = cell(ends[1]), a.row == b.row else { return nil }
+            return (a.column, b.column, a.row)
+        }
+        guard rows.count == ranges.count, rows.count > 1, let first = rows.first, let last = rows.last,
+              rows.allSatisfy({ $0.from == first.from && $0.to == first.to }),
+              zip(rows, rows.dropFirst()).allSatisfy({ $1.row == $0.row + 1 }) else {
+            return ranges.joined(separator: ", ")
+        }
+        return "\(first.from)\(first.row):\(last.to)\(last.row)"
+    }
+}
+
+extension TablePreview.Row {
+    /// The first value that is not the key itself, e.g. "Reed" beside "J24".
+    var firstValue: String? { values.first { !$0.isEmpty && $0 != caseID } }
+    /// What the card and the window call the row: its key and its first value, "J24 Reed".
+    var shortName: String { [caseID, firstValue ?? ""].filter { !$0.isEmpty }.joined(separator: " ") }
 }
 
 /// PREVIEW copy of the planned voice fields of `PillFace`: is the microphone on, how loud is it,
@@ -247,7 +295,7 @@ enum TalkEvent: Equatable {
 /// opened and the pill has no mic chip (`micAvailable` false). UI only for now: the demo reads it.
 enum VoiceSetting {
     static let listenAfterOffersKey = "listenAfterOffers"
-    /// PREVIEW: no real microphone is connected yet, and Settings says so. Set to false (or delete)
-    /// when the backend listens for real.
-    static let previewOnly = true
+    /// true while no real microphone is connected: Settings then says so. The table review and the
+    /// reminder offer listen for real now (PipCore's OfferInput on MacVoice).
+    static let previewOnly = false
 }

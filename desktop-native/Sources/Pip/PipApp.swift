@@ -14,6 +14,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             source.resume()
             signals.append(source)
         }
+        // Run without the bundle (swift run), the Dock shows the same icon build.sh puts into Etc.app.
+        if Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") == nil, let icon = DogImage.appIcon(pixels: 512) {
+            NSApp.applicationIconImage = NSImage(data: icon)
+        }
         AppModel.shared.start()
     }
 
@@ -42,10 +46,12 @@ struct PipApp: App {
     var body: some Scene {
         Window("Etc.", id: "main") {
             MainWindow(model: AppModel.shared)
-                .tint(Theme.honey)   // the window's accent colour
+                .tint(Theme.honey)               // the window's accent colour
+                .preferredColorScheme(.light)    // the surface is always cream with ink text
         }
-        .defaultSize(width: 900, height: 600)
-        .windowToolbarStyle(.unified(showsTitle: false))
+        .defaultSize(width: 460, height: 560)
+        .windowResizability(.contentSize)        // 460 to 560 wide; a wider frame from an older build shrinks
+        .windowStyle(.hiddenTitleBar)
 
         MenuBarExtra {
             MenuBarMenu(model: AppModel.shared)
@@ -76,6 +82,11 @@ struct MenuBarMenu: View {
         }
         Divider()
         Button("Open Etc.") {
+            openWindow(id: "main")
+            NSApp.activate()
+        }
+        Button("Settings…") {
+            model.tab = .settings
             openWindow(id: "main")
             NSApp.activate()
         }

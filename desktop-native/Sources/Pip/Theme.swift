@@ -32,6 +32,18 @@ enum Theme {
     /// Small or waiting text. Still 5:1 on the white surface.
     static let quietInk = ink.opacity(0.72)
 
+    // MARK: Window: cream surface, ink text, three text sizes
+
+    /// A step Eti has not reached, an empty mark.
+    static let line = rgb(0xE9E3D2)
+    /// Quiet buttons, key chips, cards, the row under the pointer. No outline anywhere.
+    static let tint = ink.opacity(0.06)
+
+    /// The window's only three text sizes: 22, 13.5 and 11.5.
+    static let title = Font.system(size: 22, weight: .bold)
+    static func body(_ weight: Font.Weight = .regular) -> Font { .system(size: 13.5, weight: weight) }
+    static func small(_ weight: Font.Weight = .regular) -> Font { .system(size: 11.5, weight: weight) }
+
     // MARK: Motion
 
     /// --pip-spring in pip.css: the 0.55 s peek with a small overshoot.

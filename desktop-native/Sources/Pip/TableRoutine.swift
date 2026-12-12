@@ -32,7 +32,21 @@ final class TableRoutine {
 
     private(set) var stage = Stage.off
     private(set) var batch: TableBatch?
-    private var run: TableRun?
+    private var run: TableRun? {
+        // The window's copy follows every step of the run on the pill.
+        didSet { if let run, let batch { latest = Latest(run: run, batch: batch) } }
+    }
+    /// The newest run for the window. It stays after the pill left, with the batch that made it:
+    /// that batch still holds the run, so Undo keeps working from the window.
+    struct Latest {
+        var run: TableRun
+        let batch: TableBatch
+        /// Undo removed the verified rows.
+        var undone = false
+        /// The closing line of an Undo that left something to look at.
+        var note: String?
+    }
+    private(set) var latest: Latest?
     private var note: PillLook?
     private var whyPinned = false
     private var hovering = false
@@ -42,9 +56,10 @@ final class TableRoutine {
     /// Counts up whenever a new step begins; a sleeping older timer then does nothing.
     private var token = 0
 
-    /// PipCore's voice input for the review on the pill (`OfferInput` on `MacVoice`). It never
-    /// asks for permission: without microphone and speech access it reports no mic, and the pill
-    /// shows no mic chip. A spoken yes only asks for the key or a click; it never approves.
+    /// PipCore's voice input for the review on the pill (`OfferInput` on `MacVoice`). The first
+    /// review with "Listen after offers" on lets macOS ask for the microphone and speech recognition;
+    /// without them there is no mic chip and only the keys work. A plain spoken yes takes the yes
+    /// key's path (`accept`) for the review it was said to; a plain no is the wave-off key.
     var input: OfferInput? {
         didSet {
             input?.onStatus = { [weak self] status in self?.heard(status) }
@@ -53,7 +68,7 @@ final class TableRoutine {
     }
     private var voice: VoiceFace?
     /// What Eti made of the last words, shown until the mic opens again.
-    private var understood: (intent: VoiceFace.Intent, line: String?)?
+    private var understood: (VoiceFace.Intent, String?)?
 
     static let resultSeconds = PillMachine.doneSeconds
     static let noteSeconds = PillMachine.shortSeconds
@@ -158,6 +173,7 @@ final class TableRoutine {
                 guard self.stage == .review, self.run?.id == id else { return }
                 guard let dismissed else { return self.leave(finished: false) }
                 self.wavedOff = true
+                self.latest = nil            // nothing was written and nothing is asked: no run to show
                 self.show(note: PillLook(dismissed.face))
             }
         case .working:
@@ -195,12 +211,14 @@ final class TableRoutine {
     func undo() {
         guard stage == .result, let batch, let done = run, done.face.accessory == .undo else { return }
         stage = .undoing
+        latest?.note = nil
         step()
         publish()
         Task {
             await Self.bringNumbersFront()
             let outcome = await batch.undo(done.id)
             guard self.stage == .undoing else { return }
+            self.tell(outcome, about: done)
             switch outcome {
             case .removed:
                 // The engine removes verified rows only. A row that failed its check may still be in
@@ -219,6 +237,35 @@ final class TableRoutine {
         }
     }
 
+    /// Undo from the window. It also works after the pill left: the run goes back on the pill as
+    /// its result, and from there it is the same Undo, with the same checks by the engine.
+    func undoLatest() {
+        guard let latest, !latest.undone else { return }
+        if stage == .off {
+            guard mayShow() else { return }
+            batch = latest.batch
+            run = latest.run
+            stage = .result
+        }
+        guard run?.id == latest.run.id else { return }
+        undo()
+    }
+
+    /// What the window keeps of an Undo's outcome.
+    private func tell(_ outcome: TableUndo, about done: TableRun) {
+        guard latest?.run.id == done.id else { return }
+        switch outcome {
+        case .removed:
+            latest?.undone = true
+            let unchecked = done.preview.rows.filter { $0.state == .failed || $0.state == .written }.map(\.range)
+            latest?.note = unchecked.isEmpty ? nil : "Look at \(unchecked.joined(separator: ", "))."
+        case .refused:
+            latest?.note = "A row was changed, so I left them."
+        case .unverified:
+            latest?.note = "Couldn't check the undo. Look at the table."
+        }
+    }
+
     // MARK: Voice
 
     /// The talk chip or the talk key.
@@ -232,26 +279,21 @@ final class TableRoutine {
     }
 
     private func heard(_ status: OfferInput.Status) {
-        guard stage == .review, status.micAvailable || status.state != .idle else {
+        guard stage == .review, let face = Understood.voice(status, understood) else {
             if voice != nil { voice = nil; publish() }
             return
         }
         if status.listening { understood = nil }
-        var face = VoiceFace(listening: status.listening, level: status.level, listenEndsAt: status.listenEndsAt,
-                             heard: status.heard, heardFinal: status.heardFinal, micAvailable: status.micAvailable)
-        if let understood {
-            face.intent = understood.intent
-            face.intentSummary = understood.line
-        } else if status.state == .unavailable {
-            face.intent = .unclear       // heard nothing usable: the keys still work
-        }
         voice = face
         publish()
     }
 
-    /// PipCore answers the words for this exact review. Only a key or a click can approve.
+    /// PipCore answers the words for this exact review. A plain yes then goes the yes key's way
+    /// (`accept`, which approves the run on the pill by its own id); a plain no is the wave-off key.
     private func instructed(_ note: Instruction) {
-        guard stage == .review, let batch, let shown = run else { return }
+        guard stage == .review, let batch, let shown = run, note.target == .table(shown.id) else { return }
+        if note.intent == .stop { return waveOff() }
+        understood = Understood.face(note.intent)
         Task {
             let reply = await batch.respond(to: note, today: DayDate(date: Date()))
             guard self.stage == .review, self.run?.id == shown.id else { return }
@@ -259,13 +301,15 @@ final class TableRoutine {
             case .explanation:
                 self.understood = nil
                 self.whyPinned = true                     // the why lines say it
-            case .confirmManually:
-                self.understood = (.unclear, "Press \(PillKey.yes.label) to confirm")
+            case .approve:
+                self.accept()
+                guard self.stage == .review else { return }
+                self.understood = (.unclear, nil)         // this review cannot be approved as it is
             case .review(let revised):
                 // A new review with a new id. The old approval is gone; the values open so the
-                // change can be read before the key or a click.
+                // change can be read before a yes.
                 self.run = revised
-                self.understood = revised.needsClarification ? (.unclear, nil) : nil
+                if revised.needsClarification { self.understood = (.unclear, nil) }
                 self.whyPinned = true
                 self.input?.show(.table(revised.id))
             case .stopped:
@@ -290,6 +334,7 @@ final class TableRoutine {
         guard stage == .working else { return }
         guard let result else {
             // The approval no longer matched the engine's review. The engine wrote nothing.
+            latest = nil
             return show(note: PillLook(text: "That review ended. Nothing was written.", accessory: .none,
                                        dog: .leaving, demo: false))
         }
@@ -319,6 +364,7 @@ final class TableRoutine {
     private func leave(finished: Bool) {
         let used = batch
         let renew = finished && !wavedOff
+        if !finished { latest = nil }    // it was only an offer, and it is gone
         step()
         stage = .off
         run = nil

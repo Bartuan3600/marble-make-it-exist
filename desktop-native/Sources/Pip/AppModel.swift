@@ -22,9 +22,9 @@ enum Log {
     }
 }
 
-enum Tab: String, CaseIterable, Identifiable {
-    case today = "Today", routines = "Routines", history = "History", settings = "Settings"
-    var id: String { rawValue }
+/// What the window shows: the run's story, Settings, or the first-start screen.
+enum Tab: Equatable {
+    case story, settings, welcome
 }
 
 /// Everything the window, the menu-bar item and the pill share. Lives on the main actor.
@@ -34,7 +34,36 @@ final class AppModel {
     static let shared = AppModel()
 
     // What the views read
-    var tab: Tab = .today
+    var tab: Tab = .story
+    /// The current or latest run, as the window tells it. nil: no run yet.
+    var story: RunStory?
+    /// The first-start screen was read and "Start watching" pressed. Until then Eti watches nothing.
+    var welcomed: Bool
+    /// What macOS allows right now (first-start screen and Settings).
+    var access = Access()
+    /// Paused routines make no offers.
+    var tableFillPaused: Bool {
+        didSet {
+            guard tableFillPaused != oldValue else { return }
+            UserDefaults.standard.set(tableFillPaused, forKey: RoutineKind.tableFill.pausedKey)
+            syncTables()
+        }
+    }
+    var remindersPaused: Bool {
+        didSet {
+            guard remindersPaused != oldValue else { return }
+            UserDefaults.standard.set(remindersPaused, forKey: RoutineKind.reminders.pausedKey)
+            if started { driver.send(.feed(remindersPaused ? nil : feed)) }   // an offer on the pill leaves with it
+        }
+    }
+    /// macOS is showing its microphone or speech question right now.
+    var askingForVoice = false
+    /// Which voice model answers. Only the basic one exists until PipCore can prepare a better one
+    /// (`MacVoice.prepareModel(progress:)` then sets `.downloading` and `.ready` here).
+    var voiceModel = VoiceModelState.basic
+    /// macOS's own login item for Etc. Off unless the person turns it on.
+    var opensAtLogin = false
+    var loginNote: String?
     var backend: BackendStatus = .off
     var feed: FeedSnapshot?
     var receipts: [Receipt] = []
@@ -50,18 +79,19 @@ final class AppModel {
             guard watching != oldValue else { return }
             UserDefaults.standard.set(watching, forKey: "watching")
             watching ? startBackend() : pauseBackend()
-            watching ? tables?.start() : tables?.stop()
+            syncTables()
             watching ? pill.greet() : pill.sayGoodbye()
         }
     }
     var watchedApps: String
-    /// "Listen after offers": Eti listens by itself for a few seconds when an offer appears.
-    /// UI only for now (VoiceSetting.previewOnly): the voice demo reads it, no microphone is opened.
+    /// "Listen after offers": Eti listens by itself for a few seconds when an offer appears
+    /// (table reviews and reminder offers; the voice demo reads it too).
     var listenAfterOffers: Bool {
         didSet {
             guard listenAfterOffers != oldValue else { return }
             UserDefaults.standard.set(listenAfterOffers, forKey: VoiceSetting.listenAfterOffersKey)
             tableRoutine.input?.listenAfterOffers = listenAfterOffers
+            mailVoice.input.listenAfterOffers = listenAfterOffers
         }
     }
 
@@ -81,6 +111,8 @@ final class AppModel {
     /// The real table routine (PipCore's engine) and the glue that finds its tables in Numbers.
     @ObservationIgnored private let tableRoutine = TableRoutine()
     @ObservationIgnored private var tables: TableWatcher?
+    /// Voice for the reminder offer (OfferVoice.swift).
+    @ObservationIgnored private let mailVoice = MailVoice(input: OfferInput(voice: MacVoice()))
     @ObservationIgnored private var follower: FeedFollower?
     @ObservationIgnored private var feedClient: FeedClient?
     @ObservationIgnored private var followedPort: Int?
@@ -91,12 +123,24 @@ final class AppModel {
         let defaults = UserDefaults.standard
         defaults.register(defaults: ["watching": true, "watchedApps": BackendPlan.defaultApps,
                                      VoiceSetting.listenAfterOffersKey: true])
-        watching = defaults.bool(forKey: "watching")
+        // A demo flag skips the first-start screen (and does not mark it as read): the demo must play.
+        let demoFlag = CommandLine.arguments.contains { $0.hasPrefix("--demo-") }
+        let welcomed = defaults.bool(forKey: Self.welcomedKey) || demoFlag
+        self.welcomed = welcomed
+        watching = defaults.bool(forKey: "watching") && welcomed
+        tableFillPaused = defaults.bool(forKey: RoutineKind.tableFill.pausedKey)
+        remindersPaused = defaults.bool(forKey: RoutineKind.reminders.pausedKey)
         listenAfterOffers = defaults.bool(forKey: VoiceSetting.listenAfterOffersKey)
         watchedApps = defaults.string(forKey: "watchedApps") ?? BackendPlan.defaultApps
         demoMode = CommandLine.arguments.contains("--demo-offer")
         routineDemo = RoutineDemo.Script(arguments: CommandLine.arguments).map(RoutineDemo.init)
         today = BackendPlan.cleanToday(ProcessInfo.processInfo.environment["PIP_TODAY"])
+        // `--window=settings` (or welcome) opens the window on that screen, for demos and checks.
+        switch CommandLine.arguments.first(where: { $0.hasPrefix("--window=") })?.dropFirst("--window=".count) {
+        case "settings": tab = .settings
+        case "welcome": tab = .welcome
+        default: tab = welcomed ? .story : .welcome
+        }
     }
 
     // MARK: Start and stop
@@ -151,14 +195,12 @@ final class AppModel {
             case .machine: self.driver.send(.hover(inside))
             }
         }
-        // PREVIEW: only the voice demo answers the talk chip and the talk key. The real pill has
-        // no mic chip until PipCore carries the voice fields; then this goes to the driver.
         pill.scene.onTalk = { [weak self] event in
             guard let self else { return }
             switch self.owner {
             case .demo(let demo): demo.talk(event)
             case .table: self.tableRoutine.talk(event)
-            case .machine: break
+            case .machine: self.mailVoice.talk(event)
             }
         }
         hotKeys.onKey = { [weak self] key, pressed in
@@ -169,7 +211,7 @@ final class AppModel {
                 switch self.owner {
                 case .demo(let demo): demo.talk(pressed ? .press : .release)
                 case .table: self.tableRoutine.talk(pressed ? .press : .release)
-                case .machine: break
+                case .machine: self.mailVoice.talk(pressed ? .press : .release)
                 }
                 return
             }
@@ -198,7 +240,7 @@ final class AppModel {
             }
             switch key {
             case .yes: self.driver.send(.accept)
-            case .waveOff: self.driver.send(.waveOff)
+            case .waveOff: if self.mailVoice.isTalking { self.mailVoice.talk(.cancel) } else { self.driver.send(.waveOff) }
             case .why: self.driver.send(.toggleWhy)
             case .speak: break
             }
@@ -207,14 +249,22 @@ final class AppModel {
         routineDemo?.listensAfterOffers = { [weak self] in self?.listenAfterOffers ?? true }
         tableRoutine.onChange = { [weak self] look, nod in self?.tableChanged(look, nod: nod) }
         tableRoutine.mayShow = { [weak self] in self?.routineOnScreen == nil }
-        // PipCore's voice input. MacVoice asks for nothing: without granted microphone and speech
-        // access it is unavailable and the table pill has no mic chip.
+        // PipCore's voice input. The first offer with "Listen after offers" on lets macOS ask for the
+        // microphone and speech recognition; without them there is no mic chip, keys only.
+        mailVoice.input.listenAfterOffers = listenAfterOffers
+        mailVoice.onChange = { [weak self] in self?.pillChanged(from: self?.driver.machine.phase ?? .watching) }
+        mailVoice.onWhy = { [weak self] in self?.driver.send(.toggleWhy) }
+        mailVoice.respond = { [weak self] note in
+            guard let self, let client = self.feedClient else { return nil }
+            return await self.driver.respond(to: note, via: client)
+        }
         let input = OfferInput(voice: MacVoice())
         input.listenAfterOffers = listenAfterOffers
         tableRoutine.input = input
         tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments) ?? NumbersSource.make(),
                               routine: tableRoutine)
-        if watching { tables?.start() }
+        syncTables()
+        opensAtLogin = LoginItem.isOn
 
         supervisor = BackendSupervisor(paths: paths)
         supervisor.onChange = { [weak self] in self?.backendChanged() }
@@ -302,7 +352,7 @@ final class AppModel {
     private func feedArrived(_ snapshot: FeedSnapshot?, port: Int) {
         guard followedPort == port else { return }   // from a feed that is no longer followed
         feed = snapshot
-        driver.send(.feed(snapshot))
+        driver.send(.feed(remindersPaused ? nil : snapshot))   // a paused routine offers nothing
     }
 
     func loadRoutines() async {
@@ -342,7 +392,9 @@ final class AppModel {
 
     private func pillChanged(from before: PillMachine.Phase) {
         let machine = driver.machine
-        let look = machine.face.map(PillLook.init)
+        mailVoice.show(routineOnScreen == nil && !tableRoutine.isOnScreen ? Self.voiceTarget(machine) : nil)
+        var look = machine.face.map(PillLook.init)
+        if case .offer = machine.phase { look?.voice = mailVoice.face }
         guard machine.phase != before || pill.scene.face != look else { return }
         if machine.phase != before { Log.write("pill \(Self.name(machine.phase))") }
         // The routine demo or a table routine keeps the pill until it is over; then the machine's state is drawn again.
@@ -351,13 +403,21 @@ final class AppModel {
         var nod = false
         if case .offer = before, case .working = machine.phase { nod = true }
         pill.show(look, nod: nod)
-        setKeys(machine.keysActive ? PillKey.basic : [])
+        setKeys(machine.keysActive ? PillKey.basic + (mailVoice.micAvailable ? [.speak] : []) : [])
 
         // VoiceOver hears a new offer and every result once.
         if machine.phase != before, let look {
             if case .offer = machine.phase { announceOffer(look) } else { announce(look.text) }
         }
         if case .failed = machine.phase { refreshAccess() }
+    }
+
+    /// The feed's review behind the machine's offer, if it is the one on the pill (no demo offer).
+    private static func voiceTarget(_ machine: PillMachine) -> ReviewTarget? {
+        guard case .offer(let shown) = machine.phase, !shown.isDemo, let feed = machine.latest,
+              let target = ReviewTarget(snapshot: feed),
+              case .mail(_, shown.offerID, shown.revision, _, _, _) = target else { return nil }
+        return target
     }
 
     /// Keys exist only while the pill needs them: an offer is on screen, or rows can be stopped.
@@ -411,6 +471,7 @@ final class AppModel {
         guard let routineDemo else { return }
         let before = routineStage
         routineStage = routineDemo.stage
+        tellDemoStory(look)
         if routineStage != before { Log.write("routine demo \(routineStage)") }
         guard let look else {
             // Over: back to whatever the real machine shows (usually nothing).
@@ -447,6 +508,7 @@ final class AppModel {
     private func tableChanged(_ look: PillLook?, nod: Bool) {
         let before = tableStage
         tableStage = tableRoutine.stage
+        tellTableStory()
         // The engine's pill text has counts only, no cell values; the item marks are states.
         let said = look.map { "\($0.text) | \($0.routine?.items.map { "\($0.state)" }.joined(separator: ",") ?? "-")" }
         if tableStage != before || said != tableSaid {
@@ -535,12 +597,151 @@ final class AppModel {
     // MARK: Receipts and permissions
 
     func refreshReceipts() {
+        guard let book else { return }   // the window can appear before start(); start() reads them itself
         receipts = book.history
         refreshAccess()
     }
 
     func refreshAccess() {
         reminders = store.access()
+        access.accessibility = Permissions.accessibility()
+        access.reminders = Permissions.reminders(reminders)
+        access.microphone = Permissions.microphone()
+        opensAtLogin = LoginItem.isOn
+        Task.detached {
+            let numbers = Permissions.numbers()
+            await MainActor.run { self.access.numbers = numbers }
+        }
+    }
+
+    // MARK: The window: the run's story, first start, routines, login item
+
+    static let welcomedKey = "welcomed"
+    /// `--demo-table`: the engine runs on made-up tables in memory, and the window says so.
+    @ObservationIgnored private let tableDemo = MemoryTableDemo.words(CommandLine.arguments) != nil
+
+    /// The table watcher runs while Eti watches and the table routine is not paused.
+    /// Stopping it takes a review that is only an offer off the pill; a run in progress finishes.
+    private func syncTables() {
+        watching && !tableFillPaused ? tables?.start() : tables?.stop()
+    }
+
+    private func tellTableStory() {
+        var told: RunStory?
+        if let latest = tableRoutine.latest {
+            told = RunStory(table: latest.run, undoing: tableRoutine.stage == .undoing, undone: latest.undone,
+                            note: latest.note, demo: tableDemo)
+        } else if story?.source != .table {
+            return
+        }
+        if story != told { story = told }
+    }
+
+    private func tellDemoStory(_ look: PillLook?) {
+        guard let routineDemo else { return }
+        if let look, let told = RunStory(demo: look, kind: routineDemo.kind, stage: routineDemo.stage) {
+            if story != told { story = told }
+            return
+        }
+        guard story?.source == .demo else { return }
+        switch routineDemo.stage {
+        case .undone: story?.demoUndone()
+        case .off: if story?.phase == .asking { story = nil } else { story?.demoLeft() }
+        default: break
+        }
+    }
+
+    /// "Undo all" in the window: the same Undo as on the pill, with the engine's checks.
+    func undoRun() {
+        switch story?.source {
+        case .table: tableRoutine.undoLatest()
+        case .demo: routineDemo?.undo()
+        case nil: break
+        }
+    }
+
+    /// Opens the run's document in its app. No cell is selected.
+    func showRunDocument() {
+        if let url = story?.document { NSWorkspace.shared.open(url) }
+    }
+
+    /// "Start watching" on the first-start screen.
+    func finishWelcome() {
+        if !welcomed {
+            welcomed = true
+            UserDefaults.standard.set(true, forKey: Self.welcomedKey)
+            // "Answer by voice?" was left off: the microphone stays off, and macOS is not asked later.
+            if !answersByVoice { listenAfterOffers = false }
+            watching = true
+        }
+        tab = .story
+    }
+
+    func isPaused(_ routine: RoutineKind) -> Bool {
+        switch routine {
+        case .tableFill: return tableFillPaused
+        case .reminders: return remindersPaused
+        }
+    }
+
+    func setPaused(_ paused: Bool, _ routine: RoutineKind) {
+        Log.write("routine \(routine.rawValue) \(paused ? "paused" : "on")")
+        switch routine {
+        case .tableFill: tableFillPaused = paused
+        case .reminders: remindersPaused = paused
+        }
+    }
+
+    func setOpensAtLogin(_ on: Bool) {
+        loginNote = LoginItem.set(on)
+        opensAtLogin = LoginItem.isOn
+        Log.write("login item \(opensAtLogin ? "on" : "off")")
+    }
+
+    /// The person pressed "Allow…" for Numbers: macOS asks its own question (only while Numbers runs).
+    func askForNumbers() {
+        Task.detached {
+            let numbers = Permissions.numbers(ask: true)
+            await MainActor.run { self.access.numbers = numbers }
+        }
+    }
+
+    /// The person pressed "Allow…" for the microphone: macOS asks for it and for speech recognition.
+    func askForMicrophone() {
+        guard Permissions.canAskForVoice, !askingForVoice else { return }
+        askingForVoice = true
+        Task {
+            _ = await MacVoice.requestAccess()
+            askingForVoice = false
+            access.microphone = Permissions.microphone()
+        }
+    }
+
+    /// "Answer by voice?" on the first-start screen: Eti listens after offers, and macOS allows it.
+    var answersByVoice: Bool { listenAfterOffers && access.microphone == .allowed }
+
+    /// On: listen after offers, and let macOS ask for the microphone and speech recognition if it
+    /// has not yet. Off: the microphone is never used.
+    func setAnswersByVoice(_ on: Bool) {
+        guard on else {
+            listenAfterOffers = false
+            return
+        }
+        switch access.microphone {
+        case .allowed:
+            listenAfterOffers = true
+        case .notAsked:
+            listenAfterOffers = true
+            askForMicrophone()
+        case .denied:
+            openSettings(pane: Permissions.microphonePane())   // only the person can turn it back on
+        case .later:
+            break
+        }
+    }
+
+    func openSettings(pane: String) {
+        Permissions.open(pane: pane)
     }
 
     /// The newest thing Undo can still take back (for the menu-bar menu).
@@ -565,6 +766,7 @@ final class AppModel {
     func askForReminders() {
         Task {
             reminders = await store.requestAccess()
+            refreshAccess()
         }
     }
 

@@ -15,13 +15,21 @@ public enum ReviewTarget: Equatable, Sendable {
     }
 }
 
-/// No instruction, including a spoken "yes", has an approval action.
+/// A plain yes approves the review it was said to, through the host's key path (the same call as
+/// the yes key). A plain no declines it. Anything else is a question or a change.
 public struct Instruction: Sendable, Equatable {
     public enum Intent: Equatable, Sendable {
-        case why, stop, confirmManually, edit(String)
+        case why, stop, approve, edit(String)
     }
     public let target: ReviewTarget
     public let intent: Intent
+
+    /// Whole answers only: "yes, but …" is a change, "yes?" is not a yes.
+    static let approvals: Set<String> = ["yes", "yes please", "yes do it", "yes go ahead", "yes all", "yes all of them",
+                                         "confirm", "approve", "save", "save it", "do it", "go ahead", "okay", "ok",
+                                         "sure", "yep", "yeah"]
+    static let declines: Set<String> = ["no", "no thanks", "not now", "no not now", "nope", "stop", "cancel",
+                                        "stop now", "cancel this", "skip it", "skip this"]
 
     public init?(_ text: String, for target: ReviewTarget) {
         guard text.unicodeScalars.count <= 280,
@@ -33,13 +41,14 @@ public struct Instruction: Sendable, Equatable {
         guard !line.isEmpty else { return nil }
         let query = line.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))
         if query == "why" || query.hasPrefix("why ") { intent = .why; return }
-        if ["no", "no thanks", "no, thanks", "stop", "cancel", "stop now", "cancel this"].contains(query),
-           !line.contains("?") {
+        let plain = query.replacingOccurrences(of: ",", with: "")
+            .split(separator: " ").joined(separator: " ")
+        if Self.declines.contains(plain), !line.contains("?") {
             intent = .stop
             return
         }
-        if ["yes", "confirm", "approve", "save", "save it", "do it", "okay", "ok"].contains(query) {
-            intent = .confirmManually
+        if Self.approvals.contains(plain), !line.contains("?") {
+            intent = .approve
             return
         }
         if let prefix = line.range(of: #"^(?:yes|ok|okay)[ ,]+but[ ,]+"#, options: [.regularExpression, .caseInsensitive]) {
@@ -50,8 +59,10 @@ public struct Instruction: Sendable, Equatable {
     }
 }
 
+/// `.approve`: the yes was for this exact review and it can be approved now. `TableBatch` leaves the
+/// approval to the host (the yes key's path); `PillDriver` has already sent the yes key's event.
 public enum SteeringReply: Equatable, Sendable {
-    case explanation(String), confirmManually, review(TableRun), pending, stopped, stale, unavailable
+    case explanation(String), approve, review(TableRun), pending, stopped, stale, unavailable
 }
 
 public extension TableBatch {
@@ -64,7 +75,7 @@ public extension TableBatch {
         guard run.phase == .review else { return .stale }
         switch instruction.intent {
         case .why: return .explanation("The completed row for \(run.example) matched one source row and column order.")
-        case .confirmManually: return .confirmManually
+        case .approve: return run.needsClarification ? .unavailable : .approve
         case .stop: return .stale
         case .edit(let text):
             guard let review = revise(id, { $0.edit(text, today: today) }) else { return .stale }

@@ -117,7 +117,7 @@ final class OfferInputTests: XCTestCase {
             XCTAssertEqual(mic.starts, 1)
             XCTAssertFalse(input.status.listening)
             let expected: [Instruction.Intent] = action == "type" ? [.why] :
-                action == "earlyYes" ? [.confirmManually] : action == "stop" ? [.stop] : []
+                action == "earlyYes" ? [.approve] : action == "stop" ? [.stop] : []
             XCTAssertEqual(notes.map(\.intent), expected, action)
         }
     }
@@ -238,7 +238,7 @@ final class OfferInputTests: XCTestCase {
         input.press()
         input.release()
         mic.completion?("Yes")
-        XCTAssertEqual(notes.last?.intent, .confirmManually)
+        XCTAssertEqual(notes.last?.intent, .approve)
     }
 
     @MainActor func testLostPermissionCancelBackgroundTypedAndNewOfferIgnoreLateSpeech() async throws {
@@ -384,6 +384,188 @@ final class OfferInputTests: XCTestCase {
         XCTAssertNotEqual(Instruction("No?", for: key)?.intent, .stop)
         XCTAssertNotEqual(Instruction("Do not stop", for: key)?.intent, .stop)
     }
+
+    @MainActor func testFirstOfferAsksForAccessOnceAndNeverStartsAudioOnTheReply() async throws {
+        let key = try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.current)))
+        for scenario in ["off", "hidden", "no-cue", "ask"] {
+            let mic = FakeVoice()
+            mic.allowed = false
+            mic.askable = true
+            let input = OfferInput(voice: mic)
+            input.listenAfterOffers = scenario != "off"
+            var seen = [OfferInput.Status]()
+            if scenario != "hidden" { input.onStatus = { seen.append($0) } }
+            input.show(key, cue: scenario == "no-cue" ? nil : .followUp)
+            XCTAssertEqual(mic.asks, scenario == "ask" ? 1 : 0, scenario)
+            XCTAssertEqual(mic.starts, 0)
+            guard scenario == "ask" else { continue }
+            XCTAssertFalse(input.status.micAvailable)
+            input.show(key, cue: .followUp)                       // a redraw does not ask again
+            XCTAssertEqual(mic.asks, 1)
+            mic.allowed = true
+            try XCTUnwrap(mic.answer)()
+            XCTAssertTrue(input.status.micAvailable, "The chip appears after a yes")
+            XCTAssertEqual(seen.last?.micAvailable, true)
+            XCTAssertFalse(input.status.listening, "No audio on a permission reply")
+            XCTAssertEqual(mic.starts, 0)
+            var next = Samples.snapshot(Samples.current)
+            next.current?.revision += 1
+            input.show(nil)
+            input.show(try XCTUnwrap(ReviewTarget(snapshot: next)), cue: .followUp)   // the next offer listens by itself
+            XCTAssertTrue(input.status.listening)
+            XCTAssertEqual(mic.starts, 1)
+        }
+        let denied = FakeVoice()
+        denied.allowed = false
+        let input = OfferInput(voice: denied)
+        input.listenAfterOffers = true
+        input.onStatus = { _ in }
+        input.show(key, cue: .followUp)
+        XCTAssertEqual(denied.asks, 0, "After a no, macOS is never asked again")
+        XCTAssertFalse(input.status.micAvailable)
+    }
+
+    func testWholeYesApprovesWholeNoDeclinesEverythingElseIsAChange() throws {
+        let key = try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.current)))
+        for text in ["Yes", "yes, do it", "Yes do it.", "OK", "Go ahead!", "Yes please"] {
+            XCTAssertEqual(Instruction(text, for: key)?.intent, .approve, text)
+        }
+        for text in ["No", "No, not now.", "not now", "Nope", "Cancel"] {
+            XCTAssertEqual(Instruction(text, for: key)?.intent, .stop, text)
+        }
+        XCTAssertNotEqual(Instruction("Yes?", for: key)?.intent, .approve)
+        XCTAssertEqual(Instruction("Yes, but only the first two", for: key)?.intent, .edit("only the first two"))
+        XCTAssertEqual(Instruction("Make it Tuesday", for: key)?.intent, .edit("Make it Tuesday"))
+        XCTAssertEqual(Instruction("Yes, the other one", for: key)?.intent, .edit("Yes, the other one"))
+    }
+
+    @MainActor func testSpokenYesSendsTheYesKeyEventOnlyForTheShownOffer() async throws {
+        var sample = Samples.snapshot(Samples.current)
+        let key = try XCTUnwrap(ReviewTarget(snapshot: sample))
+        let http = FakeHTTP(replies: [])
+        let client = FeedClient(port: 8765, http: http)
+        let service = ActionService(target: ReminderTarget(store: FakeReminderStore()), book: ReceiptBook(url: nil))
+        let acts = Acts()
+        let driver = PillDriver(actions: service, stepHold: 0, sleep: { _ in }) { action, _ in
+            await acts.add(action)
+            return .stale
+        }
+        driver.send(.feed(sample))
+        sample.current?.revision += 1
+        let newer = try XCTUnwrap(ReviewTarget(snapshot: sample))
+        let early = await driver.respond(to: try XCTUnwrap(Instruction("Yes", for: newer)), via: client)
+        XCTAssertEqual(early, .stale, "A yes for another revision approves nothing")
+        guard case .offer = driver.machine.phase else { return XCTFail("The offer stays") }
+        let yes = await driver.respond(to: try XCTUnwrap(Instruction("Yes, do it", for: key)), via: client)
+        XCTAssertEqual(yes, .approve)
+        guard case .working = driver.machine.phase else { return XCTFail("Same path as the yes key") }
+        let again = await driver.respond(to: try XCTUnwrap(Instruction("Yes", for: key)), via: client)
+        XCTAssertEqual(again, .stale)
+        for _ in 0..<50 where acts.all.isEmpty { await Task.yield() }
+        XCTAssertEqual(acts.all, [.accept])
+        XCTAssertTrue(http.requests.isEmpty, "A yes is not a steering note")
+    }
+
+    @MainActor func testPlainYesActsRightAfterQuietNotAtTheEndOfTheWindow() async throws {
+        let key = try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.current)))
+        let mic = FakeVoice()
+        let input = OfferInput(voice: mic)
+        var clock = ContinuousClock.now
+        input.now = { clock }
+        var notes = [Instruction]()
+        input.onInstruction = { notes.append($0) }
+        input.onStatus = { _ in }
+        input.listenAfterOffers = true
+        input.show(key, cue: .followUp)
+        let stream = try XCTUnwrap(mic.onPreview)
+        func at(_ ms: Int, _ preview: VoicePreview) {
+            clock += .milliseconds(ms)
+            stream(preview)
+        }
+        at(100, .level(0.004))                   // room
+        at(500, .level(0.003))                   // quiet before speaking: nothing said, nothing ends
+        XCTAssertTrue(input.status.listening)
+        at(100, .level(0.12))                    // speaking
+        at(150, .partial("Yes"))
+        at(50, .level(0.10))
+        at(300, .level(0.004))
+        XCTAssertTrue(input.status.listening, "300 ms is a pause, not the end")
+        at(250, .level(0.004))
+        XCTAssertTrue(input.status.listening)
+        at(100, .level(0.004))                   // 650 ms quiet after the last loud level
+        XCTAssertEqual(input.state, .finishing, "A plain yes ends the window after ~600 ms of quiet")
+        XCTAssertEqual(mic.ends, 1)
+        XCTAssertFalse(input.status.listening, "The wave goes with the mic")
+        mic.completion?("Yes")
+        XCTAssertEqual(notes.map(\.intent), [.approve])
+        XCTAssertFalse(mic.active)
+    }
+
+    @MainActor func testChangesWaitLongerAndAHeldKeyNeverEndsOnQuiet() async throws {
+        let key = try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.current)))
+        for scenario in ["change", "yes-but", "held"] {
+            let mic = FakeVoice()
+            let input = OfferInput(voice: mic)
+            var clock = ContinuousClock.now
+            input.now = { clock }
+            input.onStatus = { _ in }
+            input.listenAfterOffers = true
+            if scenario == "held" { input.show(key); input.press() } else { input.show(key, cue: .followUp) }
+            let stream = try XCTUnwrap(mic.onPreview)
+            stream(.partial(scenario == "change" ? "Only the first" : scenario == "yes-but" ? "Yes, but" : "Yes"))
+            clock += .milliseconds(700)
+            stream(.level(0.003))
+            XCTAssertTrue(input.status.listening, scenario)
+            clock += .milliseconds(900)
+            stream(.level(0.003))
+            XCTAssertEqual(input.status.listening, scenario == "held", scenario)
+            XCTAssertEqual(mic.ends, scenario == "held" ? 0 : 1, scenario)
+        }
+    }
+
+    @MainActor func testEveryPartialReachesThePillWordByWord() async throws {
+        let key = try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.current)))
+        let mic = FakeVoice()
+        let input = OfferInput(voice: mic)
+        var shown = [String]()
+        input.onStatus = { if let heard = $0.heard, shown.last != heard { shown.append(heard) } }
+        input.listenAfterOffers = true
+        input.show(key, cue: .followUp)
+        let stream = try XCTUnwrap(mic.onPreview)
+        for words in ["Only", "Only the", "Only the first", "Only the first two"] { stream(.partial(words)) }
+        XCTAssertEqual(shown, ["Only", "Only the", "Only the first", "Only the first two"])
+        XCTAssertTrue(input.status.listening)
+        XCTAssertNil(input.status.intent, "Live words never act")
+    }
+
+    func testConfidenceCountsOnlyWhenTheRecognizerReportsIt() {
+        XCTAssertTrue(TranscriptCheck.accepts([0, 0, 0]), "On-device finals often report 0: the phrase rules decide")
+        XCTAssertTrue(TranscriptCheck.accepts([]))
+        XCTAssertTrue(TranscriptCheck.accepts([0.93, 0.8]))
+        XCTAssertFalse(TranscriptCheck.accepts([0.93, 0.4]))
+        XCTAssertFalse(TranscriptCheck.accepts([0, 0.5]))
+    }
+
+    @MainActor func testZeroConfidenceFinalStillNeedsTheStrictPhrase() async throws {
+        let key = try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.current)))
+        for (final, expected) in [("Yes", Instruction.Intent.approve), ("Yes?", .edit("Yes?")),
+                                  ("Yes, but make it Friday", .edit("make it Friday"))] {
+            let mic = FakeVoice()
+            let input = OfferInput(voice: mic)
+            var notes = [Instruction]()
+            input.onInstruction = { notes.append($0) }
+            input.show(key)
+            input.press()
+            input.release()
+            mic.completion?(final)       // a provider that saw only zero confidences passes the text on
+            XCTAssertEqual(notes.map(\.intent), [expected], final)
+        }
+    }
+}
+
+@MainActor private final class Acts {
+    var all = [FeedAction]()
+    func add(_ action: FeedAction) { all.append(action) }
 }
 
 @MainActor private final class FakeVoice: LocalVoice {
@@ -394,6 +576,15 @@ final class OfferInputTests: XCTestCase {
     var spoken: (@MainActor @Sendable () -> Void)?
     var allowed = true
     var isAvailable: Bool { allowed }
+    var askable = false
+    var asks = 0
+    var answer: (@MainActor @Sendable () -> Void)?
+    var canAskForAccess: Bool { askable }
+    func askForAccess(_ done: @escaping @MainActor @Sendable () -> Void) {
+        asks += 1
+        askable = false
+        answer = done
+    }
     var onPreview: (@MainActor @Sendable (VoicePreview) -> Void)?
     var completion: (@MainActor @Sendable (String?) -> Void)?
     func speak(_ cue: OfferCue) { utterances.append(cue.phrase) }

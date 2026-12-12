@@ -175,7 +175,7 @@ final class NumbersTests: XCTestCase {
                 guard case .explanation(let why) = answer else { return XCTFail() }
                 XCTAssertFalse(why.isEmpty)
             } else {
-                XCTAssertEqual(answer, .confirmManually)
+                XCTAssertEqual(answer, .approve)
             }
         }
         for text in ["Do not skip the last one", "Use Monday", "Wednesday or Thursday", "Set total to 3",

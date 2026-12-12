@@ -1,0 +1,251 @@
+import PipCore
+import SwiftUI
+
+/// First start, one screen: what Eti watches, what it needs, what leaves this Mac, what it does
+/// alone. Shown once (UserDefaults "welcomed"); Eti watches nothing until "Start watching".
+/// Settings opens it again.
+struct WelcomeView: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                WindowDog(state: .hello, size: 58)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Hi, I am Eti.")
+                        .font(Theme.title)
+                        .tracking(-0.2)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("I see when you repeat a task, and offer to finish it.")
+                        .font(Theme.body())
+                        .foregroundStyle(Theme.quietInk)
+                }
+            }
+            .padding(.horizontal, StoryView.side - 4)
+            .padding(.bottom, 14)
+
+            ScrollView {
+                VStack(spacing: 8) {
+                    card("What I watch") {
+                        note("Only the window in front, and only in the apps you pick. Never password fields.")
+                        HStack(spacing: 6) {
+                            ForEach(watched, id: \.self) { app in
+                                Text(app)
+                                    .font(Theme.small(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 22)
+                                    .background(Theme.honey, in: Capsule())
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
+                    card("What I need") {
+                        ForEach(PermissionKind.allCases.filter { $0 != .microphone }) { kind in
+                            HStack(spacing: 8) {
+                                Text("\(Text(kind.name).fontWeight(.semibold)) \(Text(kind.purpose).foregroundStyle(Theme.quietInk))")
+                                    .font(Theme.small())
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                PermissionControl(model: model, kind: kind)
+                            }
+                            .frame(minHeight: 28)
+                            .accessibilityElement(children: .combine)
+                        }
+                        voiceRow
+                    }
+                    card("What leaves this Mac") {
+                        note(Permissions.speechStaysOnMac
+                             ? "Nothing. I think on this Mac."
+                             : "Nothing while you use the keys. If you answer by voice, macOS may send the sound to Apple to turn it into text.")
+                    }
+                    card("What I do alone") {
+                        HStack(spacing: 6) {
+                            note("Nothing at first. I ask, you say")
+                            KeyChip(label: PillKey.yes.label)
+                            note("for yes or")
+                            KeyChip(label: PillKey.waveOff.label)
+                            note("for no.")
+                        }
+                    }
+                }
+                .padding(.horizontal, StoryView.side)
+            }
+            .scrollIndicators(.never)
+
+            Button(model.welcomed ? "Done" : "Start watching") { model.finishWelcome() }
+                .buttonStyle(EtiButtonStyle(kind: .honey, wide: true))
+                .keyboardShortcut(.defaultAction)
+                .padding(.horizontal, StoryView.side)
+                .padding(.top, 12)
+                .padding(.bottom, 22)
+        }
+        .onAppear { model.refreshAccess() }
+    }
+
+    /// "Answer by voice?": one quiet row. On lets macOS ask for the microphone and speech
+    /// recognition; the small words say what is true right now.
+    private var voiceRow: some View {
+        HStack(spacing: 8) {
+            Text("\(Text("Answer by voice?").fontWeight(.semibold)) \(Text(voiceState).foregroundStyle(Theme.quietInk))")
+                .font(Theme.small())
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            HoneySwitch(label: "Answer by voice",
+                        isOn: Binding(get: { model.answersByVoice }, set: { model.setAnswersByVoice($0) }))
+                .disabled(model.access.microphone == .later || model.askingForVoice)
+                .accessibilityValue(voiceState)
+        }
+        .frame(minHeight: 28)
+    }
+
+    private var voiceState: String {
+        if model.askingForVoice { return "macOS is asking…" }
+        switch model.access.microphone {
+        case .allowed: return model.listenAfterOffers ? model.voiceModel.line : "The microphone stays off."
+        case .notAsked: return "Only if you want. The keys always work."
+        case .denied: return "Off in System Settings."
+        case .later: return PermissionKind.microphone.laterNote
+        }
+    }
+
+    /// The apps Eti really looks at: Numbers for the table routine, and the list from Settings.
+    private var watched: [String] {
+        ["Numbers"] + model.watchedApps.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && $0 != "Numbers" }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(Theme.small())
+            .foregroundStyle(Theme.quietInk)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func card<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(Theme.body(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            content()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.tint, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+/// The four things macOS decides. Shown on the first-start screen and in Settings, with their real state.
+enum PermissionKind: CaseIterable, Identifiable {
+    case accessibility, numbers, reminders, microphone
+
+    var id: Self { self }
+
+    var name: String {
+        switch self {
+        case .accessibility: return "Accessibility"
+        case .numbers: return "Numbers"
+        case .reminders: return "Reminders"
+        case .microphone: return "Microphone"
+        }
+    }
+
+    var purpose: String {
+        switch self {
+        case .accessibility: return "to read the window in front"
+        case .numbers: return "to read and fill your table"
+        case .reminders: return "to save a follow-up after your yes"
+        case .microphone: return "only if you want to answer by voice"
+        }
+    }
+
+    func grant(_ access: Access) -> Grant {
+        switch self {
+        case .accessibility: return access.accessibility
+        case .numbers: return access.numbers
+        case .reminders: return access.reminders
+        case .microphone: return access.microphone
+        }
+    }
+
+    /// Why macOS cannot be asked right now.
+    var laterNote: String {
+        switch self {
+        case .numbers: return "macOS asks when Numbers is open."
+        case .microphone: return "This build cannot ask for it."
+        case .accessibility, .reminders: return ""
+        }
+    }
+
+    /// The row's small line in Settings.
+    func detail(_ access: Access) -> String {
+        let purpose = purpose.prefix(1).uppercased() + purpose.dropFirst()
+        return grant(access) == .later ? "\(purpose). \(laterNote)" : purpose + "."
+    }
+
+    /// The pane in System Settings › Privacy & Security.
+    var pane: String {
+        switch self {
+        case .accessibility: return "Privacy_Accessibility"
+        case .numbers: return "Privacy_Automation"
+        case .reminders: return "Privacy_Reminders"
+        case .microphone: return Permissions.microphonePane()
+        }
+    }
+}
+
+/// The state of one permission, or the button that lets macOS ask. The app never answers for the person.
+struct PermissionControl: View {
+    let model: AppModel
+    var kind: PermissionKind
+
+    var body: some View {
+        switch kind.grant(model.access) {
+        case .allowed:
+            state("On")
+        case .later:
+            state("Later").help(kind.laterNote)
+        case .notAsked:
+            Button("Allow…") { ask() }
+                .buttonStyle(EtiButtonStyle(kind: .honey))
+                .accessibilityLabel("Allow \(kind.name)")
+        case .denied:
+            Button("Open settings") { model.openSettings(pane: kind.pane) }
+                .buttonStyle(EtiButtonStyle())
+                .accessibilityLabel("\(kind.name) is off. Open settings")
+        }
+    }
+
+    private func state(_ word: String) -> some View {
+        Text(word)
+            .font(Theme.small(.semibold))
+            .foregroundStyle(word == "On" ? Theme.ink : Theme.quietInk)
+            .frame(height: 26)
+    }
+
+    /// macOS shows its own question (or, for Accessibility, its list). Nothing is switched on here.
+    private func ask() {
+        switch kind {
+        case .accessibility: model.openAccessibilitySettings()
+        case .numbers: model.askForNumbers()
+        case .reminders: model.askForReminders()
+        case .microphone: model.askForMicrophone()
+        }
+    }
+}
+
+/// Which voice model turns speech into text, as the first-start screen says it.
+enum VoiceModelState: Equatable {
+    /// macOS's own speech recognition.
+    case basic
+    case downloading
+    case ready
+
+    var line: String {
+        switch self {
+        case .basic: return "Using basic voice"
+        case .downloading: return "Downloading voice model…"
+        case .ready: return "Voice ready"
+        }
+    }
+}

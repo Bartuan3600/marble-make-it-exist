@@ -278,6 +278,8 @@ struct DogHead: View {
     var listening = false
     /// How loud the voice is, 0 to 1. Only read while listening.
     var level: CGFloat = 0
+    /// Drawn on a plain surface (the window): no glass and no outline, only the figure and its shadow.
+    var plain = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var since = Date()
     @State private var from = DogPose()
@@ -292,7 +294,7 @@ struct DogHead: View {
         let mode = Mode(state: state, listening: listening)
         return TimelineView(.animation(paused: !awake || reduceMotion)) { timeline in
             DogFigure(state: state, pose: pose(for: mode, at: timeline.date), solid: solid, contrast: contrast,
-                      still: reduceMotion)
+                      still: reduceMotion, plain: plain)
         }
         .onChange(of: mode) { old, _ in
             let now = Date()
@@ -320,9 +322,12 @@ struct DogBody: ViewModifier {
     var outline: DogPart
     var solid: Bool
     var contrast: Bool
+    var plain = false
 
     func body(content: Content) -> some View {
-        if solid {
+        if plain {
+            content
+        } else if solid {
             content.overlay(outline.stroke(Theme.ink.opacity(contrast ? 1 : 0.5), lineWidth: contrast ? 2 : 1))
         } else {
             content.glassEffect(Theme.glass, in: outline)
@@ -338,6 +343,7 @@ struct DogFigure: View {
     var solid: Bool
     var contrast: Bool
     var still: Bool
+    var plain = false
 
     private var outline: DogPart { DogPart(kind: .outline, pose: pose) }
     private static let eyeY: CGFloat = 39.5
@@ -357,7 +363,8 @@ struct DogFigure: View {
         .frame(width: DogPart.box, height: DogPart.box)
         .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: DogPart.neck.x / DogPart.box, y: DogPart.neck.y / DogPart.box))
         .offset(x: pose.x, y: pose.y)
-        .modifier(DogBody(outline: DogPart(kind: .outline, pose: pose, moved: true), solid: solid, contrast: contrast))
+        .modifier(DogBody(outline: DogPart(kind: .outline, pose: pose, moved: true), solid: solid, contrast: contrast,
+                          plain: plain))
     }
 
     @ViewBuilder private var shading: some View {

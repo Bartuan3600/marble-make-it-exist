@@ -90,13 +90,21 @@ listening off. Press and release work independently of the automatic setting.
    manual mic stop. Call `show(nil)` when hiding, pausing, accepting or switching.
    Remove the status observer when the indicator disappears.
 
-Partial text is for display only. Keep transcripts out of logs. A spoken “yes”
-asks for manual confirmation. Only an explicit click or key saves a reviewed change.
+Partial text is for display only. Keep transcripts out of logs. A plain spoken
+“yes” (“yes, do it”, “okay”, …) approves the review it was said to, through the
+same path as the yes key; a plain “no” (“not now”, “stop”) declines it. “Yes, but …”
+and anything else is a change, never an approval.
 
 [MacVoice](Sources/PipCore/MacVoice.swift) requires the microphone and speech
-usage descriptions in the app bundle, both permissions and on-device US English
-recognition. The app must request access separately from a press. If unavailable,
-use typing. Unit tests use a fake microphone and never request access.
+usage descriptions in the app bundle and both permissions. It streams US English
+word by word: `SpeechAnalyzer` + `SpeechTranscriber` on the Mac when that model is
+installed, otherwise `SFSpeechRecognizer` with partial results (on-device when supported).
+In the automatic window, about 600 ms of quiet after a plain yes or no ends listening and
+the final words act at once (1.5 s after anything else). Word confidence counts only when
+the recognizer reports it (above 0). `OfferInput` lets macOS
+ask once, on the first new offer with “Listen after offers” on; audio starts only on
+a later offer or a press. If access is denied, there is no mic chip: keys only.
+Unit tests use a fake microphone and never request access.
 
 Both paths produce an [Instruction](Sources/PipCore/Steering.swift) tied to the
 original offer. For three rows, “Yes, but skip the last one and use Wednesday”

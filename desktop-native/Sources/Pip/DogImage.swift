@@ -30,8 +30,8 @@ enum DogImage {
         return image
     }
 
-    /// The app icon: the dog peeking into a honey tile. Drawn by code, written by
-    /// `Pip --write-icon <folder>` during build.sh.
+    /// The app icon: Eti's head on a honey rounded square. Drawn by code from the same paths as the
+    /// dog on screen, written by `Pip --write-icon <folder>` during build.sh.
     static func appIcon(pixels: Int) -> Data? {
         guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
                                             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -44,32 +44,58 @@ enum DogImage {
         let side = CGFloat(pixels)
         context.translateBy(x: 0, y: side)
         context.scaleBy(x: 1, y: -1)   // top-left origin, like the drawing
+        let space = CGColorSpaceCreateDeviceRGB()
+        func cg(_ color: Color, _ alpha: CGFloat = 1) -> CGColor { NSColor(color).withAlphaComponent(alpha).cgColor }
+
+        // The tile: plain honey, with macOS's usual margin and corner.
         let tile = CGRect(x: 0, y: 0, width: side, height: side).insetBy(dx: side * 0.1, dy: side * 0.1)
         context.addPath(CGPath(roundedRect: tile, cornerWidth: tile.width * 0.225, cornerHeight: tile.width * 0.225, transform: nil))
+        context.setFillColor(cg(Theme.honey))
+        context.fillPath()
+
+        // The whole head, centred (its drawing box is 84 wide; the head itself sits a little low in it).
+        let width = tile.width * 0.86
+        let box = CGRect(x: tile.midX - width / 2, y: tile.midY - width * 0.545, width: width, height: width)
+        func path(_ kind: DogPart.Kind) -> CGPath { DogPart(kind: kind).path(in: box).cgPath }
+
+        // Cream head on the honey tile, so it reads at 16 px too. A soft shadow instead of an outline.
+        context.saveGState()
+        context.setShadow(offset: CGSize(width: 0, height: side * 0.012), blur: side * 0.03, color: cg(Theme.ink, 0.28))
+        context.addPath(path(.outline))
+        context.setFillColor(cg(Theme.cream))
+        context.fillPath()
+        context.restoreGState()
+
+        // Bronze ears, fading into the head, and darker inside.
+        context.saveGState()
+        context.addPath(path(.ears))
         context.clip()
-        let colors = [NSColor(Theme.cream), NSColor(Theme.honey), NSColor(Theme.bronze)].map(\.cgColor)
-        if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray,
-                                     locations: [0, 0.45, 1]) {
-            context.drawLinearGradient(gradient, start: CGPoint(x: tile.minX, y: tile.minY),
-                                       end: CGPoint(x: tile.maxX, y: tile.maxY), options: [])
+        if let fade = CGGradient(colorsSpace: space, colors: [cg(Theme.bronze, 0.95), cg(Theme.bronze, 0.15)] as CFArray,
+                                 locations: [0, 1]) {
+            context.drawLinearGradient(fade, start: CGPoint(x: box.midX, y: box.minY),
+                                       end: CGPoint(x: box.midX, y: box.minY + box.height * 0.52), options: [])
         }
-        // The dog peeks up from the bottom edge of the tile, as it does on screen.
-        let box = CGRect(x: tile.midX - tile.width * 0.41, y: tile.maxY - tile.width * 0.6,
-                         width: tile.width * 0.82, height: tile.width * 0.82)
-        func fill(_ kind: DogPart.Kind, _ color: Color) {
-            context.addPath(DogPart(kind: kind).path(in: box).cgPath)
-            context.setFillColor(NSColor(color).cgColor)
-            context.fillPath()
+        context.restoreGState()
+        context.addPath(path(.innerEars))
+        context.setFillColor(cg(Theme.bronze, 0.9))
+        context.fillPath()
+
+        // A little honey toward the chin gives the head its volume; the muzzle stays bright.
+        context.saveGState()
+        context.addPath(path(.outline))
+        context.clip()
+        if let volume = CGGradient(colorsSpace: space, colors: [cg(Theme.honey, 0), cg(Theme.honey, 0.55)] as CFArray,
+                                   locations: [0.45, 1]) {
+            context.drawLinearGradient(volume, start: CGPoint(x: box.midX, y: box.minY),
+                                       end: CGPoint(x: box.midX, y: box.maxY), options: [])
         }
-        fill(.outline, Theme.honey)
-        fill(.innerEars, Theme.bronze)
-        fill(.muzzle, Theme.cream)
-        context.addPath(DogPart(kind: .outline).path(in: box).cgPath)
-        context.setStrokeColor(NSColor(Theme.ink).cgColor)
-        context.setLineWidth(max(1, side * 0.012))
-        context.strokePath()
+        context.restoreGState()
+        context.addPath(path(.muzzle))
+        context.setFillColor(cg(Theme.cream))
+        context.fillPath()
+
         context.addPath(eyesAndNose(in: box))
-        context.setFillColor(NSColor(Theme.ink).cgColor)
+        context.setFillColor(cg(Theme.ink))
         context.fillPath()
         return bitmap.representation(using: .png, properties: [:])
     }

@@ -76,7 +76,12 @@ public final class PillDriver {
         let text: String?
         switch instruction.intent {
         case .why: return .explanation(feed.current?.proposal.why ?? "")
-        case .confirmManually: return .confirmManually
+        case .approve:
+            // The same event as the yes key, only for the offer the words were said to.
+            guard case .offer(let shown) = machine.phase, shown.offerID == id, shown.revision == revision,
+                  !shown.isDemo else { return .stale }
+            send(.accept)
+            return .approve
         case .stop: text = nil
         case .edit(let line):
             guard !line.contains("?") else { return .unavailable }

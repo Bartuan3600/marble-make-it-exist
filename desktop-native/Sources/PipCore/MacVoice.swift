@@ -2,44 +2,115 @@
 import AVFoundation
 import Speech
 
-/// No permission prompts in the initializer, on a feed event or from spoken offers.
+/// No permission prompts in the initializer or on a feed event. `OfferInput` asks once, when an
+/// offer appears with listening on and macOS has not been asked yet. Transcripts are never stored.
+///
+/// Recognition streams word by word. First choice: `SpeechAnalyzer` with `SpeechTranscriber`
+/// (on-device, volatile and final results), when the US English model is installed on this Mac.
+/// Otherwise `SFSpeechRecognizer` with partial results, on-device when the Mac supports it.
 @MainActor public final class MacVoice: NSObject, LocalVoice, AVSpeechSynthesizerDelegate {
+    private nonisolated static let language = Locale(identifier: "en-US")
     private let speaker = AVSpeechSynthesizer()
     private var spoken: (AVSpeechUtterance, @MainActor @Sendable () -> Void)?
     private var engine: AVAudioEngine?
+    private var capture: UUID?
+    // SFSpeechRecognizer
     private var recognizer: SFSpeechRecognizer?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
-    private var capture: UUID?
+    // SpeechAnalyzer
+    private var analyzer: SpeechAnalyzer?
+    private var feed: AsyncStream<AnalyzerInput>.Continuation?
+    private var results: Task<Void, Never>?
+    /// Known only when the on-device model is installed (looked up at start, no prompt, no download).
+    private var analyzerSetup: (locale: Locale, format: AVAudioFormat)?
     public var onPreview: (@MainActor @Sendable (VoicePreview) -> Void)?
 
+    /// Which recognizer the next capture uses (for the log; never the words).
+    public var engineName: String { analyzerSetup == nil ? "SFSpeechRecognizer" : "SpeechAnalyzer" }
+
+    private var permitted: Bool {
+        AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+            && SFSpeechRecognizer.authorizationStatus() == .authorized
+    }
+
     private var permittedRecognizer: SFSpeechRecognizer? {
-        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-              SFSpeechRecognizer.authorizationStatus() == .authorized,
-              let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
-              recognizer.supportsOnDeviceRecognition, recognizer.isAvailable else { return nil }
+        guard permitted, let recognizer = SFSpeechRecognizer(locale: Self.language), recognizer.isAvailable else { return nil }
         return recognizer
     }
 
-    public var isAvailable: Bool { permittedRecognizer != nil }
+    public var isAvailable: Bool { permitted && (analyzerSetup != nil || permittedRecognizer != nil) }
+
+    private static func transcriber(_ locale: Locale) -> SpeechTranscriber {
+        SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults],
+                          attributeOptions: [.transcriptionConfidence])
+    }
+
+    /// Looks for an installed on-device model. Asks nothing and downloads nothing.
+    private func lookForAnalyzer() {
+        Task { [weak self] in
+            guard SpeechTranscriber.isAvailable,
+                  let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Self.language) else { return }
+            let installed = await SpeechTranscriber.installedLocales
+            guard installed.contains(where: { $0.identifier(.bcp47) == locale.identifier(.bcp47) }),
+                  let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [Self.transcriber(locale)])
+            else { return }
+            self?.analyzerSetup = (locale, format)
+        }
+    }
+
+    private nonisolated static var usageTextsPresent: Bool {
+        ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"].allSatisfy {
+            (Bundle.main.object(forInfoDictionaryKey: $0) as? String)?.isEmpty == false
+        }
+    }
+
+    /// Both answers are still open, or one is yes and the other open. A no or a restriction: never again.
+    public var canAskForAccess: Bool {
+        guard Self.usageTextsPresent else { return false }   // without them macOS ends the app
+        let speech = SFSpeechRecognizer.authorizationStatus()
+        let mic = AVCaptureDevice.authorizationStatus(for: .audio)
+        guard [.authorized, .notDetermined].contains(speech), [.authorized, .notDetermined].contains(mic) else { return false }
+        return speech == .notDetermined || mic == .notDetermined
+    }
+
+    /// One request at a time; everyone who asked hears when it is over.
+    private static var waiting: [@MainActor @Sendable () -> Void] = []
+
+    public func askForAccess(_ done: @escaping @MainActor @Sendable () -> Void) {
+        Self.waiting.append(done)
+        guard Self.waiting.count == 1 else { return }
+        Task { @MainActor in
+            _ = await Self.requestAccess()
+            let all = Self.waiting
+            Self.waiting = []
+            all.forEach { $0() }
+        }
+    }
 
     public override init() {
         super.init()
         speaker.delegate = self
+        lookForAnalyzer()
     }
 
-    /// Only call from a deliberate request to enable dictation. The first press after
-    /// a grant starts a new capture, so audio never starts on an old permission reply.
-    public static func requestAccess() async -> Bool {
-        guard ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"].allSatisfy({
-            (Bundle.main.object(forInfoDictionaryKey: $0) as? String)?.isEmpty == false
-        }), let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
-        recognizer.supportsOnDeviceRecognition else { return false }
-        let status: SFSpeechRecognizerAuthorizationStatus = await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+    /// Shows macOS's prompts for what is still open: speech recognition, then the microphone.
+    /// The first capture after a grant is a new one, so audio never starts on a permission reply.
+    /// Nonisolated: macOS answers on its own queue.
+    public nonisolated static func requestAccess() async -> Bool {
+        guard usageTextsPresent, SFSpeechRecognizer(locale: language) != nil else { return false }
+        var speech = SFSpeechRecognizer.authorizationStatus()
+        if speech == .notDetermined {
+            speech = await withCheckedContinuation { continuation in
+                SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+            }
         }
-        guard status == .authorized else { return false }
-        return await AVCaptureDevice.requestAccess(for: .audio)
+        guard speech == .authorized else { return false }
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: return true
+        case .notDetermined: return await AVCaptureDevice.requestAccess(for: .audio)
+        default: return false
+        }
     }
 
     public func speak(_ cue: OfferCue) {
@@ -67,39 +138,24 @@ import Speech
 
     public func begin(_ result: @escaping @MainActor @Sendable (String?) -> Void) -> Bool {
         cancel()
-        guard let recognizer = permittedRecognizer else { return false }
+        guard permitted else { return false }
         let engine = AVAudioEngine()
         let node = engine.inputNode
         let format = node.outputFormat(forBus: 0)
         guard format.channelCount > 0, format.sampleRate > 0 else { return false }
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.requiresOnDeviceRecognition = true
-        request.shouldReportPartialResults = onPreview != nil
         let id = UUID()
         capture = id
-        self.request = request
-        self.recognizer = recognizer
-        task = recognizer.recognitionTask(with: request) { [weak self] answer, error in
-            let transcript = answer?.bestTranscription
-            if error == nil, answer?.isFinal != true {
-                guard let text = transcript?.formattedString else { return }
-                Task { @MainActor in
-                    guard let self, self.capture == id else { return }
-                    self.onPreview?(.partial(text))
-                }
-                return
-            }
-            let good = transcript?.segments.contains { $0.confidence < 0.75 } == false
-                && transcript?.segments.isEmpty == false
-            let value = error == nil && good ? transcript?.formattedString : nil
-            Task { @MainActor in
-                guard let self, self.capture == id else { return }
-                self.cancel()
-                result(value)
-            }
+        let sink: @Sendable (AVAudioPCMBuffer) -> Void
+        if let setup = analyzerSetup, let converter = AVAudioConverter(from: format, to: setup.format) {
+            sink = startAnalyzer(id, setup.locale, setup.format, converter, result)
+        } else if let recognizer = permittedRecognizer {
+            sink = startRecognizer(id, recognizer, result)
+        } else {
+            capture = nil
+            return false
         }
         do {
-            try Self.installTap(node, format: format, request: request) { [weak self] value in
+            try Self.installTap(node, format: format, sink: sink) { [weak self] value in
                 guard let self, self.capture == id else { return }
                 self.onPreview?(.level(value))
             }
@@ -112,26 +168,123 @@ import Speech
         }
     }
 
+    /// Volatile words are shown at once and replaced when they settle; the result is the settled text
+    /// when the input ends (`end()`).
+    private func startAnalyzer(_ id: UUID, _ locale: Locale, _ target: AVAudioFormat, _ converter: AVAudioConverter,
+                               _ result: @escaping @MainActor @Sendable (String?) -> Void) -> @Sendable (AVAudioPCMBuffer) -> Void {
+        let transcriber = Self.transcriber(locale)
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let (stream, input) = AsyncStream<AnalyzerInput>.makeStream()
+        self.analyzer = analyzer
+        feed = input
+        results = Task { [weak self] in
+            var settled = "", live = "", sure = [Double](), failed = false
+            do {
+                try await analyzer.start(inputSequence: stream)
+                for try await part in transcriber.results {
+                    guard let self, self.capture == id else { return }
+                    let words = String(part.text.characters)
+                    if part.isFinal {
+                        settled += words
+                        live = ""
+                        sure += part.text.runs.compactMap { $0.transcriptionConfidence }
+                    } else {
+                        live = words
+                    }
+                    let shown = (settled + live).trimmingCharacters(in: .whitespaces)
+                    if !shown.isEmpty { self.onPreview?(.partial(shown)) }
+                }
+            } catch {
+                failed = true
+            }
+            guard let self, self.capture == id else { return }
+            let text = settled.trimmingCharacters(in: .whitespaces)
+            self.cancel()
+            result(!failed && !text.isEmpty && TranscriptCheck.accepts(sure) ? text : nil)
+        }
+        return { buffer in
+            if let converted = Self.convert(buffer, with: converter, to: target) { input.yield(AnalyzerInput(buffer: converted)) }
+        }
+    }
+
+    private func startRecognizer(_ id: UUID, _ recognizer: SFSpeechRecognizer,
+                                 _ result: @escaping @MainActor @Sendable (String?) -> Void) -> @Sendable (AVAudioPCMBuffer) -> Void {
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        // Never leave the Mac when it can recognise here.
+        request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
+        request.shouldReportPartialResults = true
+        self.request = request
+        self.recognizer = recognizer
+        task = recognizer.recognitionTask(with: request) { [weak self] answer, error in
+            let transcript = answer?.bestTranscription
+            if error == nil, answer?.isFinal != true {
+                guard let text = transcript?.formattedString else { return }
+                Task { @MainActor in
+                    guard let self, self.capture == id else { return }
+                    self.onPreview?(.partial(text))
+                }
+                return
+            }
+            let segments = transcript?.segments ?? []
+            let good = !segments.isEmpty && TranscriptCheck.accepts(segments.map { Double($0.confidence) })
+            let value = error == nil && good ? transcript?.formattedString : nil
+            Task { @MainActor in
+                guard let self, self.capture == id else { return }
+                self.cancel()
+                result(value)
+            }
+        }
+        return { buffer in request.append(buffer) }
+    }
+
+    private nonisolated static func convert(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter,
+                                            to format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let ratio = format.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up)) + 1
+        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
+        let source = Source(buffer)
+        var error: NSError?
+        let status = converter.convert(to: out, error: &error) { _, state in
+            guard let next = source.take() else {
+                state.pointee = .noDataNow
+                return nil
+            }
+            state.pointee = .haveData
+            return next
+        }
+        return status == .error || out.frameLength == 0 ? nil : out
+    }
+
+    /// Hands the converter one buffer, once.
+    private final class Source: @unchecked Sendable {
+        private var buffer: AVAudioPCMBuffer?
+        init(_ buffer: AVAudioPCMBuffer) { self.buffer = buffer }
+        func take() -> AVAudioPCMBuffer? {
+            defer { buffer = nil }
+            return buffer
+        }
+    }
+
     /// The audio engine delivers buffers off the main thread.
     private nonisolated static func installTap(_ node: AVAudioInputNode, format: AVAudioFormat,
-                                               request: SFSpeechAudioBufferRecognitionRequest,
+                                               sink: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
                                                level: @escaping @MainActor @Sendable (Double) -> Void) throws {
         #if compiler(>=6.4)
         if #available(macOS 27, *) {
             try node.installAudioTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
                 let samples = AVAudioPCMBuffer(copying: buffer)
-                request.append(samples)
+                sink(samples)
                 meter(samples, level)
             }
         } else {
             node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-                request.append(buffer)
+                sink(buffer)
                 meter(buffer, level)
             }
         }
         #else
         node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-            request.append(buffer)
+            sink(buffer)
             meter(buffer, level)
         }
         #endif
@@ -151,23 +304,41 @@ import Speech
         Task { @MainActor in publish(rms) }
     }
 
-    public func end() {
+    private func stopAudio() {
         guard let engine else { return }
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
         self.engine = nil
+    }
+
+    /// That was everything: the recognizer settles the last words and delivers the result.
+    public func end() {
+        stopAudio()
         request?.endAudio()
+        if let feed, let analyzer {
+            feed.finish()
+            self.feed = nil
+            Task { try? await analyzer.finalizeAndFinishThroughEndOfInput() }
+        }
     }
 
     public func cancel() {
         capture = nil
         spoken = nil
         speaker.stopSpeaking(at: .immediate)
-        end()
+        stopAudio()
         task?.cancel()
         task = nil
         request = nil
         recognizer = nil
+        feed?.finish()
+        feed = nil
+        results?.cancel()
+        results = nil
+        if let analyzer {
+            self.analyzer = nil
+            Task { await analyzer.cancelAndFinishNow() }
+        }
     }
 }
 #endif

@@ -16,14 +16,59 @@ public enum OfferCue: Equatable, Sendable {
     }
 }
 
+/// `.partial`: everything heard so far in this capture (final and still-changing words), sent on every change.
 public enum VoicePreview: Sendable { case level(Double), partial(String) }
+
+/// A final transcript counts only if the words are sure enough. Confidence 0 means "not reported"
+/// (on-device and streaming recognizers often report none): then the strict phrase rules decide alone.
+public enum TranscriptCheck {
+    public static let minimumConfidence = 0.75
+    public static func accepts(_ confidences: [Double]) -> Bool {
+        !confidences.contains { $0 > 0 && $0 < minimumConfidence }
+    }
+}
+
+/// The end of what someone said during the automatic window, from the live level and text.
+/// Speech is loud input or new words; the end is a quiet stretch after words. A plain yes or no
+/// ends after `clear` of quiet, anything else after `unclear` (a pause inside "only the first … two").
+struct UtteranceEnd {
+    static let clear = Duration.milliseconds(600)
+    static let unclear = Duration.milliseconds(1500)
+    private var floor = Double.infinity
+    private var lastActivity: ContinuousClock.Instant?
+    private(set) var text = ""
+
+    mutating func level(_ value: Double, at now: ContinuousClock.Instant) {
+        guard value.isFinite else { return }
+        floor = min(floor, max(value, 0.002))
+        if value > max(0.02, floor * 4) { lastActivity = now }
+    }
+
+    mutating func partial(_ words: String, at now: ContinuousClock.Instant) {
+        guard words != text else { return }
+        text = words
+        lastActivity = now
+    }
+
+    /// The quiet needed now: nil while nothing was said.
+    func ended(at now: ContinuousClock.Instant, for target: ReviewTarget) -> Bool {
+        guard let lastActivity, !text.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
+        let intent = Instruction(text, for: target)?.intent
+        let quiet = intent == .approve || intent == .stop ? Self.clear : Self.unclear
+        return now - lastActivity >= quiet
+    }
+}
 
 @MainActor public protocol LocalVoice: AnyObject {
     var isAvailable: Bool { get }
     var onPreview: (@MainActor @Sendable (VoicePreview) -> Void)? { get set }
     func speak(_ cue: OfferCue)
     func speak(_ cue: OfferCue, finished: @escaping @MainActor @Sendable () -> Void)
-    /// Return false if permission or strictly local recognition is unavailable.
+    /// True only while macOS has not been asked yet. Never true after a no.
+    var canAskForAccess: Bool { get }
+    /// Shows macOS's own prompts (the person answers them). `done` runs after the last answer.
+    func askForAccess(_ done: @escaping @MainActor @Sendable () -> Void)
+    /// Return false if permission or recognition is unavailable.
     func begin(_ result: @escaping @MainActor @Sendable (String?) -> Void) -> Bool
     func end()
     func cancel()
@@ -34,6 +79,8 @@ public extension LocalVoice {
     // A speaker that cannot report completion may speak but must not start a capture.
     func speak(_ cue: OfferCue, finished: @escaping @MainActor @Sendable () -> Void) { speak(cue) }
     var isAvailable: Bool { false }
+    var canAskForAccess: Bool { false }
+    func askForAccess(_ done: @escaping @MainActor @Sendable () -> Void) {}
     var onPreview: (@MainActor @Sendable (VoicePreview) -> Void)? {
         get { nil }
         set {}
@@ -77,6 +124,9 @@ public extension LocalVoice {
     private var generation: UInt64 = 0
     private var timeout: Task<Void, Never>?
     var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    /// The clock for the end of an utterance (tests move it by hand).
+    var now: () -> ContinuousClock.Instant = { .now }
+    private var utterance = UtteranceEnd()
 
     public init(voice: any LocalVoice) { self.voice = voice }
 
@@ -96,6 +146,9 @@ public extension LocalVoice {
         lastPresented = target
         guard let cue else { return }
         guard fresh, listenAfterOffers, onStatus != nil, voice.isAvailable else {
+            // The first time listening is needed, macOS asks. This offer then shows the mic chip;
+            // audio starts only on a later offer or a press, never on a permission reply.
+            if fresh, listenAfterOffers, onStatus != nil, voice.canAskForAccess { askForAccess() }
             if speakOffers { voice.speak(cue) }
             return
         }
@@ -141,17 +194,26 @@ public extension LocalVoice {
             status = indicator
             guard generation == token, state == .listening else { return }
         }
+        utterance = UtteranceEnd()
         voice.onPreview = { [weak self] preview in
             guard let self, self.generation == token, self.current == target, self.state == .listening else { return }
+            let now = self.now()
             switch preview {
             case .level(let value):
                 self.status.level = value.isFinite ? min(1, max(0, value)) : 0
+                self.utterance.level(value, at: now)
             case .partial(let text):
                 guard text.unicodeScalars.count <= 280,
                       !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
                 else { self.status.heard = nil; return }
                 self.status.heard = text
+                self.utterance.partial(text, at: now)
             }
+            // The automatic window ends as soon as the person stops talking; the final words then
+            // act at once. A held talk key ends only when it is let go.
+            guard self.automatic, self.generation == token, self.state == .listening,
+                  self.utterance.ended(at: now, for: target) else { return }
+            self.release()
         }
         let started = voice.begin { [weak self] text in
             guard let self, self.generation == token, self.current == target else { return }
@@ -187,6 +249,13 @@ public extension LocalVoice {
     public func cancel() {
         resetCapture()
         status = Status(micAvailable: voice.isAvailable)
+    }
+
+    private func askForAccess() {
+        voice.askForAccess { [weak self] in
+            guard let self, self.state == .idle else { return }
+            self.status = Status(micAvailable: self.voice.isAvailable)
+        }
     }
 
     private func unavailable() {

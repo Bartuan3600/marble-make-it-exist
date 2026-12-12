@@ -33,7 +33,7 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Etc. listens while you hold the talk key. If you turn on Listen after offers, it also listens for up to five seconds after an offer.</string>
+	<string>Etc. listens for a few seconds after Eti shows an offer, and while you hold the talk key, so you can answer by voice. The pill shows a wave whenever the microphone is on.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
@@ -41,6 +41,6 @@
 	<key>NSRemindersUsageDescription</key>
 	<string>After you approve, Etc. saves one follow-up reminder, reads it back to check it, and removes it again if you choose Undo.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Etc. turns speech into text on this Mac so you can ask questions or correct an offer. Saving still requires a click or key.</string>
+	<string>Etc. turns what you say to Eti into text to understand yes, no, or a change. Your words are not saved.</string>
 </dict>
 </plist>
