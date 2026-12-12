@@ -52,7 +52,14 @@ struct RoutinePrompt: View {
                             Text(name).lineLimit(2).help(name)
                         }
                         Spacer(minLength: 8)
-                        Button("Save", action: scene.onSaveRoutine).buttonStyle(EtiButtonStyle(kind: .honey))
+                        VStack(alignment: .trailing, spacing: 6) {
+                            Button("Save", action: scene.onSaveRoutine)
+                                .buttonStyle(EtiButtonStyle(kind: .honey))
+                            Button("Not now", action: scene.onWaveOff)
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Theme.quietInk)
+                                .accessibilityHint("Keep the completed rows without saving a routine.")
+                        }.fixedSize()
                     }
                     if face.voice?.micAvailable == true { Text("Or say \"Save this as weekly invoices\"") }
                 }
