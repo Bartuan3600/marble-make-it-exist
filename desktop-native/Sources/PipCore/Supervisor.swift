@@ -20,6 +20,24 @@ public enum BackendStatus: Equatable, Sendable {
     }
 }
 
+/// When a helper ends on its own, start it again soon, but never in a loop: a few times, each
+/// after a longer wait, then the window says so and waits for the person.
+public struct RestartPolicy: Equatable, Sendable {
+    public static let waits: [TimeInterval] = [1, 5, 20]
+    public static let window: TimeInterval = 600
+    private var restarts: [Date] = []
+
+    public init() {}
+
+    /// Seconds to wait before the next restart; nil: enough, stay stopped.
+    public mutating func next(at now: Date) -> TimeInterval? {
+        restarts.removeAll { now.timeIntervalSince($0) >= Self.window }
+        guard restarts.count < Self.waits.count else { return nil }
+        defer { restarts.append(now) }
+        return Self.waits[restarts.count]
+    }
+}
+
 /// Starts and stops the two python3 children: the local API and the watcher.
 /// Not thread-safe by itself: call it from the main actor.
 @MainActor
@@ -37,9 +55,12 @@ public final class BackendSupervisor {
     private var watcher: Process?
     private var generation = 0
     private var recheck: Task<Void, Never>?
+    private var restarts = RestartPolicy()
+    private let python: String
 
-    public init(paths: AppPaths) {
+    public init(paths: AppPaths, python: String = "/usr/bin/python3") {
         self.paths = paths
+        self.python = python
     }
 
     public var apiPort: Int? { server?.isRunning == true ? plan?.apiPort : nil }
@@ -77,7 +98,7 @@ public final class BackendSupervisor {
                 status = .failed("No free port for the local brain.")
                 return
             }
-            let next = BackendPlan(repo: repo, apiPort: apiPort, feedPort: 0, apps: apps, paths: paths, today: today)
+            let next = BackendPlan(python: python, repo: repo, apiPort: apiPort, feedPort: 0, apps: apps, paths: paths, today: today)
             guard FileManager.default.isExecutableFile(atPath: next.python) else {
                 status = .failed("python3 was not found at \(next.python).")
                 return
@@ -91,6 +112,7 @@ public final class BackendSupervisor {
                     guard self.status != .paused else { return }
                     self.stopWatcher()
                     self.status = .serverStopped(code: code)
+                    self.restartSoon(repo: repo, apps: apps, today: today)
                 }
             } catch {
                 status = .failed("The local brain did not start.")
@@ -146,6 +168,7 @@ public final class BackendSupervisor {
                     try? await Task.sleep(for: .seconds(4))
                     guard let self, !Task.isCancelled, self.generation == run else { return }
                     if await self.runCheck(plan).accessibility == true, self.generation == run {
+                        self.recheck = nil   // start() cancels recheck, and a cancelled task cannot reach the API
                         await self.start(repo: repo, apps: apps, today: today)
                         return
                     }
@@ -165,6 +188,7 @@ public final class BackendSupervisor {
             watcher = try launch(plan, arguments: plan.watcherArguments, log: "watcher.log") { [weak self] code in
                 guard let self, self.generation == run, self.status != .paused else { return }
                 self.status = .watcherStopped(code: code)
+                self.restartSoon(repo: repo, apps: apps, today: today)
             }
         } catch {
             status = .failed("The watcher did not start.")
@@ -172,6 +196,19 @@ public final class BackendSupervisor {
         }
         writePids()
         status = .watching(apps: apps.replacingOccurrences(of: ",", with: ", "))
+    }
+
+    /// Any start, pause or quit in the meantime wins (it changes the generation).
+    private func restartSoon(repo: URL, apps: String, today: String?) {
+        guard let wait = restarts.next(at: Date()) else { return }
+        let run = generation
+        recheck?.cancel()
+        recheck = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard let self, !Task.isCancelled, self.generation == run else { return }
+            self.recheck = nil   // start() cancels recheck: that must not be this task
+            await self.start(repo: repo, apps: apps, today: today)
+        }
     }
 
     /// Watching off: the watcher stops (no feed, no offers). The API stays for the Routines tab.
@@ -203,6 +240,9 @@ public final class BackendSupervisor {
         guard let launchAPI else { throw URLError(.cannotConnectToHost) }
         process.environment = launchAPI.environment(for: plan)
         let logURL = paths.logs.appendingPathComponent(name)
+        let earlier = paths.logs.appendingPathComponent("previous-" + name)   // why the last run ended
+        try? FileManager.default.removeItem(at: earlier)
+        try? FileManager.default.moveItem(at: logURL, to: earlier)
         FileManager.default.createFile(atPath: logURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
         let handle = try FileHandle(forWritingTo: logURL)   // ids, states and lengths only (the watcher's rule)
         process.standardOutput = handle

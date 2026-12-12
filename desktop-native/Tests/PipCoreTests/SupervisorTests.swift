@@ -1,0 +1,86 @@
+import XCTest
+@testable import PipCore
+
+/// The real supervisor and the real local API. Only the window reader is a stand-in, so nothing on screen is read.
+@MainActor
+final class SupervisorTests: XCTestCase {
+    private var folder: URL!
+    private var supervisor: BackendSupervisor!
+    private let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+
+    override func setUp() async throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("etc-supervisor-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let python = folder.appendingPathComponent("python3")
+        let allowed = folder.appendingPathComponent("allowed").path
+        try """
+        #!/bin/sh
+        case "$*" in
+            *--check*) if [ -f "\(allowed)" ]; then echo "Accessibility: usable"; else echo "Accessibility: NOT usable"; fi ;;
+            *backend.watch*) exec sleep 600 ;;
+            *) exec /usr/bin/python3 "$@" ;;
+        esac
+        """.write(to: python, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: python.path)
+        supervisor = BackendSupervisor(paths: AppPaths(root: folder.appendingPathComponent("data")), python: python.path)
+    }
+
+    override func tearDown() async throws {
+        supervisor.shutdown()
+        supervisor.waitForChildren()
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func allow() { FileManager.default.createFile(atPath: folder.appendingPathComponent("allowed").path, contents: nil) }
+
+    private func wait(_ seconds: Double, for done: @escaping (BackendStatus) -> Bool) async {
+        let end = Date().addingTimeInterval(seconds)
+        while !done(supervisor.status), Date() < end { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    private func pids() throws -> [Int32] {
+        try String(contentsOf: folder.appendingPathComponent("data/backend.pids"), encoding: .utf8)
+            .split(whereSeparator: \.isNewline).compactMap { Int32($0) }
+    }
+
+    func testWatchingStartsByItselfOnceAccessibilityIsAllowed() async {
+        await supervisor.start(repo: repo, apps: "Mail", today: nil)
+        XCTAssertEqual(supervisor.status, .needsAccessibility(app: ""))
+        allow()
+        await wait(15) { $0 != .needsAccessibility(app: "") && $0 != .starting }
+        XCTAssertEqual(supervisor.status, .watching(apps: "Mail"))
+    }
+
+    func testACrashedHelperComesBackAndItsLogIsKept() async throws {
+        allow()
+        await supervisor.start(repo: repo, apps: "Mail", today: nil)
+        XCTAssertEqual(supervisor.status, .watching(apps: "Mail"))
+        let first = try pids()
+        kill(first[0], SIGKILL)
+        await wait(5) { $0 != .watching(apps: "Mail") }
+        XCTAssertEqual(supervisor.status, .serverStopped(code: SIGKILL))
+        await wait(15) { $0 == .watching(apps: "Mail") }
+        XCTAssertEqual(supervisor.status, .watching(apps: "Mail"))
+        XCTAssertNotEqual(try pids()[0], first[0])
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: folder.appendingPathComponent("data/logs/previous-server.log").path))
+    }
+
+    func testPauseBeatsAPendingRestart() async throws {
+        allow()
+        await supervisor.start(repo: repo, apps: "Mail", today: nil)
+        kill(try pids()[1], SIGKILL)
+        await wait(5) { $0 != .watching(apps: "Mail") }
+        supervisor.pause()
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(supervisor.status, .paused)
+    }
+
+    func testRestartsAreFewAndSpacedOut() {
+        var policy = RestartPolicy()
+        let now = Date(timeIntervalSince1970: 0)
+        XCTAssertEqual((0..<4).map { policy.next(at: now.addingTimeInterval(Double($0))) }, [1, 5, 20, nil])
+        XCTAssertEqual(policy.next(at: now.addingTimeInterval(RestartPolicy.window + 10)), 1)
+    }
+}

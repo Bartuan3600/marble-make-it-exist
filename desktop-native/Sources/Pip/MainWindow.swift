@@ -320,8 +320,12 @@ struct SettingsView: View {
                 Line(label: "Your data", detail: model.paths.root.path) {
                     QuietButton(title: "Show in Finder") { model.showDataFolder() }
                 }
-                Line(label: "Local brain", detail: model.repoRoot?.path ?? "Not found") {
-                    QuietButton(title: "Choose folder…") { model.chooseRepo() }
+                if model.hasOwnEngine {
+                    Line("Local brain", value: "Built into Etc.")
+                } else {
+                    Line(label: "Local brain", detail: model.repoRoot?.path ?? "Not found") {
+                        QuietButton(title: "Choose folder…") { model.chooseRepo() }
+                    }
                 }
                 Text("The keys work only while the pill is on screen. Eti decides on this Mac only, skips password fields, and reads only the apps listed above.")
                     .font(Theme.small()).foregroundStyle(Theme.quietInk).padding(.top, 16)
