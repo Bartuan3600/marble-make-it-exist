@@ -1,0 +1,170 @@
+import XCTest
+@testable import PipCore
+
+final class SavedRoutineTests: XCTestCase {
+    private final class Memory: TableWriter, @unchecked Sendable {
+        var state: TableState
+        var failAt: Int?
+        init(_ state: TableState) { self.state = state }
+        func read() throws -> TableState { state }
+        func replace(row: Int, expected: TableState, with values: [String]) throws {
+            guard state == expected, row != failAt else { throw CocoaError(.fileWriteUnknown) }
+            state.rows[row - 2] = values
+        }
+    }
+
+    private let blank = ["", "", ""]
+    private let headers = ["Invoice", "Vendor", "Amount"]
+    private let invoices = [["INV-001", "Fictional Paper", "€12"], ["INV-002", "Acme", "€15"],
+                            ["INV-003", "Maple Works", "€800"], ["INV-004", "Blue Sky", "€25"]]
+
+    private func table(_ name: String, _ rows: [[String]], sheet: String = "Work") -> Memory {
+        Memory(TableState(documentID: "/tmp/example.numbers", sheet: sheet, table: name, headers: headers, rows: rows))
+    }
+
+    private func batch(_ book: SavedRoutineBook, _ log: Memory, source: Memory? = nil) -> TableBatch {
+        TableBatch(table: log, source: source ?? table("Invoices", invoices), key: "Invoice",
+                   savedRoutines: book, today: { "today" })
+    }
+
+    func testTeachConfirmVerifyNameRestartOfferApproveUndoRemove() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let book = SavedRoutineBook(url: file)
+        let log = table("Log", Array(repeating: blank, count: 4))
+        let first = batch(book, log)
+        let baseline = await first.observe()
+        XCTAssertNil(baseline)
+        log.state.rows[0] = invoices[0]
+        let seen = await first.observe()
+        let run = try XCTUnwrap(seen)
+        XCTAssertNil(run.candidate)
+        let sentence = "Always skip Acme"
+        let draft = await first.previewRule(sentence, for: run.id)
+        let preview = try XCTUnwrap(draft)
+        XCTAssertEqual(preview.skippedSummary, "1 skipped · Acme")
+        XCTAssertEqual(preview.preview.rows.map(\.caseID), ["INV-003", "INV-004"])
+        XCTAssertTrue(book.unsaved.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        let stale = await first.approve(run.id)
+        let premature = await first.approve(preview.id)
+        XCTAssertNil(stale)
+        XCTAssertNil(premature)
+        XCTAssertTrue(book.confirm(sentence, scope: .routine, for: preview))
+        XCTAssertTrue(book.all.isEmpty)
+        XCTAssertEqual(book.unsaved.first?.rules, [sentence])
+        let changed = await first.applyLimit(preview.id)
+        let final = try XCTUnwrap(changed)
+        XCTAssertEqual(final.preview.rows, preview.preview.rows)
+        XCTAssertEqual(log.state.rows[1], blank)
+        let finished = await first.approve(final.id)
+        XCTAssertEqual(finished?.skippedSummary, "1 skipped · Acme")
+        let candidate = try XCTUnwrap(finished?.candidate)
+        XCTAssertEqual(candidate.key, "Invoice")
+        XCTAssertEqual(candidate.columns.map(\.source), headers)
+        XCTAssertEqual(candidate.suggestedName, "Invoices to Log by Invoice")
+        XCTAssertTrue(book.save(candidate, name: "Weekly invoices"))
+        XCTAssertFalse(book.save(candidate, name: "Overwrite"))
+        XCTAssertTrue(book.unsaved.isEmpty)
+        let json = try String(contentsOf: file, encoding: .utf8)
+        for value in ["INV-00", "Maple Works", "Blue Sky", "Fictional Paper", "€800"] {
+            XCTAssertFalse(json.contains(value), "No row values in routine storage")
+        }
+        let restarted = SavedRoutineBook(url: file)
+        let saved = try XCTUnwrap(restarted.all.first)
+        XCTAssertEqual(saved.name, "Weekly invoices")
+        XCTAssertEqual(saved.rules, [sentence])
+        let next = table("Log", Array(repeating: blank, count: 4))
+        let other = batch(restarted, table("Log", next.state.rows, sheet: "Other"))
+        let unrelated = await other.observe()
+        XCTAssertNil(unrelated)
+        let fresh = batch(restarted, next)
+        let offer = await fresh.observe()
+        let review = try XCTUnwrap(offer)
+        XCTAssertEqual(review.fromRoutine, "Weekly invoices")
+        XCTAssertTrue(review.isKnown)
+        XCTAssertEqual(review.preview.rows.map(\.caseID), ["INV-001", "INV-003", "INV-004"])
+        XCTAssertEqual(next.state.rows[0], blank)
+        let result = await fresh.approve(review.id)
+        XCTAssertEqual(result?.phase, .done)
+        XCTAssertNil(result?.candidate)
+        XCTAssertEqual(next.state.rows, [invoices[0], invoices[2], invoices[3], blank])
+        let undo = await fresh.undo(review.id)
+        XCTAssertEqual(undo, .removed)
+        XCTAssertEqual(next.state.rows, Array(repeating: blank, count: 4))
+        let again = batch(restarted, next)
+        let pending = await again.observe()
+        XCTAssertTrue(restarted.remove(saved.id))
+        let revoked = await again.approve(try XCTUnwrap(pending).id)
+        XCTAssertNil(revoked)
+        XCTAssertTrue(SavedRoutineBook(url: file).all.isEmpty)
+        let removed = await batch(restarted, next).observe()
+        XCTAssertNil(removed)
+    }
+
+    func testCancelDraftAndRespectScopedAndGlobalRules() async throws {
+        let book = SavedRoutineBook(url: nil)
+        let log = table("Log", [invoices[0], blank, blank, blank])
+        let engine = batch(book, log)
+        let first = await engine.prepare()
+        let run = try XCTUnwrap(first)
+        let draft = await engine.previewRule("Always skip Acme", for: run.id)
+        let reset = await engine.applyLimit(try XCTUnwrap(draft).id)
+        let restored = try XCTUnwrap(reset)
+        XCTAssertEqual(restored.preview, run.preview)
+        XCTAssertTrue(book.unsaved.isEmpty)
+        let rule = "Always skip invoices over €100"
+        XCTAssertTrue(book.confirm(rule, scope: .everywhere, for: restored))
+        XCTAssertTrue(book.confirm("Always skip Acme", scope: .routine, for: restored))
+        let changed = await engine.applyLimit(restored.id)
+        XCTAssertEqual(changed?.preview.rows.map(\.caseID), ["INV-004"])
+        XCTAssertEqual(changed?.skippedSummary, "2 skipped · Acme, over €100")
+        let other = await batch(book, table("Other", log.state.rows)).prepare()
+        XCTAssertEqual(other?.preview.rows.map(\.caseID), ["INV-002", "INV-004"])
+        XCTAssertTrue(book.removeRule(rule, routineID: nil))
+        XCTAssertTrue(book.removeRule("Always skip Acme", routineID: try XCTUnwrap(book.unsaved.first).id))
+        XCTAssertTrue(book.everywhere.isEmpty)
+        XCTAssertTrue(book.unsaved.isEmpty)
+    }
+
+    func testFailedRunCannotBeSavedAndNotesDoNotChangeRows() async throws {
+        let book = SavedRoutineBook(url: nil)
+        let log = table("Log", [invoices[0], blank, blank, blank])
+        let engine = batch(book, log)
+        let first = await engine.prepare()
+        let run = try XCTUnwrap(first)
+        let note = "Always sort by the latest date"
+        XCTAssertFalse(SavedRoutineBook.isActionable(note))
+        XCTAssertTrue(book.confirm(note, scope: .routine, for: run))
+        let changed = await engine.applyLimit(run.id)
+        let review = try XCTUnwrap(changed)
+        XCTAssertEqual(review.preview.rows, run.preview.rows)
+        log.failAt = 4
+        let result = await engine.approve(review.id)
+        XCTAssertEqual(result?.phase, .failed(2))
+        XCTAssertEqual(result?.preview.verifiedCount, 1)
+        XCTAssertNil(result?.candidate)
+        XCTAssertEqual(book.unsaved.first?.rules, [note])
+    }
+
+    func testManualExclusionSurvivesRulePreviewAndConfirmation() async throws {
+        let book = SavedRoutineBook(url: nil)
+        let log = table("Log", [invoices[0], blank, blank, blank])
+        let engine = batch(book, log)
+        let first = await engine.prepare()
+        let shorter = await engine.revise(try XCTUnwrap(first).id) { review in
+            var next = review
+            next.rows.removeLast()
+            return next
+        }
+        let rule = "Always skip Acme"
+        let proposed = await engine.previewRule(rule, for: try XCTUnwrap(shorter).id)
+        let draft = try XCTUnwrap(proposed)
+        XCTAssertEqual(draft.skippedSummary, "2 skipped · Acme, your choice")
+        XCTAssertTrue(book.confirm(rule, scope: .routine, for: draft))
+        let changed = await engine.applyLimit(draft.id)
+        let done = await engine.approve(try XCTUnwrap(changed).id)
+        XCTAssertEqual(done?.skippedSummary, draft.skippedSummary)
+        XCTAssertEqual(log.state.rows, [invoices[0], invoices[2], blank, blank])
+    }
+}
