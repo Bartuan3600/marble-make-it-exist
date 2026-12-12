@@ -23,7 +23,7 @@ from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
 KINDS = ("noticed", "offered", "held_back", "accepted", "waved_off", "edited", "answered", "finished", "undone",
-         "learned", "note", "step", "teach", "warned", "dismissed", "stopped")
+         "learned", "note", "step", "teach", "warned", "dismissed", "stopped", "reminder_approved")
 STEP_KINDS = ("open", "read", "click", "type", "save", "switch")  # StepEvent.kind (contract PR #48)
 MAX_ROWS = int(os.environ.get("PIP_DIARY_MAX_ROWS", "") or 20000)  # cap for the in-memory diary
 MAX_SCREENS = 500
@@ -145,6 +145,76 @@ class SessionDiary:
                 if self.max_rows and self._inserts % 100 == 0:
                     self._trim()
         return row
+
+    def reminder_pending(self, session_id: str, case_id: str) -> bool:
+        with self._lock:
+            return self._conn.execute("""
+                SELECT 1 FROM diary a
+                WHERE a.session_id=? AND a.case_id=? AND a.kind='reminder_approved'
+                  AND NOT EXISTS (SELECT 1 FROM diary r WHERE r.proposal_id=a.proposal_id
+                                  AND r.kind IN ('finished','stopped')) LIMIT 1
+            """, (session_id, case_id)).fetchone() is not None
+
+    def verified_reminders(self) -> int:
+        """Across this private diary, excluding examples, other executors and reversed saves."""
+        with self._lock:
+            return self._conn.execute("""
+                SELECT count(*) FROM diary a
+                WHERE a.kind='reminder_approved'
+                  AND EXISTS (SELECT 1 FROM diary f WHERE f.proposal_id=a.proposal_id AND f.kind='finished')
+                  AND NOT EXISTS (SELECT 1 FROM diary u WHERE u.proposal_id=a.proposal_id AND u.kind='undone')
+            """).fetchone()[0]
+
+    def reminder_receipt(self, event: dict, day: str) -> Optional[dict]:
+        """Append a verified result to the original approval, even after switching Mail messages.
+
+        The diary is the only ledger. Never use outcome_offer's legacy most-recent-case fallback.
+        Serialize the read and insert across both threads and SQLite connections.
+        """
+        pid, kind = event["proposal_id"], event["kind"]
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            rows = {r["kind"]: r for r in self._conn.execute(
+                "SELECT * FROM diary WHERE proposal_id=? AND kind IN ('reminder_approved','finished','undone','stopped')",
+                (pid,))}
+            approval = rows.get("reminder_approved")
+            if not approval or approval["case_id"] != event["case_id"]:
+                return None
+            expected = json.loads(approval["detail"])
+            if any(expected[k] != event[k] for k in ("offer_id", "revision")):
+                return None
+            metadata = dict(routine_id=approval["routine_id"], option_id=approval["option_id"],
+                            action_type=approval["action_type"], proposal_id=pid, day=day)
+            saved = rows.get("finished")
+            if kind == "not_saved":
+                if saved:
+                    return None
+                if "stopped" not in rows:
+                    self.add(approval["session_id"], approval["case_id"], "stopped", "Reminder not saved", **metadata)
+                return {"ok": True, "kind": kind, "verified_count": self.verified_reminders()}
+            if "stopped" in rows or expected["due_date"] != event["due_date"]:
+                return None
+            item = hashlib.sha256(event["item_id"].encode()).hexdigest()
+            elapsed = event.get("elapsed_ms")
+            if saved:
+                detail = json.loads(saved["detail"] or "{}")
+                if detail.get("item_hash") != item or (kind == "finished" and "undone" in rows):
+                    return None
+                elapsed = detail.get("run_ms")
+            elif kind == "undone" or self._conn.execute(
+                "SELECT 1 FROM diary WHERE kind='finished' AND instr(detail,?)>0 LIMIT 1", (item,)
+            ).fetchone():
+                return None  # The same EventKit item cannot verify a second proposal.
+            if kind not in rows:
+                detail = {"item_hash": item}
+                if kind == "finished" and elapsed is not None:
+                    detail["run_ms"] = elapsed
+                self.add(approval["session_id"], approval["case_id"], kind, "Apple Reminder " + kind,
+                         detail=detail, **metadata)
+            result = {"ok": True, "kind": kind, "verified_count": self.verified_reminders()}
+            if kind == "finished" and elapsed is not None:
+                result["elapsed_ms"] = elapsed
+            return result
 
     def _trim(self) -> None:
         """Keep only the newest `max_rows` lines (in-memory diary only)."""
