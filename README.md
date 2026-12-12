@@ -6,7 +6,7 @@
   <b>Your editor finishes your line of code. Etc. finishes your paperwork.</b><br>
   A native Mac app that notices which job you just started, shows its plan, and finishes it after one yes.
 </p>
-
+Download: https://etc.maxihuang.com/
 <p align="center">
   <a href="#try-it">Try it</a> ·
   <a href="#why-we-built-it">Why</a> ·
