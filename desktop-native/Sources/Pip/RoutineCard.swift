@@ -119,9 +119,9 @@ struct RoutineCardView: View {
                     case .checked:
                         Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
                             .transition(reduceMotion ? .opacity : .scale(scale: 0.4).combined(with: .opacity))
-                    case .failed:
-                        Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
-                    case .unchecked:
+                    // The engine's "failed" means the row could not be read back as proposed,
+                    // the same thing the window shows as "Couldn't verify", so both use "?".
+                    case .failed, .unchecked:
                         Text("?").font(.system(size: 13, weight: .bold))
                     }
                 }
@@ -186,7 +186,7 @@ enum ItemMark: Equatable {
         switch self {
         case .none: return ""
         case .checked: return ". Done and checked."
-        case .failed: return ". Failed."
+        case .failed: return ". Could not verify."
         case .unchecked: return ". Done, not checked."
         }
     }
