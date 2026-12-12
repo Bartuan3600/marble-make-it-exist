@@ -58,6 +58,10 @@ final class PillController {
     /// The result stands alone this long before the pill asks to save it.
     static let saveQuestionWait = 2.5
     private var saveRun = 0
+    /// Heard words leave this long after the last word (or after what Eti made of them came).
+    static let heardSeconds = 1.5
+    private var heardKey: String?
+    private var heardRun = 0
     private var saveLeft = saveSeconds
     private var saveTick = Date()
 
@@ -93,6 +97,20 @@ final class PillController {
                     DispatchQueue.main.asyncAfter(deadline: .now() + Self.saveQuestionWait) { [weak self] in
                         guard let self, run == self.saveRun, self.scene.face?.saveRoutineName != nil else { return }
                         self.scene.saveQuestionDue = true
+                    }
+                }
+            }
+            var said: String?
+            if case .heard(let words, let understood) = face.prompt { said = words + "\n" + (understood ?? "") }
+            if said != heardKey {
+                heardKey = said
+                heardRun += 1
+                scene.heardFaded = false
+                if said != nil {
+                    let run = heardRun
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Self.heardSeconds) { [weak self] in
+                        guard let self, run == self.heardRun else { return }
+                        self.scene.heardFaded = true
                     }
                 }
             }
@@ -179,6 +197,9 @@ final class PillController {
         scene.hovering = false
         scene.resultRested = false
         scene.saveQuestionDue = false
+        scene.heardFaded = false
+        heardKey = nil
+        heardRun += 1
         saveRun += 1
         restRun += 1
         scene.slowSink = false
@@ -285,7 +306,7 @@ final class PillController {
         }
         // No item card on screen (none at all, the small prompt card stands in its place, or a
         // result's card has stepped back).
-        if scene.face?.prompt != nil || scene.hidesItemCard
+        if scene.shownPrompt != nil || scene.hidesItemCard
             || (scene.face?.why == nil && scene.face?.card == nil && scene.face?.plan == nil) {
             scene.cardFrame = .zero
         }

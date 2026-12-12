@@ -316,4 +316,101 @@ final class VoiceRoutineTests: XCTestCase {
         XCTAssertEqual(controller.stage, .result)
         XCTAssertTrue(controller.takesTreat)
     }
+
+    /// One finished run with something to save, the mic on. `asked`: does the pill show the question yet?
+    private func finishedRun(asked: Bool, book: SavedRoutineBook, voice: Speech) async throws -> TableRoutine {
+        let controller = TableRoutine()
+        controller.savedRoutines = book
+        controller.bringFront = { true }
+        controller.input = OfferInput(voice: voice)
+        controller.input?.listenAfterOffers = true
+        controller.saveAsked = { asked }
+        let invoices = [["INV-1", "Birch", "100"], ["INV-2", "Acme", "200"]]
+        let log = table("Log", Array(repeating: ["", "", ""], count: 3))
+        let batch = TableBatch(table: log, source: table("Inbox", invoices), key: "Invoice", savedRoutines: book)
+        _ = await batch.observe()
+        log.type(row: 0, invoices[0])
+        let first = await batch.observe()
+        controller.offer(try XCTUnwrap(first), from: batch)
+        controller.accept()
+        try await waitFor { controller.candidate != nil }
+        return controller
+    }
+
+    /// The result stands alone first. Until the pill asks, a spoken "save" saves nothing.
+    func testVoiceCannotSaveBeforeTheQuestionIsOnThePill() async throws {
+        let voice = Speech(), book = SavedRoutineBook(url: nil)
+        let controller = try await finishedRun(asked: false, book: book, voice: voice)
+        try voice.say("Save this as weekly invoices")
+        XCTAssertTrue(book.all.isEmpty)
+        XCTAssertNotNil(controller.candidate)
+        try voice.say("Yes")
+        XCTAssertTrue(book.all.isEmpty)
+        controller.saveAsked = { true }
+        try voice.say("Save this as weekly invoices")
+        XCTAssertEqual(book.all.map(\.name), ["weekly invoices"])
+        XCTAssertNil(controller.candidate)
+    }
+
+    /// Esc before the question is on the pill closes the result. On the question it is Not now: the result stays.
+    func testEscapeDeclinesOnlyAQuestionThatIsOnThePill() async throws {
+        let book = SavedRoutineBook(url: nil)
+        let early = try await finishedRun(asked: false, book: book, voice: Speech())
+        early.escape()
+        XCTAssertFalse(early.isOnScreen)
+        let asked = try await finishedRun(asked: true, book: book, voice: Speech())
+        asked.escape()
+        XCTAssertEqual(asked.stage, .result)
+        XCTAssertNil(asked.candidate)
+        XCTAssertTrue(book.all.isEmpty)
+    }
+
+    /// "Already saved" is decided by the tables, not by the name: the same place is held, the same
+    /// table names in another document are not (those get the "… 2" name instead).
+    /// The finish-time guard uses this check. The engine ends a review when the book changes under
+    /// it, so that guard is a second layer and is not reached here.
+    func testBookHoldsTheSameTablesButNotTheSameNamesElsewhere() async throws {
+        let book = SavedRoutineBook(url: nil)
+        let invoices = [["INV-1", "Birch", "100"], ["INV-2", "Acme", "200"]]
+        func candidate(in document: String) async throws -> RoutineCandidate {
+            func at(_ name: String, _ rows: [[String]]) -> MemoryTable {
+                MemoryTable(TableState(documentID: document, sheet: "Invoices", table: name,
+                                       headers: ["Invoice", "Vendor", "Amount"], rows: rows))
+            }
+            let log = at("Log", Array(repeating: ["", "", ""], count: 3))
+            log.type(row: 0, invoices[0])
+            let seed = TableBatch(table: log, source: at("Inbox", invoices), key: "Invoice",
+                                  savedRoutines: SavedRoutineBook(url: nil))
+            let prepared = await seed.prepare()
+            let completed = await seed.approve(try XCTUnwrap(prepared).id)
+            return try XCTUnwrap(completed?.candidate)
+        }
+        let here = try await candidate(in: "/Demo/Voice.numbers")
+        let again = try await candidate(in: "/Demo/Voice.numbers")
+        let elsewhere = try await candidate(in: "/Demo/Other.numbers")
+        XCTAssertFalse(TableRoutine.bookHolds(here, in: book))
+        XCTAssertTrue(book.save(here, name: "Weekly"))
+        XCTAssertTrue(TableRoutine.bookHolds(again, in: book))
+        XCTAssertFalse(book.save(again, name: "Another name"))          // the book agrees: held
+        XCTAssertFalse(TableRoutine.bookHolds(elsewhere, in: book))
+        XCTAssertEqual(elsewhere.suggestedName, here.suggestedName)
+    }
+
+    /// Only words Eti acts on are shown and answered. The save question's name is cut at the end.
+    func testNearbySpeechIsIgnoredAndLongNamesAreCut() async throws {
+        XCTAssertTrue(PillLook.isCommand("Yes, but only over 100 euros"))
+        XCTAssertTrue(PillLook.isCommand("call it invoice log"))
+        XCTAssertTrue(PillLook.isCommand("Not now."))
+        XCTAssertFalse(PillLook.isCommand("Imagine if we"))
+        XCTAssertFalse(PillLook.isCommand("I know nothing about it"))   // "no" only as a word of its own
+        XCTAssertEqual(PillLook.shortName("Invoices to Invoice Log by Invoice ID"), "Invoices to Invoice Log…")
+        XCTAssertEqual(PillLook.shortName("Log invoices"), "Log invoices")
+
+        let voice = Speech(), book = SavedRoutineBook(url: nil)
+        let controller = try await finishedRun(asked: true, book: book, voice: voice)
+        try voice.say("Imagine if we")
+        XCTAssertNotNil(controller.candidate)
+        XCTAssertTrue(book.all.isEmpty)
+        XCTAssertEqual(controller.stage, .result)
+    }
 }

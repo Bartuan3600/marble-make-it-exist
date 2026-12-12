@@ -149,6 +149,8 @@ final class TableRoutine {
     /// What was left of the countdown when the pointer came over the result.
     private var resultLeft: Double?
     static let noteSeconds = PillMachine.shortSeconds
+    /// How long the pill says "Saved ✓".
+    static let savedSeconds = 2.0
     static let nudgeSeconds = 6.0
 
     var isOnScreen: Bool { stage != .off }
@@ -177,6 +179,24 @@ final class TableRoutine {
     static func yesKeyIsTreat(takesTreat: Bool, saveWaits: Bool, asked: Bool) -> Bool {
         if saveWaits { return !asked }
         return takesTreat
+    }
+    /// The pill shows "Save as …?" right now (the UI shows the result alone first). Before that
+    /// nothing may answer the question: not the yes key, not Esc, not a spoken "save".
+    var saveAsked: () -> Bool = { true }
+    /// Esc, the wave-off key and the ×. On the save question it is Not now (the rows stay). Before
+    /// the question is on screen there is nothing to decline: it closes the result, like any result.
+    func escape() {
+        if candidate != nil, saveAsked() { declineSave() } else { waveOff() }
+    }
+    /// Is this the same work the book already holds? The book compares a routine's tables; PipCore
+    /// keeps them internal, so they are read by reflection here. (A public check in PipCore would be
+    /// the clean way.) Unknown counts as "not held".
+    static func bookHolds(_ candidate: RoutineCandidate, in book: SavedRoutineBook) -> Bool {
+        func tables(_ value: Any) -> String? {
+            Mirror(reflecting: value).children.first { $0.label == "tables" }.map { String(reflecting: $0.value) }
+        }
+        guard let mine = tables(candidate) else { return false }
+        return book.all.contains { tables($0) == mine }
     }
     /// Eti heard praise while the microphone was on anyway. UI only.
     var onPraise: () -> Void = {}
@@ -519,7 +539,17 @@ final class TableRoutine {
     /// (`accept`, which approves the run on the pill by its own id); a plain no is the wave-off key.
     private func instructed(_ note: Instruction, spoken: Bool = true) {
         guard let batch, let shown = run, note.target == .table(shown.id), !spoken || (!windowLeft && canListen()) else { return }
+        if spoken, let said = input?.status.heard, !said.isEmpty, !PillLook.isCommand(said) {
+            // Somebody is talking, but not to Eti (no word it acts on). Nothing is shown and
+            // nothing changes; it keeps listening.
+            return listenAgain()
+        }
         if stage == .result, candidate != nil {
+            guard saveAsked() else {
+                // The pill still shows the result alone. Nobody was asked yet, so no answer counts.
+                if case .edit(let text) = note.intent, Treat.isPraise(text) { onPraise() }
+                return listenAgain()
+            }
             switch note.intent {
             case .approve, .save: saveRoutine()
             case .name(let name): saveRoutine(named: name)
@@ -740,11 +770,10 @@ final class TableRoutine {
     /// Stays on the verified result so saving (or declining) never takes Undo away.
     func saveRoutine(named name: String? = nil) {
         guard stage == .result, let candidate, let savedRoutines else { return }
-        let chosen = name ?? suggestedName ?? candidate.suggestedName
+        let chosen = (name ?? suggestedName ?? candidate.suggestedName).trimmingCharacters(in: .whitespacesAndNewlines)
         guard savedRoutines.save(candidate, name: chosen) else {
-            if Self.freeName(chosen, in: savedRoutines) == chosen {
-                // The name is fine and free, so the book said no for the other reason it has: this
-                // work is saved already. No name can change that: the question ends, the rows stay.
+            if Self.bookHolds(candidate, in: savedRoutines) {
+                // This work is saved already. No name can change that: the question ends, the rows stay.
                 self.candidate = nil
                 suggestedName = nil
                 input?.show(nil)
@@ -761,7 +790,9 @@ final class TableRoutine {
                 }
                 return
             }
-            routineNotice = "Could not save. Try another short name."
+            // A name the book would take, and still a no: the file could not be written.
+            routineNotice = Self.freeName(chosen, in: savedRoutines) == chosen
+                ? "Couldn’t save. Try again." : "Could not save. Try another short name."
             publish()
             listenAgain()
             return
@@ -774,9 +805,9 @@ final class TableRoutine {
         onRoutinesChanged()
         publish(nod: true)
         leaveResultLater()
-        // One line on the small card, then the card leaves. The result and Undo stay on the pill.
+        // The pill says "Saved ✓" for a moment, then shows the result again. Undo stays on it.
         Task {
-            try? await Task.sleep(for: .seconds(Self.noteSeconds))
+            try? await Task.sleep(for: .seconds(Self.savedSeconds))
             guard self.stage == .result, self.routineNotice == saved else { return }
             self.routineNotice = nil
             self.publish()
@@ -897,9 +928,12 @@ final class TableRoutine {
             ? result.candidate : nil
         // The yes key and the Save button save under the name on the card. A name that is taken
         // can never be saved, so the card never suggests one.
-        if let candidate, let savedRoutines, let free = Self.freeName(candidate.suggestedName, in: savedRoutines),
-           free != candidate.suggestedName {
-            suggestedName = free
+        if let asked = candidate, let savedRoutines {
+            if Self.bookHolds(asked, in: savedRoutines) {
+                candidate = nil          // saved already (while this run was up): nothing to ask
+            } else if let free = Self.freeName(asked.suggestedName, in: savedRoutines), free != asked.suggestedName {
+                suggestedName = free
+            }
         }
         understood = nil
         if result.phase == .done, let process { onAnswer(process, .yes) }

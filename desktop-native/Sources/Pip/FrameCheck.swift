@@ -84,6 +84,10 @@ enum FrameCheck {
                                demo: false, routine: workingRows)
 
         // Left: at rest. Right: the same look under the pointer.
+        // Words Eti does not act on: no card.
+        var nearby = looks[0]
+        nearby.voice?.heard = "Imagine if we"
+        saved.dismissable = true
         // After a run: the result alone, then the one question on the same pill, then the result again.
         var longName = save
         longName.saveRoutineName = "Invoices to Invoice Log by Invoice ID"
@@ -94,7 +98,8 @@ enum FrameCheck {
             ("Offer", looks[0], false), ("Working", working, false), ("Words heard", talking, false),
             ("Run finished · first 2.5 s", save, false), ("Then the one question", save, true),
             ("A long name", longName, true), ("A name is said", naming, true),
-            ("Answered · result", done, false), ("Stopped", failed, false)]
+            ("Saved · 2 s", saved, false), ("Then the result", done, false), ("Stopped", failed, false),
+            ("Someone talks nearby", nearby, false)]
         func cell(_ face: PillLook, asks: Bool, hovering: Bool) -> some View {
             let scene = PillScene()
             scene.face = face
@@ -105,7 +110,7 @@ enum FrameCheck {
                 DogHead(state: face.dog, awake: false, solid: true, contrast: false, scale: PillMetrics.dogScale)
                     .offset(y: PillMetrics.dogRest)
                 VStack(alignment: .leading, spacing: 12) {
-                    if let prompt = face.prompt {
+                    if let prompt = scene.shownPrompt {
                         RoutinePrompt(prompt: prompt, scene: scene, solid: true, strong: false)
                     } else if scene.hidesItemCard {
                     } else if let card = face.card {

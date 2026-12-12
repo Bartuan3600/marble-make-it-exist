@@ -2,8 +2,8 @@ import PipCore
 import SwiftUI
 
 /// The one small card above the pill that is not the item card. It comes only when Eti reads
-/// something back: the person's words as it hears them, a spoken rule, "Save as a routine?",
-/// and the name it was saved under.
+/// something back: the person's words as it hears them (only words it acts on) and a spoken rule.
+/// "Save as …?" and "Saved ✓" are on the pill itself.
 enum RoutinePromptLook: Equatable {
     /// The words heard so far, and once they are final what Eti made of them
     /// ("Yes", "Not now", "Change", "New rule"). The pill keeps Eti's own line meanwhile.
@@ -12,18 +12,12 @@ enum RoutinePromptLook: Equatable {
     /// Nothing is saved before the second yes; that yes is on the pill.
     /// `heard`: words said to this card; they take the small line while they are heard.
     case rule(String, scope: String, heard: String?)
-    /// After a checked finish. `canSay`: the microphone is on, so a spoken name works too.
-    case save(name: String, canSay: Bool, heard: String?)
-    /// "Saved as “Invoice log”": one line, then the card leaves.
-    case saved(String)
 
     /// Which card it is, whatever its words are: a new kind grows in, new words only change the text.
     var kind: Int {
         switch self {
         case .heard: return 0
         case .rule: return 1
-        case .save: return 2
-        case .saved: return 3
         }
     }
 }
@@ -31,8 +25,25 @@ enum RoutinePromptLook: Equatable {
 extension PillLook {
     /// The person's words as heard so far, for the small card above the pill. nil: nothing heard yet.
     var heardWords: String? {
-        guard let heard = voice?.heard, !heard.isEmpty else { return nil }
+        guard let heard = voice?.heard, !heard.isEmpty, Self.isCommand(heard) else { return nil }
         return heard
+    }
+
+    /// Words Eti acts on. Speech without one of them is somebody talking nearby: it is not shown
+    /// and not answered (TableRoutine.instructed asks the same question).
+    static let commandWords = ["yes", "yeah", "yep", "ok", "okay", "sure", "confirm", "approve", "do it", "go ahead",
+                               "no", "nope", "not now", "cancel", "stop", "undo",
+                               "save", "call it", "name it",
+                               "always", "never", "only", "skip", "exclude", "why"]
+    static func isCommand(_ words: String) -> Bool {
+        let letters = String(words.lowercased().map { $0.isLetter || $0.isNumber ? $0 : " " })
+        let plain = " " + letters.split(separator: " ").joined(separator: " ") + " "
+        return commandWords.contains { plain.contains(" \($0) ") } || Treat.isPraise(words)
+    }
+
+    /// The name on the save question: at most 24 characters, cut at the end.
+    static func shortName(_ name: String) -> String {
+        name.count > 24 ? name.prefix(24).trimmingCharacters(in: .whitespaces) + "…" : name
     }
 
     /// What Eti made of the words, once they are final: Yes · Not now · Change · New rule · Save.
@@ -68,7 +79,6 @@ extension PillLook {
         if saveRoutineName != nil {
             return heardWords.map { .heard($0, understood: understood) }
         }
-        if let savedLine { return .saved(savedLine) }
         // A plain offer: the words stand on their own small card, in place of the item card.
         if let heardWords { return .heard(heardWords, understood: understood) }
         return nil
@@ -77,7 +87,8 @@ extension PillLook {
     /// What Eti says on the pill's own line while a rule or a routine is being settled: the short
     /// notes that used to stand on the card, or the question that belongs to the rule card.
     var says: String? {
-        if let notice = routineNotice, savedLine == nil { return notice }
+        if savedLine != nil { return "Saved ✓" }       // on the pill itself, no card for it
+        if let notice = routineNotice { return notice }
         guard pendingRule != nil else { return nil }
         guard confirmRuleAndRun, let rows = routine?.items.count, rows > 0 else { return "Keep this rule?" }
         return "Keep rule and fill \(rows == 1 ? "1 row" : "\(rows) rows")?"
@@ -95,8 +106,7 @@ struct RoutinePrompt: View {
         VStack(alignment: .leading, spacing: 2) {
             switch prompt {
             case .heard(let words, let understood):
-                said(words, size: 15)
-                    .frame(minHeight: 20)
+                said(words, size: 13)
                 if let understood {
                     Text(understood)
                         .font(.system(size: 12, weight: .semibold))
@@ -122,41 +132,15 @@ struct RoutinePrompt: View {
                     .accessibilityHint("The rule is not kept.")
                 }
                 if let heard { said(heard, size: 12) } else { small("New rule · \(scope)") }
-            case .save(let name, let canSay, let heard):
-                HStack(spacing: 8) {
-                    big("Save as “\(name)”?", lines: 1).help(name)
-                    Spacer(minLength: 0)
-                    Button("Save", action: scene.onSaveRoutine)
-                        .buttonStyle(EtiButtonStyle(kind: .honey))
-                        .accessibilityLabel("Save as a routine named \(name)")
-                }
-                .frame(minHeight: 26)
-                HStack(spacing: 8) {
-                    if let heard { said(heard, size: 12) } else if canSay { small("Or say a new name.") }
-                    Spacer(minLength: 0)
-                    // A quiet no. The result and Undo stay on the pill.
-                    Button("Not now", action: scene.onWaveOff)
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.quietInk)
-                        .contentShape(Rectangle())
-                        .accessibilityHint("Keep the completed rows without saving a routine.")
-                }
-            case .saved(let line):
-                HStack(spacing: 8) {
-                    big(line, lines: 1)
-                    Spacer(minLength: 0)
-                    Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
-                        .frame(width: 12)
-                        .accessibilityHidden(true)
-                }
-                .frame(minHeight: 26)
             }
         }
         .foregroundStyle(Theme.ink)
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(width: RoutineCardView.width, alignment: .leading)
+        .padding(.vertical, prompt.kind == 0 ? 9 : 12)
+        .frame(width: prompt.kind == 0 ? nil : RoutineCardView.width, alignment: .leading)
+        // Heard words: the card hugs them, up to 320 wide. Longer words are cut at the front.
+        .frame(maxWidth: prompt.kind == 0 ? 320 : nil, alignment: .leading)
+        .fixedSize(horizontal: prompt.kind == 0, vertical: false)
         .modifier(PillSurface(solid: solid, strong: strong, shape: RoundedRectangle(cornerRadius: 18, style: .continuous)))
     }
 
@@ -175,7 +159,7 @@ struct RoutinePrompt: View {
             .foregroundStyle(Theme.quietInk)
             .lineLimit(1)
             .truncationMode(.head)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: size == 13 ? nil : .infinity, alignment: .leading)
             .accessibilityLabel("Heard so far: \(words)")
     }
 

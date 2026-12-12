@@ -41,7 +41,17 @@ final class PillScene {
     var hidesItemCard: Bool {
         guard compact, let face else { return false }
         if face.dismissable { return resultRested }
-        return !(face.valuesChanged || face.voice?.intent == .narrow)
+        // An offer keeps its rows on screen: a yes must be a yes to rows the person can see.
+        if case .progress = face.accessory { return true }
+        return false
+    }
+    /// Heard words stay 1.5 s after the last one, then their card fades (PillController counts it).
+    var heardFaded = false
+    /// The small card to draw now. Faded heard words are no card.
+    var shownPrompt: RoutinePromptLook? {
+        guard let prompt = face?.prompt else { return nil }
+        if case .heard = prompt, heardFaded { return nil }
+        return prompt
     }
     /// A finished run shows its result first; the save question comes a moment later, on the same
     /// pill. True once that moment is over (PillController counts it).
@@ -123,7 +133,7 @@ struct PillRootView: View {
                     // One card at a time. When Eti reads a rule back or asks to save a routine, that
                     // small card takes the place of the item card.
                     if let face = scene.face, scene.pillOpen {
-                        if let prompt = face.prompt {
+                        if let prompt = scene.shownPrompt {
                             RoutinePrompt(prompt: prompt, scene: scene, solid: solid, strong: contrast == .increased)
                                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scene.routineFrame = $0 }
                                 .onDisappear { scene.routineFrame = .zero }
@@ -166,7 +176,7 @@ struct PillRootView: View {
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.card?.items.count)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.plan?.title)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.valuesChanged)
-        .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.prompt?.kind)
+        .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.shownPrompt?.kind)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.pillOpen)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.hidesItemCard)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.compact)
@@ -482,12 +492,11 @@ struct PillLabel: View {
         if case .eti(let words) = face.line { shown = words }
         // The save question takes the result's line, unless Eti is answering something just said.
         let asks = scene.asksSave && face.says == nil && face.voice?.intent == nil
-        if asks, let name = face.saveRoutineName { shown = "Save as “\(name)”?" }
+        if asks, let name = face.saveRoutineName { shown = "Save as “\(PillLook.shortName(name))”?" }
         return Text(shown)
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(ink)
             .lineLimit(1)
-            .truncationMode(asks ? .middle : .tail)
             .monospacedDigit()
             .contentTransition(reduceMotion ? .opacity : .numericText())
             .animation(reduceMotion ? Theme.fade : .snappy(duration: 0.35), value: shown)
