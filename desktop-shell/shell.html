@@ -65,7 +65,7 @@
       <ul class="privacy">
         <li>Only replies you open in the practice desk</li>
         <li>No screen recording or account access</li>
-        <li>Simulated runs only. Nothing gets sent.</li>
+        <li>The tutorial is simulated. Nothing gets sent.</li>
       </ul>
       <button class="primary" data-go="preferences">Continue <svg class="icon"><use href="#arrow"/></svg></button>
       <button class="link" data-go="welcome">Back</button>
@@ -107,7 +107,8 @@
       <button class="primary" data-go="home" id="finish" hidden>Finish tour</button>
       <button class="link" id="leave-tour" data-go="desk">Exit tutorial</button>
     </div>
-    <div class="local"><strong><i></i>{{source}}</strong>MOCK_MODE=true</div>
+    <div class="local" id="simulation-label"><strong><i></i>{{source}}</strong>MOCK_MODE=true</div>
+    <div class="local" id="browser-label" hidden><strong><i></i>Local browser</strong>Run saves on a disposable desk.</div>
   </aside>
   <main>
     <div id="home" hidden>
@@ -122,6 +123,8 @@
         <svg viewBox="0 285 500 405" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><use href="#scene" width="500" height="690"/></svg>
         <div class="hero-pip" data-pip="scene"></div>
       </div>
+      <button class="row" id="local-open" {{local}}><svg class="icon"><use href="#desk-icon"/></svg><span><b>Use local browser</b>Approve a date change on a fresh copy of the Fern Workshop invoice in a private, offline browser.</span><svg class="icon"><use href="#arrow"/></svg></button>
+      <p class="muted" id="local-check" role="status" hidden></p>
       <button class="row" data-go="guide"><svg class="icon"><use href="#guide-icon"/></svg><span><b>Take the guided tour</b>Learn to inspect, edit and approve an offer.</span><svg class="icon"><use href="#arrow"/></svg></button>
       <button class="row" data-go="history"><svg class="icon"><use href="#time-icon"/></svg><span><b>Recent activity</b><span id="recent">No runs this session.</span></span><svg class="icon"><use href="#arrow"/></svg></button>
     </div>
@@ -138,7 +141,7 @@
       <label class="row"><span><b>Open details on hover</b>You can always click Pip to inspect the offer.</span><input type="checkbox" id="hover"></label>
       <label class="row"><span><b>Animate Pip</b>Follow your system’s reduced motion setting when enabled.</span><input type="checkbox" id="motion"></label>
       <label class="row"><span><b>Desk shortcuts</b>Available only while you’re in the practice desk.</span><input type="checkbox" id="shortcuts"></label>
-      <div class="keys"><div>Watch on or off <kbd>Ctrl Shift Space</kbd></div><div>Details <kbd>Alt ↑</kbd></div><div>Run simulation <kbd>Alt →</kbd></div><div>Not now <kbd>Esc</kbd></div></div>
+      <div class="keys"><div>Watch on or off <kbd>Ctrl Shift Space</kbd></div><div>Details <kbd>Alt ↑</kbd></div><div>Run offer <kbd>Alt →</kbd></div><div>Not now <kbd>Esc</kbd></div></div>
       <p class="muted">Watch starts off each time you open the desk. Preferences stay on this device. No screen, microphone or account permissions are needed.</p>
       <div class="actions"><button class="secondary" data-go="welcome">Replay setup</button><button class="secondary" data-window="hide">Hide to tray</button><button class="secondary" data-window="quit">Quit Pip</button></div>
     </div>

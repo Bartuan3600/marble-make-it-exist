@@ -7,9 +7,11 @@
   "main": "main.cjs",
   "scripts": {
     "start": "node launch.cjs",
-    "test": "node --test test/service.test.mjs test/chrome-main.test.mjs test/chrome-receiver.test.mjs",
+    "test": "node --test test/service.test.mjs test/chrome-main.test.mjs test/chrome-receiver.test.mjs test/local-run.test.mjs",
     "test:chrome-adapter": "node --test test/chrome-adapter.test.mjs",
     "test:chrome-overlay": "node --test test/chrome-overlay.test.mjs",
+    "test:local": "node --test test/local-browser.mjs",
+    "test:electron": "python -I -S -B test/hidden-desktop.py",
     "test:desktop": "node --test test/app.test.mjs",
     "compat": "node compat.mjs",
     "portable": "node portable.mjs",

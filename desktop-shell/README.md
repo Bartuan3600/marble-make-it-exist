@@ -1,24 +1,22 @@
 # Pip Practice for Windows
 
-Pip opens a first-run guide and the team's two fictional invoices in Electron. Watch starts off. No login, API key, browser extension, screen recording or external service is needed. This build forces `MOCK_MODE=true`.
+Pip opens a first-run guide and the team's two fictional invoices in Electron. Watch starts off. The default desk, tutorial and portable build use `MOCK_MODE=true`. No login, API key, browser extension, screen recording or external service is needed.
 
 ## For judges with a Windows x64 ZIP
 
 Extract **all** of `Pip-Practice-Windows-x64.zip` to a local folder. Open `Pip-win32-x64\Pip.exe`. No developer tools, Docker, installation or internet connection are required. The app displays **Offline replay**. This internal prototype is unsigned. Follow your device's normal security rules.
 
-## Get the desktop branch
+## Start from source
 
-From a clean location with private repo access, use PowerShell. Until the draft merges, the shell lives on `issue/32`. To test the underlying surfaces on main without the shell, see the last section.
+From the repository root in PowerShell, run
 
 ```powershell
-git clone --branch issue/32 --single-branch https://github.com/Bartuan3600/marble-make-it-exist.git pip-desktop-test
-cd pip-desktop-test
 .\desktop-shell\Start-Pip.cmd
 ```
 
 Source launch requires Node 22.12+ with npm (tested on Node 24), Python 3.11+ on PATH as `python` on Windows or `python3` on macOS, and a graphical session. First launch downloads Electron and test tooling if uncached. From an existing checkout run just the last line. The launcher never pulls Git changes. On macOS, try `cd desktop-shell && npm ci --prefer-offline && npm start`. macOS is unqualified.
 
-## Try it
+## Try the simulation
 
 1. Choose **Set up Pip**, review the privacy scope, pick hover or click-only preview, and start the tutorial. You can also skip to Home and replay setup in Settings.
 2. In the focused desk, turn on the bottom-right Watch switch. Select **INV-204** and **Read latest reply**. Pause for at least 600 ms.
@@ -28,6 +26,22 @@ Source launch requires Node 22.12+ with npm (tested on Node 24), Python 3.11+ on
 6. Hide to tray in Settings or use the tray icon. Hiding or minimizing turns Watch off. Choose **Show practice desk** and focus the desk to return. Close the main window or use **Quit Pip** to exit.
 
 Desk shortcuts are local to the app. **Ctrl Shift Space** toggles Watch, **Alt ↑** opens or closes details, **Alt →** runs an offer, and **Esc** dismisses details, waves off a closed offer or keeps a draft. Use Option in place of Alt on macOS. Tab and Enter never approve automatically. Settings can disable shortcuts, hover preview or motion.
+
+## Verify a local save from source
+
+The optional browser path needs Google Chrome and Python Playwright. On opt-in, Pip checks Python installations on PATH in order. If the first one lacks Playwright, Pip checks the next one before opening a session. A project virtual environment works. On Windows, check an interpreter with `python -I -c "import playwright.sync_api"`. The runner launches the installed Chrome channel with a new disposable profile when you approve a save. The capability check alone cannot guarantee that Chrome will start.
+
+1. Choose **Home → Use local browser**. Wait for the **Local browser** label. If the check fails, the desk stays on Home. Opening the normal practice desk always starts in simulation.
+2. Turn Watch on, select **INV-204** and choose **Read latest reply**. Inspect the offer, change **2026-12-14** to **2026-12-17** and choose **Run** once. Only this date field is eligible. The browser runs on its own offline copy of the synthetic invoice.
+3. Check that the invoice changes from **Open** with an empty date to **Follow-up on 2026-12-17**. Choose **Undo** while the receipt is visible (up to 30 seconds). Reopen INV-204 and check for **Open** with an empty date. Open **Activity** to review both verified results. Leaving this page ends the local session and restores your separate practice desk.
+4. Closing the preview, choosing **Not now**, switching cases or turning Watch off invalidates the offer. An interrupted or unverified action can have an unknown outcome. Pip never retries it or substitutes a simulation. Return to Home to start a fresh copy.
+
+### Isolated end-to-end checks
+
+After `npm ci --prefer-offline`, run these opt-in checks from `desktop-shell`. Both use disposable profiles. Neither captures the OS desktop or attaches to a running browser.
+
+- `npm run test:local` uses headless Chrome for the served desk and supplies the Electron bridge and overlay intents in the test. The first check exercises the live Pip assets, simulation and Undo with offline replay. The second uses the real Python browser executor and checks stale approvals, cancellation, one save, the reopened invoice, Activity and rejection of a second Undo. The text result includes the Git base revision, execution path and before/after values.
+- `npm run test:electron` requires Windows x64. It launches the actual Electron main process, sandboxed desk, overlay and preloads on a new Windows desktop that is never activated. The test verifies each window's desktop and owner before display, checks native hit regions, and sends input directly to the test windows. It checks Watch, desk focus, the edited approval, one Save and Undo, reopening INV-204, Activity and session close. The test writes no screenshots and removes its temporary profile on exit.
 
 ## Agent verification
 
@@ -52,17 +66,24 @@ npm run judge
 
 The optional Chrome coexistence test uses an installed Chrome with a fresh temporary profile, no extensions and a synthetic page. Set `$env:PIP_TEST_CHROME = '1'` before `npm run test:desktop` to include it. It backgrounds the owned desk via native hide and inactive show while a response is delayed, then sends input to the Chrome page. A duplicate launch exercises the same restore handler as the tray menu. The native Windows region check queries only the test overlay's window handle. The screenshots in ignored `artifacts/` come only from the app's two synthetic renderers.
 
-`npm run portable` builds an unsigned Windows folder locally. Keep **the entire folder** together. It needs no Python, npm or network at runtime. It uses the team's offline replay. Development launch uses the Python application with a temporary in-memory store. All receipts are simulated. Do not upload the build or test profiles.
+`npm run portable` builds an unsigned Windows folder locally. Keep **the entire folder** together. It needs no Python, npm or network at runtime. It uses the team's offline replay and cannot start the browser worker. Do not upload the build or test profiles.
 
 `npm run judge` rebuilds, creates a ZIP in `dist/`, prints SHA256, extracts it to a new directory and runs the setup and edited-invoice exercise against that executable. Only the test driver needs developer tools. The app under test has a disposable profile and a System32-only PATH.
 
 ## Integration boundary
 
 - The reviewed upstream practice HTML is loaded from the repo. Its script is served under a strict script policy. The case-pack picker is disabled and removed. Any change to that document requires a review of its inputs and an updated digest in `assets.mjs`.
-- From main `9c8afb99d489619214b5eb028cf67478e47a658a` (#26), `mountPipBrowser({ui:false, cssHref:false})` owns the notice detector, fields, state and API calls. Only the native overlay calls `mountPip`. It reuses the shared CSS. Revision-checked intents return to that same controller. The adapter marks notices as desktop and requests as mock. There is no second launcher injection, global keyboard listener or desktop capture.
-- A per-launch, authenticated loopback listener serves only listed assets and four checked routes. The two sandboxed renderers have different capabilities. The development adapter calls the team's `PipApp.handle` over private stdio with a minimal environment. Packaged mode calls the team's `createMockBackend`. No client-side retry or send confirmation is allowed.
-- With #20 on main, the Python adapter uses the shared proposal registry, approval checks and reversible mock executor. The shell never injects the web launcher, attaches to existing browser sessions, starts Docker or chooses the real execution modes. On the draft's earlier base the same adapter calls the original mock API.
+- `mountPipBrowser({ui:false, cssHref:false})` owns detection, edits and approval. The existing overlay returns revision-checked intents. The desktop service accepts only desktop notices. Any Chrome-connected tab remains responsible for its own save and verification under #45.
+- Electron adds separate desk and overlay credentials to the app's ephemeral `127.0.0.1` origin. Only the desk can request local capabilities. Source mode starts a separate in-memory `PipApp` over private stdio on opt-in. The worker checks `GET /api/v1/health` for browser capability, mock mode off and telemetry off. No provider keys, external URLs, send operation or Docker session are used. The packaged app uses `createMockBackend` only.
+- The service binds one offer to the local session, INV-204 and a monotonically increasing notice revision. The renderer gets opaque references. Real proposal and Undo tokens stay in the service. Execution has a 90-second deadline, with a 95-second client limit. The worker reads `/api/v1/cancel` while execution is in progress. A late reply cannot revive a cancelled offer.
+- The shared runner handles the only browser write. This opt-in uses #82's `browser_screen` path. Repeat suggestions stay advisory. The shell checks the run, mode, execution path, completed Save and on-screen verification steps, receipt and exact record. After Save and Undo the worker also reads `GET /api/v1/runs/{run_id}` privately. The stored run must match the response before the desk reflects it. Undo requires the same run, a consumed token and the exact previous session record. The runner closes the disposable page after execution, so Undo restores the session record and desk display. There is no second browser write.
 - `npm run compat` verifies the origin, fetches only main, compares relevant files and runs the shared and shell tests when they match. On drift it prints a review list and exits. It never checks out, resets, rebases, pulls or overwrites local edits.
+
+### Windows and macOS package boundary
+
+Only source runs can load the local browser adapter and its separate worker. The stock Electron entry point selects offline replay for `app.isPackaged` or `--replay`. Keep the asset list in `assets.mjs`, including `desktop/pip-live.mjs`, when staging the desk. Offline practice requires no additional #46 package files. The source-only `--connect-chrome-practice` flag routes approvals back to the paired tab as described in [Chrome practice](CHROME-RECEIVER.md).
+
+Bundling a Recall process alone does not enable local browser actions. To offer them in a future installer, the main process would need to supply an explicit `openBrowser()` capability backed by an owned bundled worker with Playwright and a compatible browser. That build would also need `local-run.mjs` and `local-client.mjs`. Keep the replay backend as the default and avoid using the source PATH lookup for packaged apps.
 
 ## Verify the shared main without this draft
 
@@ -75,14 +96,3 @@ python app/start_local.py --open
 ```
 
 Stop the web launcher with Ctrl+C. The Windows desktop shell starts its own service and needs none of these ports.
-
-To check the draft against newer main without touching existing checkouts, start in a new directory. This copies only the draft's desktop folder into a fresh main clone.
-
-```powershell
-git clone https://github.com/Bartuan3600/marble-make-it-exist.git pip-main-desktop-test
-cd pip-main-desktop-test
-git restore --source origin/issue/32 -- desktop-shell
-cd desktop-shell
-npm ci --prefer-offline
-npm run compat
-```

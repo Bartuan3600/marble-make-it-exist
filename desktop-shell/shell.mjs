@@ -59,7 +59,12 @@ function history() {
 function record(s) {
   if (s.mode === lastMode) return;
   lastMode = s.mode;
-  const title = { done: "Run simulated", undone: "Simulation undone", waved_off: "Waved off", error: "Run failed" }[s.mode];
+  const browser = page === "local";
+  const title = (browser
+    ? { done: "Local browser · Save verified", undone: "Local browser · Undo verified",
+        waved_off: "Local browser · Waved off", error: "Local browser · Outcome unknown" }
+    : { done: "Run simulated", undone: "Simulation undone", waved_off: "Waved off", error: "Simulation failed" }
+  )[s.mode];
   if (!title) return;
   logActivity(s.proposal.case_id + " · " + title, s.mode === "done" ? s.receipt.receipt_text : s.note);
 }
@@ -70,6 +75,11 @@ function logActivity(title, detail) {
   });
   activity.length = Math.min(20, activity.length);
   history();
+}
+export function interrupted() {
+  const text = "Stopped waiting. The outcome is unknown. No action was repeated.";
+  logActivity("INV-204 · Local browser · Outcome unknown", text);
+  warn(text);
 }
 function lesson(n, title, instruction, target) {
   el("#step").textContent = finished ? "TUTORIAL COMPLETE" : "STEP " + n + " OF 5";
@@ -106,13 +116,24 @@ function coach() {
 }
 
 export function startShell(onPageChange) {
-  function go(destination) {
+  let navigation = 0;
+  const header = el("#practice header p"), footer = el("#practice footer p");
+  const original = { header: header.textContent, footer: footer.textContent };
+  function go(destination, client) {
+    navigation++;
     page = destination;
     finished = false;
     document.body.dataset.page = page;
     pipSalto();
     const setup = ["welcome", "privacy", "preferences"].includes(page);
-    const practice = ["guide", "desk"].includes(page);
+    const local = page === "local";
+    const practice = ["guide", "desk", "local"].includes(page);
+    el("#simulation-label").hidden = local;
+    el("#browser-label").hidden = !local;
+    el("#local-check").hidden = true;
+    header.textContent = local ? "Local browser · Run saves the date on a fresh copy of INV-204. No emails are sent." : original.header;
+    footer.textContent = local ? "Leaving this page ends the local run. Activity keeps the result until you quit." : original.footer;
+    for (const id of ["draft", "saveDate", "reset"]) el("#" + id).hidden = local;
     el("#setup").hidden = !setup;
     el("#workspace").hidden = setup;
     for (const id of ["welcome", "privacy", "preferences", "home", "settings", "history"]) el("#" + id).hidden = page !== id;
@@ -137,9 +158,25 @@ export function startShell(onPageChange) {
       el("#case").hidden = true;
       for (const button of document.querySelectorAll("#queue button")) button.removeAttribute("aria-pressed");
     }
-    onPageChange();
+    onPageChange(client);
     coach();
   }
+  const open = el("#local-open");
+  if (!open.hidden) open.addEventListener("click", async () => {
+    const start = navigation;
+    const check = el("#local-check");
+    check.hidden = false;
+    check.textContent = "Checking the local browser…";
+    open.disabled = true;
+    try {
+      const { connectLocal } = await import("./local-client.mjs");
+      const client = await connectLocal({ unavailable: () => warn("Local browser unavailable. Open a fresh desk from Home.") });
+      if (start === navigation) go("local", client);
+      else client.close();
+    } catch {
+      check.textContent = "Local browser unavailable. Check Python Playwright and Chrome. No run started.";
+    } finally { open.disabled = false; }
+  });
   document.addEventListener("click", event => {
     const button = event.target.closest("button");
     if (button?.dataset.go && page !== button.dataset.go) go(button.dataset.go);
@@ -168,7 +205,7 @@ export function syncShell(s) {
   state = s;
   record(s);
   coach();
-  return { visible: ["guide", "desk"].includes(page), settings: preferences };
+  return { visible: ["guide", "desk", "local"].includes(page), settings: preferences };
 }
 export function suppressed(reason) {
   if (reason === "case_cooldown") warn("Recently run. Wait a little or try another invoice.");

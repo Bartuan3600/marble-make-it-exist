@@ -11,7 +11,7 @@ export const modules = [
 ];
 export const read = path => readFileSync(new URL("../" + path, import.meta.url), "utf8").replaceAll("\r\n", "\n");
 
-export function assets(label) {
+export function assets(label, local = false) {
   const html = read(deskPath);
   // Review any new scripts or case sources before letting them use the bridge.
   if (createHash("sha256").update(html).digest("hex") !==
@@ -19,6 +19,7 @@ export function assets(label) {
     throw new Error("Practice desk changed. Review the synthetic source and run npm run compat.");
   }
   const files = new Map(modules.map(path => ["/" + path, read(path)]));
+  if (local) files.set("/desktop-shell/local-client.mjs", read("desktop-shell/local-client.mjs"));
   // Keep the team's script intact. Serve it as an external script under a no-inline-script CSP.
   const source = html.match(/<script>([\s\S]+?)<\/script>/)[1];
   files.set("/practice.js", source);
@@ -29,6 +30,7 @@ export function assets(label) {
       "MOCK_MODE=true · " + label + ". Run simulates the result. Only Save changes this practice session.");
   files.set("/desk.html", read("desktop-shell/shell.html")
     .replace("<!-- practice -->", () => practice)
+    .replace("{{local}}", local ? "" : "hidden")
     .replaceAll("{{source}}", label));
   files.set("/overlay.html", read("desktop-shell/overlay.html"));
   return files;
