@@ -38,6 +38,12 @@ column and destination. It infers exact copies from an unambiguous example. It w
 on conflicting values or headers. Each approval belongs to a single preview. A stop
 takes effect between rows. Undo requires unchanged verified rows.
 
+The trial also exercises `TableShadow`, a read-only experiment. After explicit selection,
+it checks a prediction against the next complete row. A switch cancels the pending
+comparison. Earlier rows from outside this session cannot teach it. The caller must
+discard it on pause or loss of consent. It retains only row offsets and temporary
+hashes. It has no desktop listener, suggestion display or write path.
+
 [NumbersDocument](Sources/PipCore/NumbersDocument.swift) connects to a named table in
 the selected, saved foreground document on macOS. It accepts a single header row,
 no footer or formulas, text body cells and up to 512 cells. The file trial does

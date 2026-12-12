@@ -61,6 +61,22 @@ struct TransferCheck {
             try FileManager.default.copyItem(at: target.url, to: directory.appendingPathComponent("\(name)-undone.tsv"))
             print("\(name) passed. Next row \(expected[0]). Two rows confirmed and Undo restored the file.")
         }
+        // A separate opt-in trial. Only the fixture writer can change this file.
+        let study = FileTable(url: directory.appendingPathComponent("Silent.tsv"))
+        try blank.write(to: study.url, atomically: true, encoding: .utf8)
+        var silent = TableShadow()
+        silent.select(row: 2, key: "Ref", source: input, target: study)
+        try study.replace(row: 2, expected: study.read(), with: ["Dana", "R21", "Maple"])
+        guard silent.readBack(source: input, target: study) == .example else { throw Check.failed("No example") }
+        silent.select(row: 3, key: "Ref", source: input, target: study)
+        silent.interrupt()
+        silent.select(row: 4, key: "Ref", source: input, target: study)
+        try study.replace(row: 3, expected: study.read(), with: ["Mo", "R92", "Oak"])
+        let filled = try Data(contentsOf: study.url)
+        guard silent.readBack(source: input, target: study) == .matched,
+              silent.readBack(source: input, target: study) == .ignored,
+              try Data(contentsOf: study.url) == filled else { throw Check.failed("Silent readback") }
+        print("Silent trial passed. Returned to R92, matched the exact row once, file unchanged.")
         print("Evidence \(directory.path)")
     }
 }

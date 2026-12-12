@@ -181,6 +181,78 @@ final class NumbersTests: XCTestCase {
         XCTAssertTrue(t.writes.isEmpty)
     }
 
+    func testSilentPredictionNeedsEvidenceAndFollowsTheLastSelection() {
+        let queue = TestTable(TableState(documentID: "Workshop", sheet: "Queue", table: "Submissions",
+            headers: ["Ref", "Author", "Editor"],
+            rows: [["A1", "Bea", "Bea"], ["B2", "Jan", "Tao"], ["C3", "Bo", "Dee"],
+                   ["D4", "Uli", "Cal"], ["E5", "Freya", "Ali"]]))
+        let desk = TestTable(TableState(documentID: "Workshop", sheet: "Desk", table: "Assignments",
+            headers: ["Code", "Person"], rows: Array(repeating: ["", ""], count: 5)))
+        var study = TableShadow()
+        func select(_ row: Int) { study.select(row: row, key: "Ref", source: queue, target: desk) }
+        func readBack() -> TableShadow.Outcome { study.readBack(source: queue, target: desk) }
+
+        select(2)
+        study.interrupt()  // unrelated app
+        XCTAssertEqual(readBack(), .ignored)
+        select(2)
+        XCTAssertEqual(readBack(), .ignored, "A switch alone teaches nothing")
+        select(2)
+        desk.state.rows[0] = ["A1", "Bea"]
+        XCTAssertEqual(readBack(), .example)
+        select(3)
+        desk.state.rows[1] = ["B2", "Tao"]
+        XCTAssertEqual(readBack(), .example, "The first name matched both columns")
+        select(4)
+        select(5)  // returned to D4 before entering the next row
+        desk.state.rows[2] = ["D4", "Cal"]
+        XCTAssertEqual(readBack(), .matched)
+        XCTAssertEqual(readBack(), .ignored, "Each change counts only once")
+        select(4)
+        desk.state.rows[3] = ["C3", "Bo"]
+        XCTAssertEqual(readBack(), .different, "Do not learn from the answer before scoring it")
+        select(6)
+        desk.state.rows[4] = ["E5", "Ali"]
+        XCTAssertEqual(readBack(), .example, "A mismatch ends the streak")
+        XCTAssertTrue(desk.writes.isEmpty && queue.writes.isEmpty)
+    }
+
+    func testSilentPredictionDoesNotCountOldRowsAndScoresARecordMiss() {
+        let queue = source()
+        let desk = table()  // a pre-existing, perfect first row
+        var study = TableShadow()
+        study.select(row: 3, key: "Invoice", source: queue, target: desk)
+        desk.state.rows[1] = docs[1]
+        XCTAssertEqual(study.readBack(source: queue, target: desk), .example)
+        study.select(row: 4, key: "Invoice", source: queue, target: desk)
+        desk.state.rows[2] = docs[3]
+        XCTAssertEqual(study.readBack(source: queue, target: desk), .different)
+        XCTAssertTrue(desk.writes.isEmpty)
+    }
+
+    func testSilentPredictionDropsUnrelatedOrUnverifiableChanges() {
+        for scenario in 0..<8 {
+            let input = source()
+            let output = table()
+            output.state.rows[0] = blank
+            var study = TableShadow()
+            study.select(row: 2, key: "Invoice", source: input, target: output)
+            output.state.rows[0] = docs[0]
+            switch scenario {
+            case 0: study.interrupt()
+            case 1: input.state.rows[1][1] = "Changed"
+            case 2: output.state.rows[1] = docs[1]
+            case 3: output.state.rows[0] = docs[2]
+            case 4: output.state.rows[0][1] = ""
+            case 5: output.state.rows[0].removeLast()
+            case 6: study = TableShadow()
+            default: output.state.rows[0][1] = docs[1][0]
+            }
+            XCTAssertEqual(study.readBack(source: input, target: output), .ignored, "Scenario \(scenario)")
+            XCTAssertTrue(input.writes.isEmpty && output.writes.isEmpty)
+        }
+    }
+
     func testPersonalizedOrderFromTheExampleAlone() async throws {
         // Same input, same previously unseen headings. Only the user's first row changes.
         let records = TestTable(TableState(documentID: "/tmp/Triage.numbers", sheet: "QA", table: "Queue",
