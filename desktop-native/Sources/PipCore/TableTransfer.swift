@@ -132,6 +132,10 @@ public struct AmountLimit: Codable, Hashable, Sendable {
     }
 }
 
+/// Only the adapter knows whether a write started. A generic timeout, partial write
+/// or unknown Apple Event failure must never be treated as safe to retry.
+public enum TableFocusLoss: Error, Sendable { case beforeWrite, afterWrite }
+
 public protocol TableReader: Sendable {
     func read() throws -> TableState
 }
@@ -161,7 +165,8 @@ public extension TableWriter {
             try Task.checkCancellation()
         }
         try replace(row: row, expected: expected, with: values)
-        return try read()
+        do { return try read() }
+        catch is TableFocusLoss { throw TableFocusLoss.afterWrite }
     }
 }
 
@@ -570,6 +575,7 @@ public struct TableRun: Equatable, Sendable {
     /// The columns came from a known process or saved routine.
     public internal(set) var isKnown = false
     public internal(set) var needsClarification = false
+    public internal(set) var waitingForNumbers = false
 }
 
 private enum TableError: Error { case changed }
@@ -887,8 +893,40 @@ public actor TableBatch {
             let target = first + index
             let values = run.preview.rows[index].values
             do {
-                let live = try table.replaceAndRead(row: target + 2, expected: expected, with: values,
-                                                    checking: (source, inputs))
+                let live: TableState
+                while true {
+                    do {
+                        if run.waitingForNumbers {
+                            // Stay interruptible, without activating Numbers or opening a file.
+                            try await Task.sleep(for: .milliseconds(350))
+                            guard !stopRequested else { throw CancellationError() }
+                            guard try source.read() == inputs else { throw TableError.changed }
+                            let restored = try table.read()
+                            if run.preview.rows[index].state == .written {
+                                // The write already happened. Only read back, never submit it again.
+                                live = restored
+                                break
+                            }
+                            guard restored == expected else { throw TableError.changed }
+                            run.waitingForNumbers = false
+                            current = run
+                            await progress(run)
+                            guard !stopRequested, !Task.isCancelled else { throw CancellationError() }
+                        }
+                        live = try table.replaceAndRead(row: target + 2, expected: expected, with: values,
+                                                        checking: (source, inputs))
+                        break
+                    } catch let loss as TableFocusLoss {
+                        if loss == .afterWrite { run.preview.rows[index].state = .written }
+                        if !run.waitingForNumbers {
+                            run.waitingForNumbers = true
+                            current = run
+                            await progress(run)
+                        }
+                        guard !stopRequested, !Task.isCancelled else { throw CancellationError() }
+                    }
+                }
+                run.waitingForNumbers = false
                 run.preview.rows[index].state = .written
                 await progress(run)
                 guard live.verifies(values, at: target, replacing: expected) else { throw TableError.changed }
@@ -897,9 +935,11 @@ public actor TableBatch {
                 run.preview.rows[index].state = .verified
                 await progress(run)
             } catch is CancellationError {
+                run.waitingForNumbers = false
                 run.phase = .stopped
                 break
             } catch {
+                run.waitingForNumbers = false
                 run.preview.rows[index].state = .failed
                 run.phase = .failed(index + 1)
                 break
