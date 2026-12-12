@@ -127,7 +127,17 @@
           "re:\\b(?:we(?:'re| are)|i(?:'m| am)) paying\\b",
           "re:\\b(?:payment|transfer|money|balance|funds|instalment)\\b(?: to you)? (?:will (?:be (?:paid|transferred|settled|cleared)|reach|arrive)|leaves|goes out|is going out)\\b",
           "re:\\b(?:scheduled|booked|set up|confirm|confirmed) (?:the |our |a )?(?:bank )?(?:payment|transfer|wire)\\b",
-          "will be paid", "expect it"
+          "will be paid", "expect it",
+          "re:\\b(?:you(?:'ll| will)|you can) (?:have|receive|see|get|expect) (?:(?:the|our|your) )?(?:full )?(?:payment|transfer|funds|money|wire)\\b(?! (?:confirmation|advice|receipt|plan|schedule|proposal|terms|details|form|request|reminder)\\b)",
+          "re:(?:^|[.!,;\\n]\\s*|\\b(?:please|and|so|can|should|may) )expect (?:(?:the|our|your) )?(?:full )?(?:payment|transfer|funds|money|wire)\\b(?! (?:confirmation|advice|receipt|plan|schedule|proposal|terms|details|form|request|reminder)\\b)",
+          "re:\\b(?:payment|transfer|funds|money|wire|amount|balance)(?: for [^.!?\\n]{1,40})? (?:will|should) (?:land|arrive|reach|hit|follow|leave|be (?:in your|with you|there|on its way|made|processed|executed|released))\\b",
+          "re:\\b(?:payment|transfer|wire) (?:(?:for|of) [^.!?\\n]{1,40} )?(?:is|has been) (?:(?:now )?approved and )?(?:planned|scheduled|booked|lined up|queued|arranged|set up|set)\\b|\\b(?:invoice|bill) (?:is|has been) (?:(?:now )?approved and )?(?:due to be paid|(?:scheduled|booked|queued) for payment)\\b",
+          "re:\\bpayment (?:follows|to follow)\\b",
+          "re:\\b(?:we|i)(?:'ve| have) (?:now |just )?(?:lined up|set up|set|scheduled|booked|queued|arranged|planned) (?:(?:the|our|your|this|a) )?(?:bank )?(?:invoice|payment|transfer|funds|money|wire)\\b",
+          "re:\\b(?:we|i)(?:'re| are|'m| am) (?:going to|about to) (?:pay|settle|wire|remit|transfer)\\b",
+          "re:\\b(?:team|department|accounts|accounting|finance|bookkeeper|accountant|colleague) (?:is|are|will be) (?:paying|settling|wiring|transferring)\\b",
+          "re:\\b(?:it's|it is|is|'ll be|will be|go(?:es)? out|included|add(?:ed)? it|put it) (?:included )?(?:in|with|part of|to) (?:our|the|this|next|[a-z]+day's) (?:[a-z]+ )?(?:payment run|payments)\\b",
+          "re:\\b(?:invoice|bill|balance|amount|this|it)(?: will|'ll) be (?:settled|cleared|transferred|wired)\\b(?! by (?:our|the|an?)\\b)"
         ],
         "never_if": [
           "we paid", "already paid", "has been paid", "was paid", "have paid",
