@@ -2,9 +2,8 @@
 a macOS notification, and a loopback feed for the desktop pill.
 
 Pure Python stdlib. No macOS calls except `osascript` in Notifier (injectable),
-so this file is tested on Linux. The watcher never executes anything: accept and
-dismiss are only recorded, exposed on the feed and forwarded to the API's
-outcome route; the feed caller hears the API's verdict.
+so this file is tested on Linux. The watcher forwards feedback or reserves a native
+Reminder for the Mac client. It cannot save, send or undo anything.
 
 Shape follows the Chrome receiver in desktop-shell (PR #61): the current offer is
 {offer_id, revision, binding: "<session>/<case_id>", state} or null; an action names
@@ -14,6 +13,7 @@ the exact offer and revision it answers, and anything else is refused (409).
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import re
 import subprocess
@@ -100,6 +100,7 @@ class OfferBoard:
         self.offers: "OrderedDict[str, Dict[str, object]]" = OrderedDict()  # oldest first
         self.current_id: Optional[str] = None
         self.closed = False
+        self.approve_reminder = None
         self.outcomes: List[Tuple[str, str, str]] = []  # (case_id, proposal_id, mode): ids only
         self._cond = threading.Condition()
 
@@ -427,6 +428,32 @@ class OutcomePoster:
 # ---------------------------------------------------------------- loopback feed
 
 
+def reminder_approval(base_url: str, token: str, session_id: str):
+    """Reserve a native save. Never send the per-launch token through a proxy or redirect."""
+    url = urlsplit(base_url)
+    if (url.scheme != "http" or url.hostname not in ("127.0.0.1", "localhost") or url.username is not None
+            or url.path or url.query or url.fragment or not re.fullmatch(r"[a-fA-F0-9]{64}", token)):
+        raise ValueError("Native Reminders require a loopback API and a 32-byte hex launch token")
+    port = 80 if url.port is None else url.port
+    if not port:
+        raise ValueError("Native Reminders require a listening API port")
+
+    def approve(claim, revision):
+        event = {k: claim[k] for k in ("case_id", "proposal_id", "offer_id")}
+        event.update(kind="approved", session_id=session_id, revision=revision)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("POST", "/_native/reminder", json.dumps(event),
+                         {"Content-Type": "application/json", "Authorization": "Bearer " + token})
+            reply = conn.getresponse()
+            if reply.status == 200 and json.loads(reply.read(4096)).get("ok") is True:
+                return 200, dict(claim, forwarded=True, api_status=200)
+            return (409 if reply.status == 409 else 502), {"error": "unconfirmed", "api_status": reply.status}
+        finally:
+            conn.close()
+    return approve
+
+
 def _loopback_host(value: str, port: int) -> bool:
     return value in {f"{name}:{port}" for name in LOOPBACK_NAMES}
 
@@ -518,7 +545,10 @@ def make_handler(board: OfferBoard, on_act: Callable[[int, Dict[str, object]], V
             if status == 200:
                 claim = out
                 try:
-                    verdict = on_act(status, claim)
+                    if board.approve_reminder and claim["mode"] == "accepted":
+                        verdict = board.approve_reminder(claim, body["revision"])
+                    else:
+                        verdict = on_act(status, claim)
                 except Exception as exc:  # the answer was taken; never leave the caller hanging
                     log(f"[feed] answer for {claim['offer_id']} failed: {type(exc).__name__}")
                     verdict = (500, {"error": "internal", "revision": board.revision})

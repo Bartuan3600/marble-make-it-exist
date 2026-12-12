@@ -5,6 +5,9 @@ Python 3.9 stdlib plus macOS tools (`lsappinfo`, `screencapture`, `sips`). No UI
 
 ## Run
 
+For the opt-in Apple Mail demo, see [verified Reminders](REMINDERS.md).
+The default watcher records feedback only.
+
 ```bash
 python3 -m backend.watch                                   # OFF: prints how to turn it on
 python3 -m backend.watch --check                           # which permissions this launcher really has
