@@ -60,6 +60,7 @@ WEEKDAY_PREFIX_RE = re.compile(
 OFFSET_RE = re.compile(
     r"\b(?:(?:\w+\s+)?(?:days?|workdays?|weeks?|weekends?|fortnight|months?)|" + _WEEKDAY_FULL
     + r")\s+(?:from|after|before|following)\s+(?:(?:this|next|coming|on|the)\s+)*$", re.I)
+LOOK_BACK = 80  # characters before a day that can qualify it; keeps long threads fast
 WEEK_AFTER_RE = re.compile(r"\s+(?:week|fortnight)\b", re.I)  # "Friday week"
 # "the 22nd" with no month (#101): the month is implied only when exactly one such day falls in the
 # next IMPLIED_WINDOW_DAYS days (today included); otherwise the reply names no day code can pin down.
@@ -145,12 +146,13 @@ def _concrete(text: str, today: date, unclear: Optional[list] = None) -> list:
 def _settle(found: list, text: str, unclear: list) -> list:
     out: list = []
     for m in found:
-        offset = OFFSET_RE.search(text, 0, m.start)
+        near = max(0, m.start - LOOK_BACK)
+        offset = OFFSET_RE.search(text, near, m.start)
         if offset:
             unclear.append((offset.start(), m.end))
             continue
         if m.kind not in ("weekday", "relative"):
-            named = WEEKDAY_PREFIX_RE.search(text, 0, m.start) or re.match(_WEEKDAY_FULL, text[m.start:m.end], re.I)
+            named = WEEKDAY_PREFIX_RE.search(text, near, m.start) or re.match(_WEEKDAY_FULL, text[m.start:m.end], re.I)
             if named:
                 word = named.group(1) if named.re is WEEKDAY_PREFIX_RE else named.group()
                 start = named.start() if named.re is WEEKDAY_PREFIX_RE else m.start

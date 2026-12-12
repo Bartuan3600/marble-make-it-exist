@@ -57,6 +57,7 @@ const IMPLIED_WINDOW_DAYS = 31;
 const WEEKDAY_PREFIX_RE = new RegExp("\\b(" + Object.keys(WEEKDAYS).sort((a, b) => b.length - a.length).join("|") + ")\\.?,?\\s+(?:the\\s+)?$", "i");
 const WEEKDAY_START_RE = new RegExp("^" + WEEKDAY_FULL, "i");
 const OFFSET_RE = new RegExp("\\b(?:(?:\\w+\\s+)?(?:days?|workdays?|weeks?|weekends?|fortnight|months?)|" + WEEKDAY_FULL + ")\\s+(?:from|after|before|following)\\s+(?:(?:this|next|coming|on|the)\\s+)*$", "i");
+const LOOK_BACK = 80; // characters before a day that can qualify it
 const WEEK_AFTER_RE = /^\s+(?:week|fortnight)\b/i;
 const ROLLOVER_DAYS = 183;
 const DAY_MS = 86400000;
@@ -87,16 +88,17 @@ function resolveYear(month, day, year, today) {
 function settle(found, text, unclear) {
   const out = [];
   for (const m of found) {
-    const before = text.slice(0, m.start);
+    const near = Math.max(0, m.start - LOOK_BACK);
+    const before = text.slice(near, m.start);
     const offset = OFFSET_RE.exec(before);
-    if (offset) { unclear.push([offset.index, m.end]); continue; }
+    if (offset) { unclear.push([near + offset.index, m.end]); continue; }
     if (m.kind === "weekday") {
-      const week = WEEK_AFTER_RE.exec(text.slice(m.end));
+      const week = WEEK_AFTER_RE.exec(text.slice(m.end, m.end + LOOK_BACK));
       if (week) { unclear.push([m.start, m.end + week[0].length]); continue; }
     } else if (m.kind !== "relative") {
       const prefix = WEEKDAY_PREFIX_RE.exec(before);
       const word = prefix ? prefix[1] : (WEEKDAY_START_RE.exec(text.slice(m.start, m.end)) || [])[0];
-      if (prefix) m.start = prefix.index;
+      if (prefix) m.start = near + prefix.index;
       if (word && WEEKDAYS[word.toLowerCase()] !== weekdayOf(m.value)) { unclear.push([m.start, m.end]); continue; }
     }
     out.push(m);
