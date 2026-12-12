@@ -392,3 +392,50 @@ final class VoiceRoutineTests: XCTestCase {
         XCTAssertEqual(log.snapshot.rows[1], ["", "", ""])
     }
 }
+
+extension VoiceRoutineTests {
+    func testAutomaticOfferNeedsForegroundAndNeverActivatesNumbers() async throws {
+        let book = SavedRoutineBook(url: nil)
+        let rows = [["INV-1", "Birch", "100"], ["INV-2", "Acme", "200"]]
+        let source = table("Inbox", rows)
+        let blank = ["", "", ""]
+        func batch(_ log: MemoryTable) -> TableBatch {
+            TableBatch(table: log, source: source, key: "Invoice", savedRoutines: book)
+        }
+        let seed = batch(table("Log", [rows[0], blank]))
+        let review = await seed.prepare()
+        let done = await seed.approve(try XCTUnwrap(review).id)
+        XCTAssertTrue(book.save(try XCTUnwrap(done?.candidate), name: "Weekly"))
+        let saved = try XCTUnwrap(book.all.first)
+        for i in 1...3 { XCTAssertTrue(book.recordVerified(saved.id, runID: "test-\(i)")) }
+        for front in [false, true] {
+            let log = table("Log", [blank, blank])
+            let engine = batch(log)
+            let initial = await engine.observe()
+            let offer = try XCTUnwrap(initial)
+            XCTAssertTrue(offer.automaticEligible)
+            let controller = TableRoutine()
+            controller.savedRoutines = book
+            controller.numbersInFront = { front }
+            var activations = 0, reloads = 0
+            controller.bringFront = { activations += 1; return true }
+            controller.onRoutinesChanged = { reloads += 1 }
+            controller.offer(offer, from: engine)
+            if !front {
+                controller.numbersInFront = { true }
+                controller.offer(offer, from: engine)
+                XCTAssertEqual(controller.stage, .review)
+                XCTAssertEqual(log.snapshot.rows, [blank, blank])
+                continue
+            }
+            try await waitFor { controller.stage == .result }
+            XCTAssertEqual(activations, 0)
+            XCTAssertEqual(reloads, 1)
+            XCTAssertEqual(log.snapshot.rows, rows)
+            controller.undo()
+            try await waitFor { reloads == 2 }
+            XCTAssertEqual(log.snapshot.rows, [blank, blank])
+            XCTAssertEqual(book.all.first?.automatic, false)
+        }
+    }
+}
