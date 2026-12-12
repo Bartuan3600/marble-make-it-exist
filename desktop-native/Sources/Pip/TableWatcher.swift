@@ -37,11 +37,6 @@ struct TableSource {
 /// Nothing is offered for what was already there: the engine only answers a row typed while it watches.
 @MainActor
 final class TableWatcher {
-    private struct Watch {
-        let pair: TablePair
-        var batch: TableBatch
-    }
-
     static let interval = 1.0
     static let maxSources = 3
 
@@ -49,7 +44,7 @@ final class TableWatcher {
     private let routine: TableRoutine
     private var task: Task<Void, Never>?
     private var place: TablePlace?
-    private var watches: [Watch] = []
+    private var watches: [TableBatch] = []
     private var lastClassified = Date.distantPast
     private var lostFront = false
 
@@ -89,11 +84,12 @@ final class TableWatcher {
 
     /// A finished run leaves its batch done. A fresh batch on the same tables can learn again.
     private func renew(_ batch: TableBatch) {
-        guard let index = watches.firstIndex(where: { $0.batch === batch }) else { return }
-        let pair = watches[index].pair
-        let fresh = TableBatch(table: pair.table, source: pair.source, key: pair.key, limit: limit)
-        watches[index].batch = fresh
-        Task { _ = await fresh.observe() }   // the baseline: only rows typed from now on count
+        Task {
+            let fresh = await batch.nextBatch()
+            guard let index = watches.firstIndex(where: { $0 === batch }) else { return }
+            watches[index] = fresh
+            _ = await fresh.observe()   // only rows typed from now on count
+        }
     }
 
     private func tick() async {
@@ -102,7 +98,10 @@ final class TableWatcher {
             // The person looked away (to read the pill, a message, Terminal). The offer stays:
             // a yes brings Numbers back to the front first, and the engine checks the exact
             // document, sheet, table and cells again before it writes anything.
-            lostFront = true
+            if !lostFront {
+                lostFront = true
+                for batch in watches { await batch.interruptPrediction() }
+            }
             return
         }
         lostFront = false
@@ -113,17 +112,17 @@ final class TableWatcher {
             await settle(on: found)
             return
         }
-        for watch in watches {
-            if let review = await watch.batch.observe(), review.phase == .review {
+        for batch in watches {
+            if let review = await batch.observe(), review.phase == .review, !Task.isCancelled {
                 Log.write("tables: review of \(review.preview.rows.count) row(s)")
-                routine.offer(review, from: watch.batch)
+                routine.offer(review, from: batch)
             }
         }
         // The table changed under the review: the engine dropped it, so the pill drops it too.
         // A correction or a rule may have replaced the review while the engine answered: ask about the
         // one that is still on the pill, or a good offer would leave without a word.
         if let id = routine.reviewID, let batch = routine.batch {
-            let pending = await batch.pendingReviewID
+            let pending = await batch.visibleReviewID
             if pending != id, routine.reviewID == id { routine.withdraw() }
         }
     }
@@ -142,10 +141,10 @@ final class TableWatcher {
         let chosen = await Task.detached { pairs(found) }.value
         guard place == found else { return }
         watches = chosen.prefix(Self.maxSources).map { pair in
-            Watch(pair: pair, batch: TableBatch(table: pair.table, source: pair.source, key: pair.key, limit: limit))
+            TableBatch(table: pair.table, source: pair.source, key: pair.key, limit: limit)
         }
         Log.write("tables: \(found.tables.count) on the sheet, \(watches.count) source(s) to learn from")
-        for watch in watches { _ = await watch.batch.observe() }
+        for batch in watches { _ = await batch.observe() }
     }
 }
 

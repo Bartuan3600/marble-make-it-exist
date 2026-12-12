@@ -97,6 +97,7 @@ final class TableRoutine {
     var isBusy: Bool { stage == .working || stage == .undoing }
     /// The review on the pill, if one is.
     var reviewID: TableRun.ID? { stage == .review ? run?.id : nil }
+    var question: TableQuestion? { stage == .review ? run?.question : nil }
     /// Yes, why and wave-off while the review is up; wave-off is Stop while rows are written.
     var keys: [PillKey] {
         switch stage {
@@ -122,7 +123,8 @@ final class TableRoutine {
         voice = nil
         publish()
         guard let input else { return }
-        input.show(.table(review.id), cue: .rows(review.preview.rows.count))
+        // A question isn't an offer to save. Keep push-to-talk, never speak sheet labels.
+        input.show(.table(review.id), cue: review.question == nil ? .rows(review.preview.rows.count) : nil)
         heard(input.status)          // an unchanged status sends no update, but this pill needs it
     }
 
@@ -156,6 +158,19 @@ final class TableRoutine {
     }
 
     // MARK: What the person does
+
+    /// Controls must capture the id when presenting the question. A delayed click
+    /// must never pick a field in a later question or approve the revised review.
+    func answer(_ id: TableRun.ID, choice: TableQuestion.Choice) {
+        guard reviewID == id, question != nil, let batch else { return }
+        input?.cancel()
+        Task {
+            let result = await batch.answer(id, choice: choice)
+            guard reviewID == id else { return }
+            guard let result else { return withdraw() }
+            showRevision(result)
+        }
+    }
 
     /// ⌃⏎ or a click. Only the review the person sees is approved, by its own id.
     func accept() {
@@ -326,10 +341,7 @@ final class TableRoutine {
             case .review(let revised):
                 // A new review with a new id. The old approval is gone; the values open so the
                 // change can be read before a yes.
-                self.run = revised
-                if revised.needsClarification { self.understood = (.unclear, nil) }
-                self.whyPinned = true
-                self.input?.show(.table(revised.id))
+                return self.showRevision(revised)
             case .stopped:
                 return self.leave(finished: false)       // the engine dropped the review
             case .pending, .stale, .unavailable:
@@ -337,6 +349,17 @@ final class TableRoutine {
             }
             if let status = self.input?.status { self.heard(status) } else { self.publish() }
         }
+    }
+
+    private func showRevision(_ revised: TableRun) {
+        if question != nil { understood = nil }
+        run = revised
+        if revised.needsClarification { understood = (.unclear, nil) }
+        whyPinned = true
+        // Never start a second automatic listening window after an answer.
+        input?.show(.table(revised.id))
+        if let status = input?.status { heard(status) }
+        publish()
     }
 
     /// The rule changed in the window: the review on the pill follows it, with a new id and a fresh yes.

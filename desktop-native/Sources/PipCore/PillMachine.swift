@@ -95,6 +95,7 @@ public extension TableRun {
         }
         switch phase {
         case .review:
+            if let question { return face(question.prompt, .question, .none) }
             if needsClarification { return face("Which rows or date should I use?", .question, .none) }
             let why = WhyCard(what: "Fill \(count) in \(preview.destination)",
                               reason: "You just logged \(example) this way.",

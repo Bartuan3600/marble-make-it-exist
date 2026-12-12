@@ -9,7 +9,8 @@ for file in Package.swift build.sh README.md Resources/Info.plist \
     Sources/PipCore/TableTransfer.swift Sources/PipCore/NumbersDocument.swift \
     Sources/PipCore/ReviewReminder.swift Tests/PipCoreTests/ReviewReminderTests.swift \
     Sources/PipCore/OfferInput.swift Sources/PipCore/Steering.swift Sources/PipCore/MacVoice.swift \
-    Tests/PipCoreTests/OfferInputTests.swift Tests/PipCoreTests/NumbersTests.swift Tests/TransferCheck.swift \
+    Tests/PipCoreTests/OfferInputTests.swift Tests/PipCoreTests/NumbersTests.swift Tests/PipCoreTests/TableLearningTests.swift \
+    Tests/TransferCheck.swift \
     Tests/PipCoreTests/NativeReminderTests.swift Tests/PipCoreTests/ReminderRulesTests.swift \
     fixtures/01-clear-promise.eml fixtures/02-already-paid.eml fixtures/03-withdrawn.eml \
     fixtures/04-quoted.eml fixtures/05-wrong-invoice.eml fixtures/06-uncertain.eml; do

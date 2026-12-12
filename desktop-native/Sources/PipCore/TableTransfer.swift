@@ -161,14 +161,72 @@ public extension TableWriter {
     }
 }
 
-/// Reconstruct an exact copy from one or more demonstrated rows. We do not guess a
-/// transformation, rank fuzzy matches or use labels to resolve identical values.
+/// A choice names a field or a presentation, never a row to write.
+public enum TableQuestion: Equatable, Sendable {
+    public enum Choice: Sendable { case first, second }
+    case source(destination: String, first: String, second: String)
+    /// First uses the new format, second keeps the source text.
+    case dateFormat(destination: String, format: TableDateFormat)
+}
+
+/// Only two unambiguous forms of the same calendar day. No locale or time zone inference.
+public enum TableDateFormat: String, Sendable {
+    case iso = "YYYY-MM-DD"
+    case dotted = "DD.MM.YYYY"
+
+    static func read(_ text: String) -> Self? {
+        guard text.utf8.count == 10 else { return nil }
+        let iso = text.contains("-")
+        let parts = text.split(separator: iso ? "-" : ".", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts.allSatisfy({ $0.allSatisfy { $0.isASCII && $0.isNumber } }),
+              parts[1].count == 2, parts[iso ? 2 : 0].count == 2,
+              let year = Int(parts[iso ? 0 : 2]), (2000...2200).contains(year),
+              let month = Int(parts[1]), (1...12).contains(month),
+              let day = Int(parts[iso ? 2 : 0]) else { return nil }
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        let days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        return (1...days[month - 1]).contains(day) ? (iso ? .iso : .dotted) : nil
+    }
+
+    func render(_ text: String) -> String? {
+        guard let from = Self.read(text) else { return nil }
+        if from == self { return text }
+        return text.split(separator: from == .iso ? "-" : ".").reversed().joined(separator: self == .iso ? "-" : ".")
+    }
+
+    static func change(from original: String, to corrected: String) -> Self? {
+        guard original != corrected, let format = read(corrected), format.render(original) == corrected else { return nil }
+        return format
+    }
+}
+
+/// Only a confirmed date style travels to a later batch on this pair. No cell values.
+private struct DatePreference: Equatable, Sendable {
+    let source, target: [String]
+    let mapping: [Int]
+    let column: Int
+    let format: TableDateFormat
+
+    static func layout(_ table: TableState) -> [String] {
+        [table.documentID, table.sheet, table.table] + table.headers
+    }
+}
+
+private struct Answer: Sendable {
+    let question: TableQuestion
+    let choice: TableQuestion.Choice
+}
+
+/// Match demonstrated copies. Equal values are evidence for all matching columns.
+/// A single consequential ambiguity can be resolved by a person, never by column order.
 private struct CopyPattern {
     let example: String
     let rows: [TablePreview.Row]
     let leftOut: [TablePreview.LeftOut]
     let columns: [TablePreview.Column]
     let first: Int
+    var question: TableQuestion?
+    var date: DatePreference?
 
     fileprivate static func safe(_ value: String) -> Bool {
         guard let c = value.first, !"=+-@".contains(c), value.count <= 256,
@@ -178,7 +236,8 @@ private struct CopyPattern {
         }
     }
 
-    init?(source: TableState, target: TableState, key: String, selected: String? = nil, limit: AmountLimit? = nil) {
+    init?(source: TableState, target: TableState, key: String, selected: String? = nil, limit: AmountLimit? = nil,
+          preference: DatePreference? = nil, answer: Answer? = nil) {
         let width = target.headers.count
         let empty = [String](repeating: "", count: width)
         for t in [source, target] {
@@ -216,18 +275,12 @@ private struct CopyPattern {
                 candidates[column] = candidates[column].filter { c in
                     let value = source.rows[input][c]
                     if c == keyIndex || column == anchor { return value == example[column] }
-                    return CellAmount.matchesExample(value, source.numbers?[input]?[c],
-                                                     example[column], target.numbers?[row]?[column])
+                    let x = source.numbers?[input]?[c], y = target.numbers?[row]?[column]
+                    return CellAmount.matchesExample(value, x, example[column], y)
+                        || (x == nil && y == nil && TableDateFormat.change(from: value, to: example[column]) != nil)
                 }
             }
         }
-        let mapping = candidates.compactMap { $0.count == 1 ? $0.first : nil }
-        guard mapping.count == width, Set(mapping).count == width, mapping[anchor] == keyIndex else { return nil }
-        for (index, label) in target.headers.enumerated() {
-            if let named = source.headers.firstIndex(where: { $0.lowercased() == label.lowercased() }),
-               named != mapping[index] { return nil }
-        }
-
         var remaining: [[String]] = []
         var left: [TablePreview.LeftOut] = []
         for (index, row) in source.rows.enumerated() {
@@ -240,18 +293,74 @@ private struct CopyPattern {
             }
         }
         guard !remaining.isEmpty, remaining.count <= target.rows.count - first else { return nil }
+        let unresolved = candidates.indices.filter { candidates[$0].count != 1 }
+        let fields = candidates.flatMap { $0 }
+        guard unresolved.count <= 1, candidates[anchor] == [keyIndex],
+              Set(fields).count == fields.count, let exampleIndex = byKey[last[anchor]]
+        else { return nil }
+        for (i, label) in target.headers.enumerated() {
+            if let named = source.headers.firstIndex(where: { $0.lowercased() == label.lowercased() }),
+               candidates[i] != [named] { return nil }
+        }
+        self.first = first
+        self.example = last[anchor]
+        leftOut = left
+        let demo = source.rows[exampleIndex]
+        if let column = unresolved.first {
+            let pair = candidates[column].sorted()
+            // Ask only if both complete alternatives are safe, only the field is
+            // in doubt, and the answer makes a difference to an eligible row.
+            guard pair.count == 2, pair.allSatisfy({ demo[$0] == last[column] }),
+                  remaining.allSatisfy({ row in fields.allSatisfy { Self.safe(row[$0]) } }),
+                  candidates.indices.allSatisfy({ i in candidates[i].allSatisfy {
+                      TableDateFormat.change(from: demo[$0], to: last[i]) == nil
+                  } }) else { return nil }
+            let ask = TableQuestion.source(destination: target.headers[column],
+                                           first: source.headers[pair[0]], second: source.headers[pair[1]])
+            if let answer, answer.question == ask {
+                candidates[column] = [pair[answer.choice == .first ? 0 : 1]]
+            } else {
+                guard remaining.contains(where: { $0[pair[0]] != $0[pair[1]] }) else { return nil }
+                question = ask
+                columns = []
+                rows = []
+                return
+            }
+        }
+        let mapping = candidates.compactMap(\.first)
+        guard mapping.count == width else { return nil }
+        let changes = mapping.indices.filter { TableDateFormat.change(from: demo[mapping[$0]], to: last[$0]) != nil }
+        guard changes.count <= 1 else { return nil }
+        if let c = changes.first, let format = TableDateFormat.read(last[c]) {
+            let rule = DatePreference(source: DatePreference.layout(source), target: DatePreference.layout(target),
+                                      mapping: mapping, column: c, format: format)
+            let ask = TableQuestion.dateFormat(destination: target.headers[c], format: format)
+            if answer?.question == ask {
+                date = answer?.choice == .first ? rule : nil
+            } else {
+                date = rule
+                if preference != rule, remaining.contains(where: { TableDateFormat.read($0[mapping[c]]) != format }) {
+                    question = ask
+                }
+            }
+        } else if let preference, preference.source == DatePreference.layout(source),
+                  preference.target == DatePreference.layout(target), preference.mapping == mapping,
+                  TableDateFormat.read(last[preference.column]) != nil {
+            date = preference
+        }
         var rows: [TablePreview.Row] = []
         for (i, input) in remaining.enumerated() {
-            let values = mapping.map { input[$0] }
+            var values = mapping.map { input[$0] }
+            if let date {
+                guard let text = date.format.render(values[date.column]) else { return nil }
+                values[date.column] = text
+            }
             guard values.allSatisfy(Self.safe) else { return nil }
             let id = input[keyIndex]
             rows.append(.init(caseID: id, label: id, range: TablePreview.range(first + i, width: width), values: values))
         }
-        leftOut = left
         columns = mapping.indices.map { .init(source: source.headers[mapping[$0]], destination: target.headers[$0]) }
-        self.first = first
-        self.example = last[anchor]
-        self.rows = rows
+        self.rows = question == nil ? rows : []
     }
 }
 
@@ -271,6 +380,35 @@ public struct TableShadow: Sendable {
 
     /// Cancel on unrelated activity. Discard the whole study when permission ends.
     public mutating func interrupt() { pending = nil }
+
+    /// The watcher already has both snapshots. Predict the next eligible record
+    /// without selecting anything in Numbers or starting a second read.
+    fileprivate mutating func expect(_ row: TablePreview.Row, at slot: Int,
+                                     data: TableState, target: TableState, key: String) {
+        guard let k = data.headers.firstIndex(of: key),
+              let i = data.rows.firstIndex(where: { $0[k] == row.caseID }) else { return }
+        pending = Selection(before: stamp(data, target, k), start: slot, slot: slot, sourceIndex: i,
+                            keyIndex: k, prediction: row.values.hashValue)
+    }
+
+    /// Allow a row to be typed one cell at a time. Any other change invalidates
+    /// the comparison, including switching records before the row is complete.
+    fileprivate mutating func compare(data: TableState, table: TableState, previous: TableState) -> (Int, Outcome)? {
+        guard let p = pending else { return nil }
+        guard previous.sameTable(as: table), table.rows.indices.contains(p.slot),
+              table.rows.indices.allSatisfy({ $0 == p.slot || previous.sameRow($0, as: table) })
+        else { interrupt(); return nil }
+        let row = table.rows[p.slot]
+        guard row.count == table.headers.count, !row.allSatisfy(\.isEmpty) else { interrupt(); return nil }
+        if row.contains("") { return nil }
+        pending = nil
+        let result = score(p, data: data, table: table)
+        guard result == .matched || result == .different else { return nil }
+        let keys = Set(data.rows.map { $0[p.keyIndex] })
+        guard let actual = row.first(where: keys.contains),
+              !table.rows.prefix(p.slot).contains(where: { $0.contains(actual) }) else { return nil }
+        return (actual.hashValue, result)
+    }
 
     /// Physical row 2 is the first data row. A new selection replaces any older one.
     public mutating func select(row: Int, key: String, source: any TableReader, target: any TableReader) {
@@ -299,8 +437,12 @@ public struct TableShadow: Sendable {
     public mutating func readBack(source: any TableReader, target: any TableReader) -> Outcome {
         guard let p = pending else { return .ignored }
         pending = nil
-        guard let data = try? source.read(), let table = try? target.read(),
-              table.rows.indices.contains(p.slot) else { return .ignored }
+        guard let data = try? source.read(), let table = try? target.read() else { return .ignored }
+        return score(p, data: data, table: table)
+    }
+
+    private mutating func score(_ p: Selection, data: TableState, table: TableState) -> Outcome {
+        guard table.rows.indices.contains(p.slot) else { return .ignored }
         let row = table.rows[p.slot]
         var prior = table
         prior.rows[p.slot] = Array(repeating: "", count: table.headers.count)
@@ -413,6 +555,7 @@ public struct TableRun: Equatable, Sendable {
     public internal(set) var preview: TablePreview
     public let example: String
     public internal(set) var needsClarification = false
+    public internal(set) var question: TableQuestion?
 }
 
 private enum TableError: Error { case changed }
@@ -428,6 +571,13 @@ public actor TableBatch {
     private var inputs: TableState?
     private var first = 0
     private var current: TableRun?
+    private var answerUsed: Answer?
+    private var preference: DatePreference?
+    private var shadow = TableShadow()
+    private var scored = Set<Int>()
+    private var waitingForMatch = false
+    /// Counts belong to this set of inputs. Predictions never authorize a change.
+    public private(set) var predictions = (matched: 0, different: 0)
     private var stopRequested = false
     private var dismissedOn: String?
     private let today: @Sendable () -> String
@@ -437,12 +587,29 @@ public actor TableBatch {
     public init(table: any TableWriter, source: any TableReader, key: String,
                 limit: @escaping @Sendable () -> AmountLimit? = { nil },
                 today: @escaping @Sendable () -> String) {
+        self.init(table: table, source: source, key: key, limit: limit, today: today, preference: nil)
+    }
+
+    private init(table: any TableWriter, source: any TableReader, key: String,
+                 limit: @escaping @Sendable () -> AmountLimit?, today: @escaping @Sendable () -> String,
+                 preference: DatePreference?) {
+        self.preference = preference
         self.today = today
         self.limit = limit
         self.table = table
         self.source = source
         self.key = key
     }
+
+    /// Keep a confirmed style through watcher renewal, leaving the old run intact for Undo.
+    public func nextBatch() -> TableBatch {
+        TableBatch(table: table, source: source, key: key, limit: limit, today: today, preference: preference)
+    }
+
+    public func interruptPrediction() { shadow.interrupt() }
+
+    /// A question stays on screen but cannot trigger a reminder, approval or write.
+    public var visibleReviewID: TableRun.ID? { current?.phase == .review ? current?.id : nil }
 
     /// A reminder can only refer to the current unapproved review.
     public var pendingReviewID: TableRun.ID? { current?.phase == .review && current?.needsClarification == false ? current?.id : nil }
@@ -466,6 +633,7 @@ public actor TableBatch {
     private func review(requireNewRow: Bool) -> TableRun? {
         guard current == nil || current?.phase == .review else { return nil }
         guard let base = try? table.read(), let data = try? source.read() else {
+            shadow.interrupt()
             original = nil
             inputs = nil
             current = nil
@@ -474,17 +642,76 @@ public actor TableBatch {
         let previous = original
         let sameInput = inputs == data
         if current != nil, previous == base, sameInput { return nil }
+        if !sameInput || previous?.sameTable(as: base) != true {
+            shadow.interrupt()
+            scored.removeAll()
+            predictions = (0, 0)
+            waitingForMatch = false
+        } else if requireNewRow, let previous, previous != base,
+                  let (record, outcome) = shadow.compare(data: data, table: base, previous: previous),
+                  scored.insert(record).inserted {
+            // Score before learning. Even a full last row or a wrong guess counts.
+            waitingForMatch = outcome == .different
+            if waitingForMatch { predictions.different += 1 } else { predictions.matched += 1 }
+        }
         current = nil
+        answerUsed = nil
         original = base
         inputs = data
+        let limit = limit()
         guard dismissedOn != today(),
-              let pattern = CopyPattern(source: data, target: base, key: key, limit: limit()) else { return nil }
+              var pattern = CopyPattern(source: data, target: base, key: key, limit: limit, preference: preference)
+        else { return nil }
         if requireNewRow {
+            let r = pattern.first - 1
             guard sameInput, let previous, previous.sameTable(as: base),
-                  previous.rows[pattern.first - 1].contains(""),
-                  base.rows.indices.allSatisfy({ $0 == pattern.first - 1 || previous.sameRow($0, as: base) })
+                  previous.rows[r].count == base.headers.count,
+                  base.rows.indices.allSatisfy({ $0 == r || previous.sameRow($0, as: base) })
             else { return nil }
+            if !previous.rows[r].contains("") {
+                let changed = base.headers.indices.filter { previous.rows[r][$0] != base.rows[r][$0] }
+                guard changed.count == 1, let c = changed.first,
+                      previous.numbers?[r] == base.numbers?[r],
+                      let format = TableDateFormat.change(from: previous.rows[r][c], to: base.rows[r][c]),
+                      pattern.date?.column == c else { return nil }
+                // Changing the same cell back to the source spelling overrides
+                // the remembered choice, even during a still-open review.
+                if pattern.date?.format != format {
+                    guard let plain = CopyPattern(source: data, target: base, key: key, limit: limit),
+                          plain.question == nil, plain.date == nil else { return nil }
+                    preference = nil
+                    pattern = plain
+                }
+            }
+            if let row = pattern.rows.first {
+                shadow.expect(row, at: pattern.first, data: data, target: base, key: key)
+                // A wrong prediction earns no immediate repeat offer. Wait for
+                // a correct prediction on another record or an explicit review.
+                if waitingForMatch { return nil }
+            }
         }
+        return present(pattern, data: data, base: base, limit: limit)
+    }
+
+    /// Answers are scoped to this question and these exact cells. The returned
+    /// review has a new identifier and needs a separate approval.
+    public func answer(_ id: TableRun.ID, choice: TableQuestion.Choice) -> TableRun? {
+        guard let run = current, run.id == id, run.phase == .review, let question = run.question,
+              let data = inputs, let base = original else { return nil }
+        let answer = Answer(question: question, choice: choice)
+        guard matchesReview(), limit() == run.preview.limit,
+              let pattern = CopyPattern(source: data, target: base, key: key, limit: run.preview.limit,
+                                        preference: preference, answer: answer),
+              pattern.question == nil else { stop(); return nil }
+        answerUsed = answer
+        if case .dateFormat = question { preference = pattern.date }
+        if let row = pattern.rows.first {
+            shadow.expect(row, at: pattern.first, data: data, target: base, key: key)
+        }
+        return present(pattern, data: data, base: base, limit: run.preview.limit)
+    }
+
+    private func present(_ pattern: CopyPattern, data: TableState, base: TableState, limit: AmountLimit?) -> TableRun {
         first = pattern.first
         let destination = [base.documentID, base.sheet, base.table].joined(separator: " › ")
         var preview = TablePreview(destination: destination, headers: base.headers, rows: pattern.rows, learnedFrom: [], verifiedRunCount: nil)
@@ -492,8 +719,9 @@ public actor TableBatch {
         preview.columns = pattern.columns
         preview.sourceTable = data.table
         preview.key = key
-        preview.limit = limit()
-        let run = TableRun(id: TableRun.ID(), phase: .review, preview: preview, example: pattern.example)
+        preview.limit = limit
+        let run = TableRun(id: TableRun.ID(), phase: .review, preview: preview, example: pattern.example,
+                           needsClarification: pattern.question != nil, question: pattern.question)
         current = run
         return run
     }
@@ -509,7 +737,8 @@ public actor TableBatch {
     /// An edit consumes the old approval ID, including when the edit is unclear.
     /// The public steering path can only remove the last row or change a date.
     func revise(_ id: TableRun.ID, _ edit: @Sendable (TablePreview) -> TablePreview?) -> TableRun? {
-        guard let run = current, run.id == id, run.phase == .review else { return nil }
+        guard let run = current, run.id == id, run.phase == .review, run.question == nil else { return nil }
+        shadow.interrupt()
         guard matchesReview() else {
             stop()
             return nil
@@ -527,8 +756,13 @@ public actor TableBatch {
     public func applyLimit(_ id: TableRun.ID) -> TableRun? {
         guard let run = current, run.id == id, run.phase == .review, let original, let inputs else { return nil }
         let limit = limit()
-        guard let before = CopyPattern(source: inputs, target: original, key: key),
-              let now = CopyPattern(source: inputs, target: original, key: key, limit: limit) else {
+        shadow.interrupt()
+        guard !run.needsClarification,
+              let before = CopyPattern(source: inputs, target: original, key: key,
+                                       preference: preference, answer: answerUsed),
+              let now = CopyPattern(source: inputs, target: original, key: key, limit: limit,
+                                    preference: preference, answer: answerUsed),
+              before.question == nil, now.question == nil else {
             stop()
             return nil
         }
@@ -553,6 +787,7 @@ public actor TableBatch {
     public func dismiss(_ id: TableRun.ID) -> TableRun? {
         guard var run = current, run.id == id, run.phase == .review else { return nil }
         dismissedOn = today()
+        shadow.interrupt()
         current = nil
         original = nil
         run.phase = .dismissed
@@ -568,6 +803,7 @@ public actor TableBatch {
     /// Call on user intervention or a change of source while a run is pending.
     public func stop() {
         stopRequested = true
+        shadow.interrupt()
         if current?.phase == .review { current = nil; original = nil }
     }
 
@@ -576,6 +812,7 @@ public actor TableBatch {
         guard var run = current, run.id == id, run.phase == .review, !run.needsClarification,
               var expected = original, let inputs else { return nil }
         stopRequested = false
+        shadow.interrupt()
         let clock = ContinuousClock.now
         for index in run.preview.rows.indices {
             if index > 0 && (stopRequested || Task.isCancelled) {

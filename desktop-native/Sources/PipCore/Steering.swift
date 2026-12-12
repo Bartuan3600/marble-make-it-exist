@@ -81,6 +81,11 @@ public extension TableBatch {
             return .stopped
         }
         guard run.phase == .review else { return .stale }
+        if let question = run.question {
+            if instruction.intent == .why { return .explanation(question.prompt) }
+            guard let choice = question.choice(for: instruction.intent) else { return .unavailable }
+            return answer(id, choice: choice).map(SteeringReply.review) ?? .stale
+        }
         switch instruction.intent {
         case .why: return .explanation("The completed row for \(run.example) matched one source row and column order.")
         case .approve: return canApproveByVoice(id) ? .approve : .unavailable
@@ -92,6 +97,34 @@ public extension TableBatch {
             }
             guard let review = revise(id, { $0.edit(text, today: today) }) else { return .stale }
             return .review(review)
+        }
+    }
+}
+
+extension TableQuestion {
+    var prompt: String {
+        switch self {
+        case .source(let column, let first, let second): return "For \(column), use \(first) or \(second)?"
+        case .dateFormat(let column, let format): return "Use \(format.rawValue) for the other \(column) values?"
+        }
+    }
+
+    /// Only a whole field name disambiguates a source. Never let a yes pick a column.
+    func choice(for intent: Instruction.Intent) -> Choice? {
+        switch (self, intent) {
+        case (.source(_, let first, let second), .edit(let text)):
+            let name = text.lowercased()
+            if name == first.lowercased() { return .first }
+            if name == second.lowercased() { return .second }
+            return nil
+        case (.dateFormat, .approve): return .first
+        case (.dateFormat, .edit(let text)):
+            switch Instruction.answer(text) {
+            case "use the new format", "use this format": return .first
+            case "keep the source format", "keep original": return .second
+            default: return nil
+            }
+        default: return nil
         }
     }
 }
@@ -123,9 +156,13 @@ private extension TablePreview {
                       let date = today.resolve(String(part.dropFirst(prefix.count))) else { return nil }
                 let dates = headers.indices.filter { ["date", "due", "due date"].contains(headers[$0].lowercased()) }
                 guard dates.count == 1, let column = dates.first,
-                      rows.allSatisfy({ $0.values[column] != $0.caseID && DayDate(iso: $0.values[column]) != nil })
+                      rows.allSatisfy({ $0.values[column] != $0.caseID })
                 else { return nil }
-                for i in result.rows.indices { result.rows[i].values[column] = date.iso }
+                for i in result.rows.indices {
+                    guard let format = TableDateFormat.read(result.rows[i].values[column]),
+                          let value = format.render(date.iso) else { return nil }
+                    result.rows[i].values[column] = value
+                }
                 changedDate = true
             }
         }

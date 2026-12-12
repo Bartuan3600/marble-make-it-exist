@@ -52,16 +52,32 @@ swiftc -swift-version 6 -strict-concurrency=complete -warnings-as-errors -parse-
 "$trial/check"
 ```
 
-[TableBatch](Sources/PipCore/TableTransfer.swift) needs a selected source, unique ID
-column and destination. It infers exact copies from an unambiguous example. It waits
-on conflicting values or headers. Each approval belongs to a single preview. A stop
-takes effect between rows. Undo requires unchanged verified rows.
+[TableBatch](Sources/PipCore/TableTransfer.swift) needs a source, a unique ID column
+and a destination. One clear new row can trigger a review. The trial also checks
+what happens when one example leaves a choice.
 
-The trial also exercises `TableShadow`, a read-only experiment. After explicit selection,
-it checks a prediction against the next complete row. A switch cancels the pending
-comparison. Earlier rows from outside this session cannot teach it. The caller must
-discard it on pause or loss of consent. It retains only row offsets and temporary
-hashes. It has no desktop listener, suggestion display or write path.
+1. Both Start and End say Park on the first walk. The next two walks differ.
+   Choosing Start previews House and Peak. Choosing End previews Rose and Beach.
+   If more than one field needs a choice, Eti waits for another example.
+2. Change `2028-01-15` to `15.01.2028` in the demonstrated row. Confirming the
+   format previews `10.06.2028` and `13.12.2028`. Only the same calendar day
+   in ISO or dotted **text** qualifies. The choice lasts while watching this
+   table pair and column layout. Pausing discards it.
+3. Each answer prepares a fresh review. Only its separate approval can write.
+   Stop takes effect between rows. Undo checks the written rows and leaves the
+   demonstrated row in place.
+
+For controls, capture `TableRoutine.reviewID` with `question`. Pass that ID to
+`answer(_:choice:)` with `.first` or `.second` in source order. For a date these
+mean use the new format or keep the source format. Questions allow push-to-talk
+with a field name or “use this format”. They never start automatic listening.
+
+The watcher uses `TableShadow` to compare the next eligible row with a later
+manual entry. A miss pauses repeat offers until a different record matches.
+Scoring happens before learning, once per record in this input set. Switching
+away discards the prediction. The comparison keeps temporary hashes and offsets
+in memory and cannot write. The standalone selection trial also checks switching
+between records explicitly.
 
 [NumbersDocument](Sources/PipCore/NumbersDocument.swift) connects to a named table in
 the selected, saved foreground document on macOS. It accepts a single header row,
@@ -127,7 +143,7 @@ Both paths produce an [Instruction](Sources/PipCore/Steering.swift) tied to the
 original offer. For three rows, “Yes, but skip the last one and use Wednesday”
 previews two rows. “Only the first two” also narrows a review. The revised
 items and their read-back state are in `TableRun.face.routine`. A date change
-requires one unambiguous ISO date column named Date, Due
+requires one unambiguous ISO or dotted text date column named Date, Due
 or Due date. A weekday means its next occurrence. The same weekday as today
 needs clarification. A new review invalidates the old approval. Review the
 changes, then hold the talk key to say “yes”, click or use the approval key.

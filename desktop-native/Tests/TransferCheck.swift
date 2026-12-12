@@ -77,6 +77,40 @@ struct TransferCheck {
               silent.readBack(source: input, target: study) == .ignored,
               try Data(contentsOf: study.url) == filled else { throw Check.failed("Silent readback") }
         print("Silent trial passed. Returned to R92, matched the exact row once, file unchanged.")
+        try await checkLearning(in: directory)
         print("Evidence \(directory.path)")
+    }
+
+    private static func checkLearning(in directory: URL) async throws {
+        let input = FileTable(url: directory.appendingPathComponent("Walks.tsv"))
+        let data = "Mark\tStart\tEnd\tDay\nK5\tPark\tPark\t2028-01-15\nR9\tHouse\tRose\t2028-06-10\nH1\tPeak\tBeach\t2028-12-13\n"
+        try data.write(to: input.url, atomically: true, encoding: .utf8)
+        for (name, example, choice, expected) in [
+            ("Start", "Park", TableQuestion.Choice.first, ["House", "Peak"]),
+            ("End", "Park", .second, ["Rose", "Beach"]),
+            ("Day", "2028-01-15", .first, ["10.06.2028", "13.12.2028"])
+        ] {
+            let log = FileTable(url: directory.appendingPathComponent("\(name).tsv"))
+            try "Mark\tEntry\n\t\n\t\n\t\n".write(to: log.url, atomically: true, encoding: .utf8)
+            let batch = TableBatch(table: log, source: input, key: "Mark", today: { "trial" })
+            _ = await batch.observe()
+            try log.replace(row: 2, expected: log.read(), with: ["K5", example])
+            if name == "Day" {
+                guard let first = await batch.observe(), first.question == nil else { throw Check.invalid }
+                try log.replace(row: 2, expected: log.read(), with: ["K5", "15.01.2028"])
+            }
+            let before = try Data(contentsOf: log.url)
+            let rows = [["R9", expected[0]], ["H1", expected[1]]]
+            guard let ask = await batch.observe(), ask.question != nil, ask.preview.rows.isEmpty,
+                  await batch.approve(ask.id) == nil,
+                  let review = await batch.answer(ask.id, choice: choice), review.id != ask.id,
+                  review.preview.rows.map(\.values) == rows, try Data(contentsOf: log.url) == before,
+                  await batch.approve(review.id)?.preview.verifiedCount == 2,
+                  Array(try log.read().rows.dropFirst()) == rows else { throw Check.failed(name) }
+            try FileManager.default.copyItem(at: log.url, to: directory.appendingPathComponent("\(name)-saved.tsv"))
+            guard await batch.undo(review.id) == .removed, try Data(contentsOf: log.url) == before,
+                  try String(contentsOf: input.url, encoding: .utf8) == data else { throw Check.failed("Undo \(name)") }
+            print("\(name) passed. Answer produced \(expected). Approved two rows. Undo restored the file.")
+        }
     }
 }

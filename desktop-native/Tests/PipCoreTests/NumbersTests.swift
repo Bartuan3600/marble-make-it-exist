@@ -753,7 +753,7 @@ final class NumbersTests: XCTestCase {
 }
 
 // Access is serialized by TableBatch. Changes between awaited calls simulate user edits.
-private final class TestTable: TableWriter, @unchecked Sendable {
+final class TestTable: TableWriter, @unchecked Sendable {
     var allowsVoiceApproval = true
     var isFront = true
     var calls: [String] = []
