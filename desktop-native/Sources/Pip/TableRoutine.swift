@@ -178,7 +178,13 @@ final class TableRoutine {
     }
 
     private func listen(for review: TableRun, cue: OfferCue? = nil) {
-        guard !windowLeft, canListen(), let input else { return }
+        guard !windowLeft else { Log.write("voice table windowLeft"); return }
+        guard canListen() else {
+            Log.write("voice table windowInactive")
+            leftVoiceWindow()
+            return
+        }
+        guard let input else { Log.write("voice table noInput"); return }
         if cue == .confirmRule || cue == .saveRoutine, let cue {
             input.showPrompt(.table(review.id), cue: cue)
         } else {
