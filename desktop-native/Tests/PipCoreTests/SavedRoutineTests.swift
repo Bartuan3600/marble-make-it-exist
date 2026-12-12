@@ -102,6 +102,19 @@ final class SavedRoutineTests: XCTestCase {
         XCTAssertNil(removed)
     }
 
+    func testNeverForAcmePreviewsExclusionButNeverSkipIsOnlyANote() async throws {
+        let book = SavedRoutineBook(url: nil)
+        let log = table("Log", [invoices[0], blank, blank, blank])
+        let engine = batch(book, log)
+        let first = await engine.prepare()
+        let run = try XCTUnwrap(first)
+        let preview = await engine.previewRule("Never for Acme.", for: run.id)
+        XCTAssertEqual(preview?.preview.rows.map(\.caseID), ["INV-003", "INV-004"])
+        XCTAssertTrue(book.unsaved.isEmpty)
+        XCTAssertFalse(SavedRoutineBook.isActionable("Never skip Acme"))
+        XCTAssertEqual(log.state.rows[1], blank)
+    }
+
     func testCancelDraftAndRespectScopedAndGlobalRules() async throws {
         let book = SavedRoutineBook(url: nil)
         let log = table("Log", [invoices[0], blank, blank, blank])

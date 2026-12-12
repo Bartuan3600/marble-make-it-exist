@@ -573,7 +573,7 @@ public final class SavedRoutineBook: @unchecked Sendable {
     /// In particular, "never skip ..." is not an exclusion and stays a note.
     static func exclusion(_ text: String) -> (limit: AmountLimit?, name: String?) {
         let phrase = clean(text).replacingOccurrences(
-            of: #"^(?:never (?:include|copy|add)|always exclude) "#,
+            of: #"^(?:never (?:include|copy|add|for)|always exclude) "#,
             with: "skip ", options: [.regularExpression, .caseInsensitive])
         if let amount = AmountLimit(phrase: phrase) { return (amount, nil) }
         return (nil, OwnRule.name(in: phrase))
