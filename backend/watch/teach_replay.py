@@ -12,7 +12,7 @@ from backend.executor.controller import scripted_model
 from backend.executor.hybrid_router import ActionRequest, HybridActionRouter
 from backend.executor.mac_driver import MacOSUIDriver
 from backend.executor.review import ExpectedState
-from backend.executor.safety import SafetyGate
+from backend.executor.safety import commits
 from backend.watch.confidence import _pattern
 
 WRITES = {"type", "paste"}
@@ -150,17 +150,16 @@ def _target(snapshot, step):
 def _renamed(snapshot, step, steps, find):
     """The recorded control is gone. Ask which listed control does its job now, or None.
 
-    Code decides what may be chosen: enabled controls of the same kind with a unique name, none that sends, pays
-    or deletes, and none that another recorded step already uses. The person still confirms the new name."""
+    Code decides what may be chosen: enabled controls of the same kind with a unique name, none whose
+    label commits something (sends, pays, approves, closes, deletes ...), and none that another recorded step already uses. The person still confirms the new name."""
     anchor = step["anchor"]
     if not find or not anchor["label"] or any(
             e.role == anchor["role"] and e.name == anchor["label"] for e in snapshot.elements):
         return None  # still there, but disabled or ambiguous: a person has to look
     names = [e.name for e in snapshot.elements if e.role == anchor["role"]]
     used = {s["anchor"]["label"] for s in steps}
-    gate = SafetyGate()
     controls = [e for e in snapshot.elements if e.role == anchor["role"] and e.enabled and e.name.strip()
-                and names.count(e.name) == 1 and e.name not in used and not gate.risky_label(e.name)][:120]
+                and names.count(e.name) == 1 and e.name not in used and not commits(e.name)][:120]
     if not controls:
         return None
     chosen = find({"app": step["app"], "window": snapshot.window_title, "action": step["kind"],

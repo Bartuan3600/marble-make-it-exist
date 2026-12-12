@@ -59,7 +59,7 @@ class RepeatFeedTests(unittest.TestCase):
         desk = Desk({"Orders": ""})
         self.board.approve_reminder = lambda *_: (500, {"error": "wrong path"})
         watcher, _, _ = make_watcher(desk, FakeClock(), apps=("Numbers",), board=self.board,
-                                     outcome=OutcomePoster(api.base, log=lambda _: None))
+                                     outcome=OutcomePoster(api.base, log=lambda _: None, token=api.key))
         feed = FeedServer(self.board, 0, on_act=watcher.on_feed_action, log=lambda _: None).start()
         self.addCleanup(feed.stop)
         def accept(current):
@@ -72,7 +72,7 @@ class RepeatFeedTests(unittest.TestCase):
             event = dict(session_id=watcher.config.session_id, surface="desktop", workflow_hint="unknown",
                          app="Numbers", window_title="Orders", idle_ms=900, user_typing=False,
                          case_id=case, visible_text=visible)
-            p = HttpPoster(api.base)(event)
+            p = HttpPoster(api.base, token=api.key)(event)
             self.assertEqual(p["action_type"], "route_purchase")
             if n <= 2:
                 self.assertTrue(self.board.publish(p, "Numbers", "Orders", content_fingerprint(visible), front=True))

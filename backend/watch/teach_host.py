@@ -9,9 +9,9 @@ import tempfile
 import time
 import urllib.request
 from pathlib import Path
-from urllib.parse import urlsplit
 from uuid import uuid4
 
+from backend import loopback
 from backend.watch.teach_mac import record
 from backend.watch.teach_replay import describe, eligible, run
 
@@ -55,20 +55,19 @@ def capture(root, apps, read, send=emit, recorder=record):
         send(saved=name)
 
 
-def finder(env=os.environ):
-    """Asks the local API which control was renamed. It holds the key; this process never does. None: switched off."""
-    from backend.watch.core import LOOPBACK_HOSTS
-
-    base = env.get("PIP_ASSIST_URL", "").rstrip("/")
-    if not base or urlsplit(base).hostname not in LOOPBACK_HOSTS:
+def finder(assist):
+    """Asks the local API which control was renamed. It holds the key; this process never does. None: switched off.
+    `assist` ({"url", "token"}) comes through the private pipe, so the token is in no argument list."""
+    base = str((assist or {}).get("url") or "").rstrip("/")
+    if not loopback.is_local(base):
         return None
 
     def find(step, controls):
         request = urllib.request.Request(base + "/api/v1/assist/target",
                                          data=json.dumps({"step": step, "controls": controls}).encode(),
-                                         headers={"Content-Type": "application/json"})
+                                         headers=loopback.headers(base, assist.get("token") or ""))
         try:
-            with urllib.request.urlopen(request, timeout=10) as reply:  # noqa: S310 (loopback checked)
+            with loopback.open_url(request, 10) as reply:
                 return json.load(reply).get("id")
         except (OSError, ValueError, AttributeError):
             return None  # no model, no answer: the replay stops as it always did
@@ -161,7 +160,8 @@ def main():
         emit(recording=describe(request["id"], eligible(Path(request["root"]), request["apps"])))
     elif request["action"] == "replay":
         # New values go through the private pipe, never the command line.
-        values = json.loads(sys.stdin.readline())["values"]
+        first = json.loads(sys.stdin.readline())
+        values = first["values"]
 
         def approve(title, detail):
             token = uuid4().hex
@@ -173,7 +173,7 @@ def main():
             return read_command() is not None
 
         emit(**run(Path(request["root"]), request["apps"], request, values, approve, emit, stopped,
-                   find=finder()))
+                   find=finder(first.get("assist"))))
     elif request["action"] == "match":
         match_recording(Path(request["root"]), request["apps"])
     elif request["action"] == "record":

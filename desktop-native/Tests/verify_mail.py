@@ -43,7 +43,7 @@ class MailReplay(unittest.TestCase):
         self.assertEqual(len(self.messages), 6)
         self.desk = Desk(self.messages)
         self.clock = FakeClock(1_000)
-        poster = HttpPoster(self.api.base)
+        poster = HttpPoster(self.api.base, token=self.api.key)
         self.board = OfferBoard(cancel=poster.cancel, log=lambda _: None)
         self.watcher, _, _ = make_watcher(
             self.desk, self.clock, apps=("Mail",), board=self.board,

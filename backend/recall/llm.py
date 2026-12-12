@@ -8,7 +8,7 @@ checks the model's choice against code before using it.
 Primary path: OpenAI Decisions API, POST {base}/decisions with one `choice`
 question (docs: https://platform.openai.com/docs/guides/decisions). Response
 `answers[0]` = {type: "choice", choice, confidence, probabilities: [{value, probability}]}.
-Fallback for OpenAI-compatible servers without /decisions (HTTP 400/404/405/501):
+Fallback for other OpenAI-compatible servers without /decisions (HTTP 400/404/405/501), never for api.openai.com:
 Chat Completions with a strict JSON schema whose `option` is an enum of the ids
 and a stated `confidence` (not calibrated; marked as such).
 
@@ -36,6 +36,7 @@ import urllib.request
 from urllib.parse import urlsplit
 from typing import Any, Dict, List, Optional, Protocol, Set, Tuple
 
+from backend import loopback
 from backend.llm import client as llm_client
 from backend.llm.policy import TASKS, model_for
 
@@ -43,7 +44,8 @@ DEFAULT_DECISION_MODEL = TASKS["option_choice"].model
 DEFAULT_CHAT_MODEL = TASKS["note_change"].model
 DEFAULT_BASE_URL = llm_client.OPENAI_URL
 DEFAULT_TIMEOUT_S = TASKS["option_choice"].timeout_s
-NO_DECISIONS: Set[str] = set()  # servers that refused /decisions once: go straight to chat from then on
+OPENAI_HOST = urlsplit(DEFAULT_BASE_URL).hostname
+NO_DECISIONS: Set[str] = set()  # custom servers without /decisions: go straight to chat from then on
 MAX_TEXT = 4000
 
 # Local LLM (opt-in, Ollama's OpenAI-compatible endpoint). Never used unless the person switches it on.
@@ -51,7 +53,7 @@ LOCAL_BASE_URL = "http://127.0.0.1:11434/v1"
 LOCAL_DEFAULT_MODEL = "qwen2.5:7b"
 LOCAL_TIMEOUT_S = 12.0  # a cold 7B model needs a few seconds to load; past this the offline rules answer
 LLM_MODES = ("mock", "local", "cloud")
-LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+LOOPBACK_HOSTS = loopback.HOSTS
 # Preferred order when the default model is not installed; embedding models can never answer a chat.
 _RECOMMENDED_PREFIXES = ("qwen2.5", "llama3.1", "llama3.2", "qwen3", "mistral", "gemma")
 
@@ -100,7 +102,7 @@ class OpenAIDecisionClassifier:
         self.base_is_default = self._base_url == DEFAULT_BASE_URL
         self.timeout_s = timeout_s
         self.temperature = temperature
-        # Local servers (Ollama) have no /decisions: go straight to chat. A 400/404/405/501 is remembered once.
+        # Local servers (Ollama) have no /decisions: go straight to chat. A 404/405/501 is remembered.
         self.skip_decisions = skip_decisions or self._base_url in NO_DECISIONS
         self.last_path: Optional[str] = None  # "decisions" | "chat"
 
@@ -109,7 +111,7 @@ class OpenAIDecisionClassifier:
 
     def _post(self, url: str, body: dict, headers: dict) -> dict:
         req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:  # noqa: S310 (configured endpoint)
+        with loopback.open_url(req, self.timeout_s) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
     def _headers(self) -> dict:
@@ -157,10 +159,11 @@ class OpenAIDecisionClassifier:
         try:
             payload = self._post(f"{self._base_url}/decisions", body, headers)
         except urllib.error.HTTPError as exc:
-            if exc.code not in (400, 404, 405, 501):
-                raise
-            self.skip_decisions = True  # remember: this server has no /decisions
-            NO_DECISIONS.add(self._base_url)
+            if urlsplit(self._base_url).hostname == OPENAI_HOST or exc.code not in (400, 404, 405, 501):
+                raise  # OpenAI has /decisions: one bad request is this question's problem, the rules answer it
+            if exc.code != 400:  # a 400 can be about this one question
+                self.skip_decisions = True  # remember: this server has no /decisions
+                NO_DECISIONS.add(self._base_url)
             return self._classify_chat(question, options, context, headers)
         self.last_path = "decisions"
         self._usage = payload.get("usage")
@@ -285,14 +288,8 @@ def recommend_model(models: List[str]) -> str:
     return chat[0] if chat else LOCAL_DEFAULT_MODEL
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args: Any, **kwargs: Any) -> None:  # a loopback server must not send us elsewhere
-        return None
-
-
 def _get_json(url: str, timeout: float) -> Any:
-    opener = urllib.request.build_opener(_NoRedirect)
-    with opener.open(urllib.request.Request(url, headers={"Accept": "application/json"}), timeout=timeout) as resp:
+    with loopback.open_url(urllib.request.Request(url, headers={"Accept": "application/json"}), timeout) as resp:
         return json.loads(resp.read(1_000_000).decode("utf-8"))
 
 

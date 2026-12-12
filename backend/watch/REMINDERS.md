@@ -10,6 +10,9 @@ for each launch. Pass their 64-character hex representation as `PIP_REMINDER_TOK
 child processes. Keep the value in memory. Use the same private `PIP_DIARY_PATH` for the
 API across launches to retain receipts. Without a file, they last for this API process.
 
+With the token set, the API answers only requests that carry it (`GET /api/v1/health` stays open), so does
+the offer feed, and the model can no longer be switched over HTTP. Local calls never use a system proxy.
+
 Leave the token unset for the usual feedback-only watcher. With it set, the watcher only
 accepts definite invoice follow-ups for this demo. Other actions cannot use this bridge.
 

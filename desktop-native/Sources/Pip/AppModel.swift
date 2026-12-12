@@ -316,7 +316,7 @@ final class AppModel {
                 guard let self, self.watching else { return [] }
                 return self.watchedApps.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             }
-            teach.bridge?.assistURL = { [weak self] in self?.modelAPI?.base.absoluteString }
+            teach.bridge?.assist = { [weak self] in self?.modelAPI?.helperAccess ?? [:] }
         }
         teach.mayStart = { [weak self] in
             guard let self else { return false }
@@ -427,8 +427,7 @@ final class AppModel {
 
     /// The local API, while it may ask a model.
     private var modelAPI: LocalAPI? {
-        guard supervisor.models.isOn, let port = supervisor.apiPort else { return nil }
-        return LocalAPI(port: port)
+        supervisor.models.isOn ? supervisor.localAPI : nil
     }
 
     /// false: this does not look like an OpenAI key, or the Keychain refused it.
@@ -496,8 +495,7 @@ final class AppModel {
             feedClient = nil
             feed = nil
             driver.send(.feed(nil))               // no feed: never a stale or fake offer
-            if let port {
-                let client = FeedClient(port: port)
+            if let port, let client = supervisor.feed {
                 feedClient = client
                 let follower = FeedFollower(client: client)
                 follower.start { [weak self] snapshot in await self?.feedArrived(snapshot, port: port) }
@@ -514,11 +512,10 @@ final class AppModel {
     }
 
     func loadRoutines() async {
-        guard let port = supervisor.apiPort else {
+        guard let api = supervisor.localAPI else {
             routinesLoaded = false
             return
         }
-        let api = LocalAPI(port: port)
         guard let cards = try? await api.routines() else {
             routinesLoaded = false
             return
@@ -930,9 +927,9 @@ final class AppModel {
     /// The person's answer to something the brain noticed in mail.
     func answer(_ item: LearnedItem, keep: Bool) {
         let sorry = "Eti’s local brain didn’t take that answer. Try again when Mail is watched."
-        guard let port = supervisor.apiPort else { historyNote = sorry; return }
+        guard let api = supervisor.localAPI else { historyNote = sorry; return }
         Task {
-            let taken = await LocalAPI(port: port).answer(learned: item.id, keep: keep)
+            let taken = await api.answer(learned: item.id, keep: keep)
             historyNote = taken ? nil : sorry
             Log.write("lesson \(keep ? "kept" : "forgotten") \(taken ? "ok" : "refused")")
             await loadRoutines()

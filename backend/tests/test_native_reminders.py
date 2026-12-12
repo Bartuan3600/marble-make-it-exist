@@ -50,8 +50,7 @@ class ReminderTests(unittest.TestCase):
     def post(self, payload, path="/_native/reminder", *, port=None, key=None, origin=None):
         httpc = http.client.HTTPConnection("127.0.0.1", port or self.port, timeout=5)
         headers = {"Content-Type": "application/json"}
-        if not port:
-            headers["Authorization"] = "Bearer " + (self.key if key is None else key)
+        headers["Authorization"] = "Bearer " + (self.key if key is None else key)
         if origin:
             headers["Origin"] = origin
         try:
@@ -63,7 +62,7 @@ class ReminderTests(unittest.TestCase):
 
     def offer(self, **overrides):
         event = dict(self.event, **overrides)
-        proposal = HttpPoster(self.base)(event)
+        proposal = HttpPoster(self.base, token=self.key)(event)
         return dict(kind="approved", session_id=event["session_id"], case_id=event["case_id"],
                     offer_id="offer-" + secrets.token_hex(6), revision=4, proposal_id=proposal["proposal_id"])
 
@@ -146,7 +145,7 @@ class ReminderTests(unittest.TestCase):
     def test_pending_blocks_reoffer_and_definite_failure_allows_a_fresh_attempt(self):
         approval = self.offer()
         self.assertEqual(self.post(approval)[0], 200)
-        again = HttpPoster(self.base)(self.event)
+        again = HttpPoster(self.base, token=self.key)(self.event)
         self.assertEqual(again["decision"], "stay_silent")
         cancelled = dict(approval, kind="not_saved")
         del cancelled["session_id"]
@@ -155,7 +154,7 @@ class ReminderTests(unittest.TestCase):
         self.assertEqual(self.post(cancelled)[0], 200)
         self.assertEqual(self.post(self.saved(approval))[0], 409)
         self.assertEqual(self.counts(), (0, 0))
-        fresh = HttpPoster(self.base)(self.event)
+        fresh = HttpPoster(self.base, token=self.key)(self.event)
         self.assertEqual(fresh["decision"], "offer")
         self.assertNotEqual(fresh["proposal_id"], approval["proposal_id"])
         self.assertNotIn("past runs", fresh["source_summary"])
@@ -168,8 +167,8 @@ class ReminderTests(unittest.TestCase):
         first = self.saved(approval)
         self.assertEqual(self.post(first)[1]["verified_count"], 1)
         self.assertEqual(self.post(dict(first, elapsed_ms=982))[1]["elapsed_ms"], 418)
-        self.assertEqual(HttpPoster(self.base)(dict(self.event, session_id="session-2"))["decision"], "stay_silent")
-        suggestion = HttpPoster(self.base)(self.event)
+        self.assertEqual(HttpPoster(self.base, token=self.key)(dict(self.event, session_id="session-2"))["decision"], "stay_silent")
+        suggestion = HttpPoster(self.base, token=self.key)(self.event)
         self.assertIn("1 verified", suggestion["source_summary"])
         next_offer = self.offer(session_id="new-session")
         self.assertEqual(self.post(next_offer)[0], 200)
@@ -203,7 +202,7 @@ class ReminderTests(unittest.TestCase):
     def mail_offer(self):
         desk, clock = Desk({"Inbox": DEFINITE}), FakeClock(1_000)
         desk.show("Inbox", app="Mail")
-        api = HttpPoster(self.base)
+        api = HttpPoster(self.base, token=self.key)
         board = OfferBoard(clock_s=lambda: clock.t / 1000, cancel=api.cancel, log=lambda _: None)
         watcher, _, _ = make_watcher(desk, clock, apps=("Mail",), board=board, poster=api,
                                      hint="Mail=invoice-follow-up", no_screenshots=True, cooldown_ms=20_000)
