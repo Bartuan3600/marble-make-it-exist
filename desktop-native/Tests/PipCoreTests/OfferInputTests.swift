@@ -165,7 +165,7 @@ final class OfferInputTests: XCTestCase {
         input.press()
         let old = try XCTUnwrap(mic.onPreview)
         XCTAssertTrue(input.status.listening && input.status.micAvailable)
-        XCTAssertNotNil(input.status.listenEndsAt)
+        XCTAssertNil(input.status.listenEndsAt, "Holding the talk key has no offer countdown")
         old(.level(2.5))
         XCTAssertEqual(input.status.level, 1)
         old(.level(.nan))

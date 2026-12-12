@@ -133,7 +133,9 @@ public extension LocalVoice {
         let token = generation
         let seconds = automatic ? 5 : 12
         let deadline = ContinuousClock.now + .seconds(seconds)
-        let indicator = Status(state: .listening, listenEndsAt: Date().addingTimeInterval(Double(seconds)), micAvailable: true)
+        let indicator = Status(state: .listening,
+                               listenEndsAt: automatic ? Date().addingTimeInterval(Double(seconds)) : nil,
+                               micAvailable: true)
         // Publish the indicator first. Closing the review here must prevent capture.
         if automatic {
             status = indicator

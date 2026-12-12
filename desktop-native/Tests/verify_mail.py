@@ -21,6 +21,8 @@ class BundleMetadata(unittest.TestCase):
         self.assertEqual(info["CFBundleName"], "Etc.")
         self.assertEqual(info["CFBundleExecutable"], "Pip")
         self.assertEqual(info["CFBundleIdentifier"], "dev.pip.native")
+        for key in ("NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"):
+            self.assertTrue(info[key].strip(), key)
         build = (HERE / "build.sh").read_text(encoding="utf-8")
         self.assertIn("dist/Etc.app", build)
         self.assertIn("Resources/Info.plist", build)

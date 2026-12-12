@@ -32,6 +32,10 @@
 	<string>NSApplication</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Etc. listens while you hold the talk key. If you turn on Listen after offers, it also listens for up to five seconds after an offer.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Etc. turns speech into text on this Mac so you can ask questions or correct an offer. Saving still requires a click or key.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>After you approve, Etc. saves one follow-up reminder, reads it back to check it, and removes it again if you choose Undo.</string>
 	<key>NSRemindersUsageDescription</key>
