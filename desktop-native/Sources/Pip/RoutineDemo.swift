@@ -169,7 +169,7 @@ final class RoutineDemo {
     /// The pill's wording for a routine. PipCore's job later; kept in one place until then.
     /// One item has no card, so its lines name the item or the thing instead of counting.
     enum Wording {
-        static func offer(_ kind: Kind, _ routine: RoutineFace) -> String {
+        static func offer(_ kind: Kind, _ routine: RoutineLook) -> String {
             if routine.items.count == 1, let only = routine.items.first { return kind.askOne(only.label) }
             return "Same for the other \(routine.remainingCount)?"
         }
@@ -216,7 +216,7 @@ final class RoutineDemo {
     var onChange: (PillLook?, _ nod: Bool) -> Void = { _, _ in }
 
     private(set) var stage = Stage.off
-    private var routine: RoutineFace
+    private var routine: RoutineLook
     private var outcome = Outcome.filled
     private var whyPinned = false
     private var hovering = false
@@ -670,7 +670,7 @@ final class RoutineDemo {
 
     /// The same seven made-up invoices for every kind; only what is made from them differs.
     /// `changed`: after "make it Tuesday" (for files: "put them in January").
-    static func sample(_ kind: Kind, items count: Int, changed: Bool = false) -> RoutineFace {
+    static func sample(_ kind: Kind, items count: Int, changed: Bool = false) -> RoutineLook {
         let firstLine = 6   // the person filled line 5 by hand
         let folder = changed ? "January" : "December"
         let items = invoices.prefix(max(1, count)).enumerated().map { index, old in
@@ -696,7 +696,7 @@ final class RoutineDemo {
                 label = "\(invoice.id) \(invoice.customer).pdf"
                 detail = "From Downloads · to Invoices/\(folder)"
             }
-            return RoutineFace.Item(id: invoice.id, label: label, detail: detail)
+            return RoutineLook.Item(id: invoice.id, label: label, detail: detail)
         }
         let place: (name: String, detail: String)
         switch kind {
@@ -706,7 +706,7 @@ final class RoutineDemo {
         case .mail: place = ("Drafts", "")
         case .finder: place = ("Invoices", folder)
         }
-        return RoutineFace(destination: "\(kind.app) · \(place.name)", destinationDetail: place.detail, items: items,
+        return RoutineLook(destination: "\(kind.app) · \(place.name)", destinationDetail: place.detail, items: items,
                            remainingCount: items.count, learnedFrom: ["INV-204"],
                            // nil: the backend keeps no run history yet (Maxi, 12 Dec), so the demo claims none either.
                            verifiedRunCount: nil, verifiedCount: 0, elapsedMS: nil)

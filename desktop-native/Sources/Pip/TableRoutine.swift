@@ -1,0 +1,249 @@
+import Foundation
+import PipCore
+
+/// The real table routine on the pill: one review from PipCore's `TableBatch`, its run, Stop and Undo.
+///
+/// The engine decides every word, every tick and every check (`TableRun.face`). This class only
+/// forwards what the person does (yes, wave-off/Stop, Undo, why, hover) to the batch that made the
+/// review, and keeps the pill's timing: the why lines open on hover or the why key, a result stays
+/// 30 s with Undo, a short note 3 s. `TableWatcher` finds the tables and brings the reviews.
+@MainActor
+final class TableRoutine {
+    enum Stage: Equatable {
+        case off
+        /// The engine's review is on the pill. Nothing is written.
+        case review
+        /// Approved: the engine writes and reads back row by row.
+        case working
+        /// Done, stopped or failed. Undo is there while rows were verified.
+        case result
+        case undoing
+        /// One closing line (waved off, undone, Undo refused). No buttons.
+        case note
+    }
+
+    /// The look to draw (nil: nothing), and whether the dog nods (on yes).
+    var onChange: (PillLook?, _ nod: Bool) -> Void = { _, _ in }
+    /// The pill is free for a table review (no demo on screen).
+    var mayShow: () -> Bool = { true }
+    /// A run left the pill. The engine keeps one finished run per batch, so the watcher gives the
+    /// batch a fresh start. Not called after a wave-off: that answer holds for the day.
+    var onFinished: (TableBatch) -> Void = { _ in }
+
+    private(set) var stage = Stage.off
+    private(set) var batch: TableBatch?
+    private var run: TableRun?
+    private var note: PillLook?
+    private var whyPinned = false
+    private var hovering = false
+    private var nodNext = false
+    /// The person waved the review off. The engine keeps that answer for the day, so the batch stays.
+    private var wavedOff = false
+    /// Counts up whenever a new step begins; a sleeping older timer then does nothing.
+    private var token = 0
+
+    static let resultSeconds = PillMachine.doneSeconds
+    static let noteSeconds = PillMachine.shortSeconds
+
+    var isOnScreen: Bool { stage != .off }
+    /// Rows are being written or removed: nobody else may read or change the batch's tables now.
+    var isBusy: Bool { stage == .working || stage == .undoing }
+    /// The review on the pill, if one is.
+    var reviewID: TableRun.ID? { stage == .review ? run?.id : nil }
+    /// Yes, why and wave-off while the review is up; wave-off is Stop while rows are written.
+    var keys: [PillKey] { stage == .review || stage == .working ? PillKey.basic : [] }
+
+    // MARK: From the watcher
+
+    /// A new review from the engine. A newer review replaces one that is still only an offer.
+    func offer(_ review: TableRun, from batch: TableBatch) {
+        guard review.phase == .review, stage == .off || stage == .review, mayShow() else { return }
+        self.batch = batch
+        run = review
+        whyPinned = false
+        stage = .review
+        step()
+        publish()
+    }
+
+    /// The engine no longer holds the review on the pill (the table changed, or Numbers left the
+    /// front): it leaves without a word. Nothing was written.
+    func withdraw() {
+        guard stage == .review else { return }
+        if let batch, let id = run?.id { Task { await batch.stop(id) } }
+        leave(finished: false)
+    }
+
+    // MARK: What the person does
+
+    /// ⌃⏎ or a click. Only the review the person sees is approved, by its own id.
+    func accept() {
+        guard stage == .review, let batch, let review = run, review.face.clickAccepts else { return }
+        stage = .working
+        whyPinned = false
+        nodNext = true
+        step()
+        let id = review.id
+        Task {
+            let result = await batch.approve(id) { [weak self] progress in
+                await self?.progressed(progress)
+            }
+            self.finished(result)
+        }
+    }
+
+    /// The wave-off key and the ×: away with the offer, Stop while working, away with a result.
+    func waveOff() {
+        switch stage {
+        case .review:
+            guard let batch, let id = run?.id else { return leave(finished: false) }
+            step()
+            Task {
+                let dismissed = await batch.dismiss(id)
+                guard self.stage == .review, self.run?.id == id else { return }
+                guard let dismissed else { return self.leave(finished: false) }
+                self.wavedOff = true
+                self.show(note: PillLook(dismissed.face))
+            }
+        case .working:
+            // The engine stops between rows. The run's end (stopped, with Undo) shows it.
+            guard let batch, let id = run?.id else { return }
+            Task { await batch.stop(id) }
+        case .result, .note:
+            leave(finished: true)
+        case .off, .undoing:
+            break
+        }
+    }
+
+    func toggleWhy() {
+        guard stage == .review else { return }
+        whyPinned.toggle()
+        publish()
+    }
+
+    func hover(_ inside: Bool) {
+        guard hovering != inside else { return }
+        hovering = inside
+        switch stage {
+        case .review:
+            publish()
+        case .result, .note:
+            // Do not take Undo away from under the pointer.
+            if inside { step() } else { leaveLater(Self.noteSeconds) }
+        case .off, .working, .undoing:
+            break
+        }
+    }
+
+    /// Removes exactly the verified rows, after the engine checked that nobody changed them.
+    func undo() {
+        guard stage == .result, let batch, let done = run, done.face.accessory == .undo else { return }
+        stage = .undoing
+        step()
+        publish()
+        Task {
+            let outcome = await batch.undo(done.id)
+            guard self.stage == .undoing else { return }
+            switch outcome {
+            case .removed:
+                // The engine removes verified rows only. A row that failed its check may still be in
+                // the table, so the pill never says "empty again" then: it names where to look.
+                let unchecked = done.preview.rows.filter { $0.state == .failed || $0.state == .written }.map(\.range)
+                let text = unchecked.isEmpty ? "Undone. The rows are empty again."
+                                             : "Checked rows undone. Look at \(unchecked.joined(separator: ", "))."
+                self.show(note: PillLook(text: text, accessory: .none, dog: unchecked.isEmpty ? .leaving : .question,
+                                         demo: false))
+            case .refused:
+                self.show(note: PillLook(text: "A row was changed, so I left them.", accessory: .none, dog: .leaving, demo: false))
+            case .unverified:
+                self.show(note: PillLook(text: "Couldn't check the undo. Look at the table.", accessory: .none,
+                                         dog: .question, demo: false))
+            }
+        }
+    }
+
+    // MARK: The run
+
+    private func progressed(_ progress: TableRun) {
+        guard stage == .working else { return }
+        run = progress
+        publish(nod: nodNext)
+        nodNext = false
+    }
+
+    private func finished(_ result: TableRun?) {
+        guard stage == .working else { return }
+        guard let result else {
+            // The approval no longer matched the engine's review. The engine wrote nothing.
+            return show(note: PillLook(text: "That review ended. Nothing was written.", accessory: .none,
+                                       dog: .leaving, demo: false))
+        }
+        run = result
+        stage = .result
+        publish(nod: nodNext)
+        nodNext = false
+        leaveLater(Self.resultSeconds)
+    }
+
+    private func show(note look: PillLook) {
+        note = look
+        stage = .note
+        publish()
+        leaveLater(Self.noteSeconds)
+    }
+
+    private func leaveLater(_ seconds: Double) {
+        let me = step()
+        Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            guard me == self.token, !self.hovering else { return }
+            self.leave(finished: true)
+        }
+    }
+
+    private func leave(finished: Bool) {
+        let used = batch
+        let renew = finished && !wavedOff
+        step()
+        stage = .off
+        run = nil
+        note = nil
+        batch = nil
+        hovering = false
+        whyPinned = false
+        wavedOff = false
+        publish()
+        if renew, let used { onFinished(used) }
+    }
+
+    @discardableResult
+    private func step() -> Int {
+        token += 1
+        return token
+    }
+
+    private func publish(nod: Bool = false) {
+        onChange(look, nod)
+    }
+
+    // MARK: What it looks like
+
+    private var look: PillLook? {
+        switch stage {
+        case .off:
+            return nil
+        case .note:
+            return note
+        case .undoing:
+            return PillLook(text: "Taking it back", accessory: .none, dog: .working, demo: false,
+                            routine: run?.face.routine.map(RoutineLook.init))
+        case .review, .working, .result:
+            guard let run else { return nil }
+            var look = PillLook(run.face)
+            // The engine always carries the why lines; the pill opens them on hover or the why key.
+            if stage != .review || !(whyPinned || hovering) { look.why = nil }
+            return look
+        }
+    }
+}

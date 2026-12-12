@@ -50,6 +50,7 @@ final class AppModel {
             guard watching != oldValue else { return }
             UserDefaults.standard.set(watching, forKey: "watching")
             watching ? startBackend() : pauseBackend()
+            watching ? tables?.start() : tables?.stop()
             watching ? pill.greet() : pill.sayGoodbye()
         }
     }
@@ -76,6 +77,9 @@ final class AppModel {
     @ObservationIgnored private let store = EventKitReminderStore()
     @ObservationIgnored private let pill = PillController()
     @ObservationIgnored private let hotKeys = HotKeys()
+    /// The real table routine (PipCore's engine) and the glue that finds its tables in Numbers.
+    @ObservationIgnored private let tableRoutine = TableRoutine()
+    @ObservationIgnored private var tables: TableWatcher?
     @ObservationIgnored private var follower: FeedFollower?
     @ObservationIgnored private var feedClient: FeedClient?
     @ObservationIgnored private var followedPort: Int?
@@ -113,22 +117,38 @@ final class AppModel {
         }
         driver.onChange = { [weak self] before in self?.pillChanged(from: before) }
         driver.onReceipt = { [weak self] in self?.refreshReceipts() }
-        // While the routine demo is on screen, the pill's buttons and keys belong to it.
+        // While the routine demo or a table routine is on screen, the pill's buttons and keys belong to it.
         pill.scene.onAccept = { [weak self] in
             guard let self else { return }
-            if let demo = self.routineOnScreen { demo.accept() } else { self.driver.send(.accept) }
+            switch self.owner {
+            case .demo(let demo): demo.accept()
+            case .table: self.tableRoutine.accept()
+            case .machine: self.driver.send(.accept)
+            }
         }
         pill.scene.onWaveOff = { [weak self] in
             guard let self else { return }
-            if let demo = self.routineOnScreen { demo.waveOff() } else { self.driver.send(.waveOff) }
+            switch self.owner {
+            case .demo(let demo): demo.waveOff()
+            case .table: self.tableRoutine.waveOff()
+            case .machine: self.driver.send(.waveOff)
+            }
         }
         pill.scene.onUndo = { [weak self] in
             guard let self else { return }
-            if let demo = self.routineOnScreen { demo.undo() } else { self.driver.send(.undo) }
+            switch self.owner {
+            case .demo(let demo): demo.undo()
+            case .table: self.tableRoutine.undo()
+            case .machine: self.driver.send(.undo)
+            }
         }
         pill.onHover = { [weak self] inside in
             guard let self else { return }
-            if let demo = self.routineOnScreen { demo.hover(inside) } else { self.driver.send(.hover(inside)) }
+            switch self.owner {
+            case .demo(let demo): demo.hover(inside)
+            case .table: self.tableRoutine.hover(inside)
+            case .machine: self.driver.send(.hover(inside))
+            }
         }
         // PREVIEW: only the voice demo answers the talk chip and the talk key. The real pill has
         // no mic chip until PipCore carries the voice fields; then this goes to the driver.
@@ -143,7 +163,8 @@ final class AppModel {
             }
             guard pressed else { return }
             Log.write("key \(key)")
-            if let demo = self.routineOnScreen {
+            switch self.owner {
+            case .demo(let demo):
                 switch key {
                 case .yes: demo.accept()
                 case .waveOff: if demo.isTalking { demo.talk(.cancel) } else { demo.waveOff() }   // while holding: forget the words
@@ -151,6 +172,16 @@ final class AppModel {
                 case .speak: break
                 }
                 return
+            case .table:
+                switch key {
+                case .yes: self.tableRoutine.accept()
+                case .waveOff: self.tableRoutine.waveOff()
+                case .why: self.tableRoutine.toggleWhy()
+                case .speak: break
+                }
+                return
+            case .machine:
+                break
             }
             switch key {
             case .yes: self.driver.send(.accept)
@@ -161,6 +192,11 @@ final class AppModel {
         }
         routineDemo?.onChange = { [weak self] look, nod in self?.routineChanged(look, nod: nod) }
         routineDemo?.listensAfterOffers = { [weak self] in self?.listenAfterOffers ?? true }
+        tableRoutine.onChange = { [weak self] look, nod in self?.tableChanged(look, nod: nod) }
+        tableRoutine.mayShow = { [weak self] in self?.routineOnScreen == nil }
+        tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments) ?? NumbersSource.make(),
+                              routine: tableRoutine)
+        if watching { tables?.start() }
 
         supervisor = BackendSupervisor(paths: paths)
         supervisor.onChange = { [weak self] in self?.backendChanged() }
@@ -181,6 +217,7 @@ final class AppModel {
         guard started else { return }
         Log.write("quit")
         hotKeys.deactivate()
+        tables?.stop()
         follower?.stop()
         supervisor.shutdown()
         supervisor.waitForChildren()
@@ -272,13 +309,26 @@ final class AppModel {
         routineDemo?.isOnScreen == true ? routineDemo : nil
     }
 
+    /// Who the pill's buttons and keys belong to right now.
+    private enum PillOwner {
+        case demo(RoutineDemo)
+        case table
+        case machine
+    }
+
+    private var owner: PillOwner {
+        if let demo = routineOnScreen { return .demo(demo) }
+        if tableRoutine.isOnScreen { return .table }
+        return .machine
+    }
+
     private func pillChanged(from before: PillMachine.Phase) {
         let machine = driver.machine
         let look = machine.face.map(PillLook.init)
         guard machine.phase != before || pill.scene.face != look else { return }
         if machine.phase != before { Log.write("pill \(Self.name(machine.phase))") }
-        // The routine demo keeps the pill until it is over; then the machine's state is drawn again.
-        guard routineOnScreen == nil else { return }
+        // The routine demo or a table routine keeps the pill until it is over; then the machine's state is drawn again.
+        guard routineOnScreen == nil, !tableRoutine.isOnScreen else { return }
 
         var nod = false
         if case .offer = before, case .working = machine.phase { nod = true }
@@ -332,7 +382,7 @@ final class AppModel {
     /// The demo flags: plays one routine with made-up items. Nothing is written anywhere.
     /// `outcome` nil: the one from the launch flag.
     func playRoutineDemo(_ outcome: RoutineDemo.Outcome? = nil) {
-        guard let routineDemo, !routineDemo.isOnScreen, !driver.machine.isVisible else { return }
+        guard let routineDemo, !routineDemo.isOnScreen, !driver.machine.isVisible, !tableRoutine.isOnScreen else { return }
         routineDemo.play(outcome)
     }
 
@@ -367,6 +417,64 @@ final class AppModel {
         case .offer: announceOffer(look)
         case .working(let item): if item == 1 { announce("\(look.text). \(PillKey.waveOff.spoken) stops.") }
         default: announce(look.text)
+        }
+    }
+
+    // MARK: Table routine
+
+    @ObservationIgnored private var tableStage = TableRoutine.Stage.off
+    @ObservationIgnored private var tableSaid: String?
+
+    /// The real table routine changed. Logged by state and counts only, never cell values.
+    private func tableChanged(_ look: PillLook?, nod: Bool) {
+        let before = tableStage
+        tableStage = tableRoutine.stage
+        // The engine's pill text has counts only, no cell values; the item marks are states.
+        let said = look.map { "\($0.text) | \($0.routine?.items.map { "\($0.state)" }.joined(separator: ",") ?? "-")" }
+        if tableStage != before || said != tableSaid {
+            tableSaid = said
+            Log.write("table \(tableStage) <\(said ?? "")>")
+        }
+        guard let look else {
+            // Over: back to whatever the real machine shows (usually nothing).
+            pill.show(driver.machine.face.map(PillLook.init), nod: false)
+            setKeys(driver.machine.keysActive ? PillKey.basic : [])
+            return
+        }
+        pill.show(look, nod: nod)
+        setKeys(tableRoutine.keys)
+        playTableDemo(look)
+        guard tableStage != before else { return }
+        switch tableStage {
+        case .review: announceOffer(look)
+        case .working: announce("\(look.text). \(PillKey.waveOff.spoken) stops.")
+        default: announce(look.text)
+        }
+    }
+
+    /// `--demo-table=yes,stop,undo`: the made-up person's key presses, through the same calls as the keys.
+    @ObservationIgnored private let tableDemoWords = MemoryTableDemo.words(CommandLine.arguments) ?? []
+    @ObservationIgnored private var tableDemoStopped = false
+
+    private func playTableDemo(_ look: PillLook) {
+        let routine = tableRoutine
+        switch routine.stage {
+        case .review where tableDemoWords.contains("yes"):
+            let id = routine.reviewID
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                if routine.reviewID == id { routine.accept() }
+            }
+        case .working where tableDemoWords.contains("stop") && !tableDemoStopped:
+            if (look.routine?.verifiedCount ?? 0) >= 1 {
+                tableDemoStopped = true
+                routine.waveOff()
+            }
+        case .result where tableDemoWords.contains("undo"):
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                if routine.stage == .result { routine.undo() }
+            }
+        default:
+            break
         }
     }
 
