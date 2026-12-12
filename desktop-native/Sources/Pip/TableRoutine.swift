@@ -295,8 +295,11 @@ final class TableRoutine {
         input?.show(nil)
         voice = nil
         let id = review.id
+        // Decide this synchronously with the click. A switch *after* approval must
+        // not steal focus back. Numbers checks the exact file and sheet on each row.
+        let alreadyInNumbers = review.preview.destination.lowercased().contains(".numbers › ") && canListen()
         Task {
-            guard await self.bringFront() else {
+            if !alreadyInNumbers, await self.bringFront() == false {
                 // Nothing written: keep the same offer up, so a second ⌃⏎ (from Numbers) still works.
                 self.stage = .review
                 self.publish()
@@ -758,7 +761,8 @@ final class TableRoutine {
     /// A whole plan runs on one yes, and a row takes Numbers a quarter of a second. A short pause after
     /// each checked row lets the person follow it and press Stop. The engine looks for Stop before the next row.
     private func letThemFollow(_ run: TableRun) async {
-        guard plan != nil, run.preview.remainingCount > 0, run.preview.verifiedCount > paused else { return }
+        guard !run.waitingForNumbers, plan != nil, run.preview.remainingCount > 0,
+              run.preview.verifiedCount > paused else { return }
         paused = run.preview.verifiedCount
         try? await Task.sleep(for: .seconds(Self.followSeconds))
     }
@@ -773,7 +777,8 @@ final class TableRoutine {
         case .review:
             plan?.set(.fillTable, .pending, detail: all == 1 ? "1 row" : "\(all) rows")
             return
-        case .working: plan?.set(.fillTable, .running, detail: "\(good) of \(all)")
+        case .working:
+            plan?.set(.fillTable, .running, detail: run.waitingForNumbers ? "Waiting for Numbers…" : "\(good) of \(all)")
         case .done: plan?.set(.fillTable, .done, detail: "\(good) of \(all)")
         case .failed, .stopped, .dismissed:
             plan?.set(.fillTable, .failed, detail: "\(good) of \(all)")
@@ -787,7 +792,12 @@ final class TableRoutine {
     private func progressed(_ progress: TableRun) {
         guard stage == .working else { return }
         run = progress
-        showWork("Eti is filling this in · \(progress.preview.verifiedCount) of \(progress.preview.rows.count)")
+        if progress.waitingForNumbers {
+            // The row and approval stay owned by the same batch. Stop remains live.
+            frame.hide()
+        } else {
+            showWork("Eti is filling this in · \(progress.preview.verifiedCount) of \(progress.preview.rows.count)")
+        }
         follow(progress)
         publish(nod: nodNext)
         nodNext = false
@@ -880,6 +890,7 @@ final class TableRoutine {
         case .review, .working, .result:
             guard let run else { return nil }
             var look = PillLook(run.face)
+            if stage == .working, run.waitingForNumbers { look.text = "Waiting for Numbers…" }
             look.fromRoutine = run.fromRoutine
             if stage == .result { look.skippedSummary = run.skippedSummary }
             look.routineNotice = routineNotice

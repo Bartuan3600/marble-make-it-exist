@@ -119,12 +119,13 @@ final class TableWatcher {
         return path
     }
 
-    /// Pause Watching: forget the tables and any review that is only an offer. A run in progress finishes.
+    /// A switched-away run must not resume after the person pauses Watching.
     func stop() {
         guard let task else { return }
         focusTask?.cancel()
         focusTask = nil
         routine.leftVoiceWindow()
+        if routine.stage == .working { routine.waveOff() }
         task.cancel()
         self.task = nil
         place = nil
