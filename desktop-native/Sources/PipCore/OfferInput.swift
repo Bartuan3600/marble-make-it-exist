@@ -22,14 +22,17 @@ public enum VoicePreview: Sendable { case level(Double), partial(String) }
     var isAvailable: Bool { get }
     var onPreview: (@MainActor @Sendable (VoicePreview) -> Void)? { get set }
     func speak(_ cue: OfferCue)
+    func speak(_ cue: OfferCue, finished: @escaping @MainActor @Sendable () -> Void)
     /// Return false if permission or strictly local recognition is unavailable.
-    func begin(_ result: @escaping @MainActor (String?) -> Void) -> Bool
+    func begin(_ result: @escaping @MainActor @Sendable (String?) -> Void) -> Bool
     func end()
     func cancel()
 }
 
 // A final-only adapter does not claim support for microphone feedback.
 public extension LocalVoice {
+    // A speaker that cannot report completion may speak but must not start a capture.
+    func speak(_ cue: OfferCue, finished: @escaping @MainActor @Sendable () -> Void) { speak(cue) }
     var isAvailable: Bool { false }
     var onPreview: (@MainActor @Sendable (VoicePreview) -> Void)? {
         get { nil }
@@ -37,7 +40,8 @@ public extension LocalVoice {
     }
 }
 
-/// View-independent input lifetime. A recording only becomes a note after release.
+/// A push-to-talk note requires release. The optional short window ends on a
+/// final utterance or after five seconds, whichever comes first.
 /// Call show(nil) on pause, leaving the task or closing a review.
 @MainActor public final class OfferInput {
     public enum State: Equatable, Sendable { case idle, listening, finishing, unavailable }
@@ -55,23 +59,58 @@ public extension LocalVoice {
         didSet { if oldValue != status { onStatus?(status) } }
     }
     public var state: State { status.state }
-    public var onStatus: ((Status) -> Void)?
+    public var onStatus: ((Status) -> Void)? {
+        didSet { if onStatus == nil && automatic { cancel() } }
+    }
+    public var listenAfterOffers = false {
+        didSet { if !listenAfterOffers && automatic { cancel() } }
+    }
     public var speakOffers = false {
-        didSet { if !speakOffers { cancel() } }
+        didSet { if oldValue && !speakOffers { cancel() } }
     }
     public var onInstruction: ((Instruction) -> Void)?
     private let voice: any LocalVoice
     private var current: ReviewTarget?
+    private var lastPresented: ReviewTarget?
+    private var automatic = false
+    private var finalDeadline: ContinuousClock.Instant?
     private var generation: UInt64 = 0
     private var timeout: Task<Void, Never>?
+    var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
     public init(voice: any LocalVoice) { self.voice = voice }
 
+    isolated deinit {
+        timeout?.cancel()
+        voice.cancel()
+    }
+
+    /// Only provide a cue for a new, visible offer. Redraws, permission changes and
+    /// corrections of the same review must never start another microphone session.
     public func show(_ target: ReviewTarget?, cue: OfferCue? = nil) {
         guard current != target else { return }
         current = target
         cancel()
-        if current == target, target != nil, speakOffers, let cue { voice.speak(cue) }
+        guard current == target, let target else { return }
+        let fresh = lastPresented != target
+        lastPresented = target
+        guard let cue else { return }
+        guard fresh, listenAfterOffers, onStatus != nil, voice.isAvailable else {
+            if speakOffers { voice.speak(cue) }
+            return
+        }
+        if speakOffers {
+            automatic = true
+            let token = generation
+            let deadline = ContinuousClock.now + .seconds(8)
+            voice.speak(cue) { [weak self] in
+                guard let self, self.generation == token, self.current == target,
+                      ContinuousClock.now < deadline else { return }
+                self.start(automatic: true)
+            }
+        } else {
+            start(automatic: true)
+        }
     }
 
     /// The host captures the target when editing starts. Cancel on the first keystroke.
@@ -84,10 +123,22 @@ public extension LocalVoice {
         if let note = Instruction(text, for: target) { onInstruction?(note) }
     }
 
-    public func press() {
+    public func press() { start(automatic: false) }
+
+    private func start(automatic: Bool) {
         guard let target = current, state != .listening, state != .finishing else { return }
+        if automatic && (!listenAfterOffers || onStatus == nil || !voice.isAvailable) { return }
         resetCapture()
+        self.automatic = automatic
         let token = generation
+        let seconds = automatic ? 5 : 12
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        let indicator = Status(state: .listening, listenEndsAt: Date().addingTimeInterval(Double(seconds)), micAvailable: true)
+        // Publish the indicator first. Closing the review here must prevent capture.
+        if automatic {
+            status = indicator
+            guard generation == token, state == .listening else { return }
+        }
         voice.onPreview = { [weak self] preview in
             guard let self, self.generation == token, self.current == target, self.state == .listening else { return }
             switch preview {
@@ -102,8 +153,10 @@ public extension LocalVoice {
         }
         let started = voice.begin { [weak self] text in
             guard let self, self.generation == token, self.current == target else { return }
-            guard self.state == .finishing, let text, let note = Instruction(text, for: target) else {
-                self.unavailable()
+            let valid = self.finalDeadline.map { ContinuousClock.now <= $0 }
+                ?? (automatic && self.state == .listening && ContinuousClock.now <= deadline)
+            guard valid, let text, let note = Instruction(text, for: target) else {
+                if automatic { self.cancel() } else { self.unavailable() }
                 return
             }
             self.resetCapture()
@@ -114,16 +167,19 @@ public extension LocalVoice {
         }
         guard generation == token else { return }
         guard started else { unavailable(); return }
-        expire(after: .seconds(12))
-        status = Status(state: .listening, listenEndsAt: Date().addingTimeInterval(12), micAvailable: true)
+        expire(after: .seconds(seconds))
+        if !automatic { status = indicator }
     }
 
     public func release() {
-        guard state == .listening else { return }
+        guard state == .listening, finalDeadline == nil else { return }
         let token = generation
+        finalDeadline = .now + .seconds(3)
+        // A provider can finish synchronously. Keep the indicator until the mic is off.
+        voice.end()
+        guard generation == token else { return }
         expire(after: .seconds(3))
         status = Status(state: .finishing, heard: status.heard, micAvailable: true)
-        if token == generation { voice.end() }
     }
 
     public func cancel() {
@@ -137,6 +193,8 @@ public extension LocalVoice {
     }
 
     private func resetCapture() {
+        automatic = false
+        finalDeadline = nil
         generation &+= 1
         timeout?.cancel()
         timeout = nil
@@ -147,10 +205,12 @@ public extension LocalVoice {
     private func expire(after delay: Duration) {
         timeout?.cancel()
         let token = generation
-        timeout = Task { [weak self] in
-            do { try await Task.sleep(for: delay) } catch { return }
-            guard let self, self.generation == token else { return }
-            self.unavailable()
+        timeout = Task { [weak self, sleep] in
+            do { try await sleep(delay) } catch { return }
+            guard !Task.isCancelled, let self, self.generation == token else { return }
+            if !self.automatic { self.unavailable() }
+            else if self.state == .listening { self.release() }
+            else { self.cancel() }
         }
     }
 }

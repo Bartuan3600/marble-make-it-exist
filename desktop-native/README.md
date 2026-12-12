@@ -60,16 +60,21 @@ other apps. The host supplies presence and decides how to present the notice.
 
 ## Correct a preview
 
-[OfferInput](Sources/PipCore/OfferInput.swift) starts silent. Keep the current
-review visible and call `show(nil)` on pause, leaving the task or closing a
-review. Only short built-in phrases can be spoken. Press starts one recording.
-Release ends capture. Cancel on the first keystroke. A cancelled, early, old or
-low-confidence transcript cannot edit a proposal.
+[OfferInput](Sources/PipCore/OfferInput.swift) starts silent with automatic
+listening off. Press and release work independently of the automatic setting.
 
-Read `OfferInput.status` or subscribe to `onStatus` for listening, level, cutoff
-time and partial text. Only a final result can carry an instruction. A spoken
-“yes” asks for manual confirmation. Clear the review with `show(nil)` when
-leaving. Keep transcripts out of logs.
+1. Connect `onStatus` to the visible microphone indicator. After explicit opt-in
+   and permission, set `listenAfterOffers`. Changing the setting starts no capture.
+2. When a new offer is visible, call `show(target, cue: .rows(count))` or use
+   `.followUp`. If spoken hints are on, capture waits for Eti to finish speaking.
+   One final utterance or five seconds ends automatic capture. A further three
+   seconds allow on-device processing with the mic off. Silence does nothing.
+3. Use `show(target)` without a cue for edits. Call `cancel()` on typing or
+   manual mic stop. Call `show(nil)` when hiding, pausing, accepting or switching.
+   Remove the status observer when the indicator disappears.
+
+Partial text is for display only. Keep transcripts out of logs. A spoken “yes”
+asks for manual confirmation. Only an explicit click or key saves a reviewed change.
 
 [MacVoice](Sources/PipCore/MacVoice.swift) requires the microphone and speech
 usage descriptions in the app bundle, both permissions and on-device US English

@@ -3,8 +3,9 @@ import AVFoundation
 import Speech
 
 /// No permission prompts in the initializer, on a feed event or from spoken offers.
-@MainActor public final class MacVoice: LocalVoice {
+@MainActor public final class MacVoice: NSObject, LocalVoice, AVSpeechSynthesizerDelegate {
     private let speaker = AVSpeechSynthesizer()
+    private var spoken: (AVSpeechUtterance, @MainActor @Sendable () -> Void)?
     private var engine: AVAudioEngine?
     private var recognizer: SFSpeechRecognizer?
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -22,7 +23,10 @@ import Speech
 
     public var isAvailable: Bool { permittedRecognizer != nil }
 
-    public init() {}
+    public override init() {
+        super.init()
+        speaker.delegate = self
+    }
 
     /// Only call from a deliberate request to enable dictation. The first press after
     /// a grant starts a new capture, so audio never starts on an old permission reply.
@@ -39,14 +43,29 @@ import Speech
     }
 
     public func speak(_ cue: OfferCue) {
+        speak(cue, finished: {})
+    }
+
+    public func speak(_ cue: OfferCue, finished: @escaping @MainActor @Sendable () -> Void) {
         guard capture == nil, let voice = AVSpeechSynthesisVoice(language: "en-US") else { return }
         speaker.stopSpeaking(at: .immediate)
         let text = AVSpeechUtterance(string: cue.phrase)
         text.voice = voice
+        spoken = (text, finished)
         speaker.speak(text)
     }
 
-    public func begin(_ result: @escaping @MainActor (String?) -> Void) -> Bool {
+    public nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
+                                              didFinish utterance: AVSpeechUtterance) {
+        let id = ObjectIdentifier(utterance)
+        Task { @MainActor [weak self] in
+            guard let self, let (cue, finished) = self.spoken, ObjectIdentifier(cue) == id else { return }
+            self.spoken = nil
+            finished()
+        }
+    }
+
+    public func begin(_ result: @escaping @MainActor @Sendable (String?) -> Void) -> Bool {
         cancel()
         guard let recognizer = permittedRecognizer else { return false }
         let engine = AVAudioEngine()
@@ -142,6 +161,7 @@ import Speech
 
     public func cancel() {
         capture = nil
+        spoken = nil
         speaker.stopSpeaking(at: .immediate)
         end()
         task?.cancel()

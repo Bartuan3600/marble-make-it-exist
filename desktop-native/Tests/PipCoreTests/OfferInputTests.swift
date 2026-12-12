@@ -2,6 +2,126 @@ import XCTest
 @testable import PipCore
 
 final class OfferInputTests: XCTestCase {
+    @MainActor func testSilenceDetachesCaptureBeforeHidingIndicatorAndIgnoresLateSpeech() async throws {
+        let mic = FakeVoice()
+        var input: OfferInput? = OfferInput(voice: mic)
+        input?.listenAfterOffers = true
+        input?.onInstruction = { _ in XCTFail("No instruction from silence or stale speech") }
+        input?.onStatus = { status in
+            if !status.listening { XCTAssertFalse(mic.active) }
+        }
+        let key = try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.current)))
+        input?.show(key, cue: .followUp)
+        let old = try XCTUnwrap(mic.completion)
+        input?.release()
+        old(nil)
+        XCTAssertEqual(input?.state, .idle)
+        input?.press()
+        XCTAssertTrue(mic.active)
+        input = nil
+        XCTAssertFalse(mic.active)
+        old("Use tomorrow")
+    }
+
+    @MainActor func testStoppingOnFirstVisibleIndicatorPreventsCapture() async throws {
+        let mic = FakeVoice()
+        let input = OfferInput(voice: mic)
+        input.listenAfterOffers = true
+        input.onStatus = { [weak input] status in
+            if status.listening { input?.cancel() }
+        }
+        input.show(try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.current))), cue: .followUp)
+        XCTAssertEqual(mic.starts, 0)
+        XCTAssertFalse(input.status.listening)
+    }
+
+    @MainActor func testAutomaticWindowRequiresOptInVisibleStatusPermissionAndANewCue() async throws {
+        let key = try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.current)))
+        for scenario in ["default", "hidden", "denied", "no-cue", "eligible"] {
+            let mic = FakeVoice()
+            let input = OfferInput(voice: mic)
+            input.listenAfterOffers = scenario != "default"
+            mic.allowed = scenario != "denied"
+            if scenario != "hidden" { input.onStatus = { _ in } }
+            input.show(key, cue: scenario == "no-cue" ? nil : .followUp)
+            let expected = scenario == "eligible"
+            XCTAssertEqual(input.status.listening, expected, scenario)
+            if expected {
+                let end = try XCTUnwrap(input.status.listenEndsAt)
+                XCTAssertEqual(end.timeIntervalSinceNow, 5, accuracy: 0.5)
+            }
+            mic.allowed = true
+            input.listenAfterOffers = true
+            input.show(key, cue: .followUp)
+            input.show(nil)
+            input.show(key, cue: .followUp)
+            XCTAssertEqual(mic.starts, expected ? 1 : 0, scenario)
+            XCTAssertFalse(input.status.listening)
+        }
+    }
+
+    @MainActor func testAutoCaptureStopsAtFiveSecondsAndAllowsOnlyOneFinalCorrection() async throws {
+        let mic = FakeVoice()
+        let input = OfferInput(voice: mic)
+        let key = try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.current)))
+        var notes = [Instruction]()
+        input.onInstruction = { notes.append($0) }
+        input.onStatus = { _ in }
+        input.listenAfterOffers = true
+        input.sleep = { duration in
+            if duration != .seconds(5) { try await Task.sleep(for: duration) }
+        }
+        input.show(key, cue: .followUp)
+        let result = try XCTUnwrap(mic.completion)
+        for _ in 0..<100 where input.state == .listening { await Task.yield() }
+        XCTAssertEqual(mic.ends, 1)
+        XCTAssertEqual(input.state, .finishing)
+        XCTAssertNil(input.status.listenEndsAt)
+        XCTAssertTrue(notes.isEmpty)
+        result("Yes, but make it Wednesday")
+        result("Yes")
+        XCTAssertEqual(notes.map(\.intent), [.edit("make it Wednesday")])
+        XCTAssertFalse(input.status.listening)
+    }
+
+    @MainActor func testHandsFreeWaitsForCueAndDropsReplacedOrCancelledAudio() async throws {
+        let key = try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.current)))
+        for action in ["cancel", "hide", "type", "disable", "stopDrawing", "earlyYes", "stop"] {
+            let mic = FakeVoice()
+            let input = OfferInput(voice: mic)
+            var notes = [Instruction]()
+            input.onInstruction = { notes.append($0) }
+            input.onStatus = { _ in }
+            input.speakOffers = true
+            input.listenAfterOffers = true
+            input.show(key, cue: .followUp)
+            let spoke = try XCTUnwrap(mic.spoken)
+            XCTAssertEqual(mic.starts, 0)
+            if action == "cancel" { input.cancel() }
+            spoke()
+            if action == "cancel" {
+                XCTAssertEqual(mic.starts, 0)
+                continue
+            }
+            let old = try XCTUnwrap(mic.completion)
+            switch action {
+            case "hide": input.show(nil)
+            case "disable": input.listenAfterOffers = false
+            case "stopDrawing": input.onStatus = nil
+            case "type": input.type("Why?", for: key)
+            case "earlyYes": old("yes")
+            default: old("Stop")
+            }
+            old("Use tomorrow")
+            spoke()
+            XCTAssertEqual(mic.starts, 1)
+            XCTAssertFalse(input.status.listening)
+            let expected: [Instruction.Intent] = action == "type" ? [.why] :
+                action == "earlyYes" ? [.confirmManually] : action == "stop" ? [.stop] : []
+            XCTAssertEqual(notes.map(\.intent), expected, action)
+        }
+    }
+
     @MainActor func testSwitchWhileDisplayingFinalTranscriptRetiresTheInstruction() async throws {
         let mic = FakeVoice()
         let input = OfferInput(voice: mic)
@@ -269,17 +389,25 @@ final class OfferInputTests: XCTestCase {
 @MainActor private final class FakeVoice: LocalVoice {
     var utterances = [String]()
     var starts = 0
+    var active = false
+    var ends = 0
+    var spoken: (@MainActor @Sendable () -> Void)?
     var allowed = true
     var isAvailable: Bool { allowed }
     var onPreview: (@MainActor @Sendable (VoicePreview) -> Void)?
-    var completion: (@MainActor (String?) -> Void)?
+    var completion: (@MainActor @Sendable (String?) -> Void)?
     func speak(_ cue: OfferCue) { utterances.append(cue.phrase) }
-    func begin(_ result: @escaping @MainActor (String?) -> Void) -> Bool {
+    func speak(_ cue: OfferCue, finished: @escaping @MainActor @Sendable () -> Void) {
+        speak(cue)
+        spoken = finished
+    }
+    func begin(_ result: @escaping @MainActor @Sendable (String?) -> Void) -> Bool {
         guard allowed else { return false }
+        active = true
         starts += 1
         completion = result
         return true
     }
-    func end() {}
-    func cancel() { completion = nil }
+    func end() { ends += 1; active = false }
+    func cancel() { completion = nil; active = false }
 }
