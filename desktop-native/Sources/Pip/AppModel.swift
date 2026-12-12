@@ -246,6 +246,10 @@ final class AppModel {
             case .machine: self.driver.send(.undo)
             }
         }
+        pill.scene.onDropRow = { [weak self] item in
+            guard let self, !self.teach.ownsPill, case .table = self.owner else { return }
+            self.tableRoutine.leaveOut(item)
+        }
         pill.onHover = { [weak self] inside in
             guard let self else { return }
             if self.teach.ownsPill { self.teach.hover(inside); return }
@@ -320,6 +324,7 @@ final class AppModel {
         }
         teach.mayStart = { [weak self] in
             guard let self else { return false }
+            self.tableRoutine.endNudge()
             return self.routineOnScreen == nil && !self.tableRoutine.isOnScreen && !self.driver.machine.isVisible
         }
         teach.onPill = { [weak self] look, nod in
@@ -339,6 +344,7 @@ final class AppModel {
         routineDemo?.listensAfterOffers = { [weak self] in self?.listenAfterOffers ?? true }
         tableRoutine.onChange = { [weak self] look, nod in self?.tableChanged(look, nod: nod) }
         tableRoutine.mayShow = { [weak self] in self?.routineOnScreen == nil && self?.teach.ownsPill == false }
+        tableRoutine.mayNudge = { [weak self] in self?.driver.machine.isVisible == false }
         // PipCore's voice input. The first offer with "Listen after offers" on lets macOS ask for the
         // microphone and speech recognition; without them there is no mic chip, keys only.
         mailVoice.input.listenAfterOffers = listenAfterOffers
@@ -551,6 +557,7 @@ final class AppModel {
     private func pillChanged(from before: PillMachine.Phase) {
         guard !teach.ownsPill else { return }
         let machine = driver.machine
+        if machine.isVisible { tableRoutine.endNudge() }   // a real offer comes before a quiet line
         mailVoice.show(routineOnScreen == nil && !tableRoutine.isOnScreen ? Self.voiceTarget(machine) : nil)
         var look = machine.face.map(PillLook.init)
         if case .offer = machine.phase { look?.voice = mailVoice.face }
@@ -674,7 +681,8 @@ final class AppModel {
         let said = look.map { "\($0.text) | \($0.routine?.items.map { "\($0.state)" }.joined(separator: ",") ?? "-")" }
         if tableStage != before || said != tableSaid {
             tableSaid = said
-            Log.write("table \(tableStage) <\(said ?? "")>")
+            // A quiet line can name a column of the person's table, so it is not logged.
+            Log.write("table \(tableStage) <\(tableStage == .nudge ? "" : said ?? "")>")
         }
         guard let look else {
             // Over: back to whatever the real machine shows (usually nothing).

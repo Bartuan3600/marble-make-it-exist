@@ -20,12 +20,16 @@ final class TableRoutine {
         case undoing
         /// One closing line (waved off, undone, Undo refused). No buttons.
         case note
+        /// One quiet line about something Eti noticed and cannot do. Only the ×.
+        case nudge
     }
 
     /// The look to draw (nil: nothing), and whether the dog nods (on yes).
     var onChange: (PillLook?, _ nod: Bool) -> Void = { _, _ in }
     /// The pill is free for a table review (no demo on screen).
     var mayShow: () -> Bool = { true }
+    /// Nothing else is on the pill, not even a mail offer.
+    var mayNudge: () -> Bool = { true }
     /// A run left the pill. The engine keeps one finished run per batch, so the watcher gives the
     /// batch a fresh start. Not called after a wave-off: that answer holds for the day.
     var onFinished: (TableBatch) -> Void = { _ in }
@@ -110,6 +114,7 @@ final class TableRoutine {
 
     static let resultSeconds = PillMachine.doneSeconds
     static let noteSeconds = PillMachine.shortSeconds
+    static let nudgeSeconds = 6.0
 
     var isOnScreen: Bool { stage != .off }
     /// Rows are being written or removed: nobody else may read or change the batch's tables now.
@@ -121,6 +126,7 @@ final class TableRoutine {
         switch stage {
         case .review: return voice?.micAvailable == true ? PillKey.basic + [.speak] : PillKey.basic
         case .working: return PillKey.basic
+        case .nudge: return [.waveOff]
         default: return []
         }
     }
@@ -131,8 +137,8 @@ final class TableRoutine {
 
     /// A new review from the engine. A newer review replaces one that is still only an offer.
     func offer(_ review: TableRun, from batch: TableBatch, as work: KnownWork.Current? = nil) {
-        guard review.phase == .review, stage == .off || stage == .review, mayShow() else { return }
-        plan = work.map { PlanLook($0, rows: review.preview.rows.count, table: review.preview.destination) }
+        guard review.phase == .review, stage == .off || stage == .review || stage == .nudge, mayShow() else { return }
+        plan = work.map { PlanLook($0, review: review.preview) }
         process = work?.match.process
         mailIsOpen = false
         paused = 0
@@ -147,6 +153,22 @@ final class TableRoutine {
         guard let input else { return }
         input.show(.table(review.id), cue: .rows(review.preview.rows.count))
         heard(input.status)          // an unchanged status sends no update, but this pill needs it
+    }
+
+    var canNudge: Bool { stage == .off && mayShow() && mayNudge() }
+
+    /// Says one line and leaves by itself. There is no yes, and any real offer replaces it.
+    func nudge(_ text: String) {
+        guard canNudge else { return }
+        note = PillLook(text: text, accessory: .dismiss, dog: .question, demo: false)
+        stage = .nudge
+        publish()
+        leaveLater(Self.nudgeSeconds)
+    }
+
+    /// Something that matters more needs the pill.
+    func endNudge() {
+        if stage == .nudge { leave(finished: false) }
     }
 
     /// The engine no longer holds the review on the pill (the table changed, or Numbers left the
@@ -223,7 +245,7 @@ final class TableRoutine {
             // The engine stops between rows. The run's end (stopped, with Undo) shows it.
             guard let batch, let id = run?.id else { return }
             Task { await batch.stop(id) }
-        case .result, .note:
+        case .result, .note, .nudge:
             leave(finished: true)
         case .off, .undoing:
             break
@@ -242,11 +264,33 @@ final class TableRoutine {
         switch stage {
         case .review:
             publish()
-        case .result, .note:
+        case .result, .note, .nudge:
             // Do not take Undo away from under the pointer.
             if inside { step() } else { leaveLater(Self.noteSeconds) }
         case .off, .working, .undoing:
             break
+        }
+    }
+
+    /// A click on a row of the card: the person does this one. The review gets a new id, so a yes
+    /// to the old rows is void. The last row stays; the × is the no to all of them.
+    func leaveOut(_ item: String) {
+        guard stage == .review, !changing, let batch, let shown = run,
+              let row = shown.preview.rows.first(where: { $0.id == item }) else { return }
+        changing = true                                   // a yes waits for the rows that are left
+        Task {
+            let revised = await batch.leaveOut(row.caseID, from: shown.id)
+            self.changing = false
+            guard self.stage == .review, self.run?.id == shown.id else { return }
+            guard let revised else {
+                // The tables changed under the review: it has ended, nothing was written.
+                if await batch.pendingReviewID != shown.id, self.run?.id == shown.id { self.leave(finished: false) }
+                return
+            }
+            self.run = revised
+            self.follow(revised)
+            self.input?.show(.table(revised.id))
+            self.publish()
         }
     }
 
@@ -287,6 +331,7 @@ final class TableRoutine {
     /// its result, and from there it is the same Undo, with the same checks by the engine.
     func undoLatest() {
         guard let kept, !kept.undone else { return }
+        endNudge()
         if stage == .off {
             guard mayShow() else { return }
             stage = .result
@@ -421,6 +466,7 @@ final class TableRoutine {
     /// The plan follows the engine: a step is done only when its rows were read back.
     private func follow(_ run: TableRun) {
         guard plan != nil else { return }
+        plan?.leftOut = run.preview.leftOutLine
         let all = run.preview.rows.count, good = run.preview.verifiedCount
         let files = plan?.steps.first { $0.work == .readDocuments }?.detail
         switch run.phase {
@@ -514,7 +560,7 @@ final class TableRoutine {
         switch stage {
         case .off:
             return nil
-        case .note:
+        case .note, .nudge:
             return note
         case .undoing:
             return PillLook(text: "Taking it back", accessory: .none, dog: .working, demo: false,
@@ -524,7 +570,10 @@ final class TableRoutine {
             var look = PillLook(run.face)
             // The engine always carries the why lines; the pill opens them on hover or the why key.
             if stage != .review || !(whyPinned || hovering) { look.why = nil }
-            if stage == .review { look.voice = voice }
+            if stage == .review {
+                look.voice = voice
+                look.canDropRows = run.preview.rows.count > 1 && !run.needsClarification
+            }
             if let plan {
                 look.plan = plan
                 if stage == .review, !run.needsClarification { look.text = "Looks like: \(plan.title)" }

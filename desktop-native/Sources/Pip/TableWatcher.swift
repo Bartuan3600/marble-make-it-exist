@@ -46,6 +46,8 @@ final class TableWatcher {
 
     static let interval = 1.0
     static let maxSources = 3
+    /// Seconds without a key before Eti says that it noticed something.
+    static let typingPause = 2.0
 
     private let source: TableSource
     private let routine: TableRoutine
@@ -118,6 +120,9 @@ final class TableWatcher {
             // a yes brings Numbers back to the front first, and the engine checks the exact
             // document, sheet, table and cells again before it writes anything.
             lostFront = true
+            await known.glance()
+            guard !Task.isCancelled else { return }
+            say()
             return
         }
         lostFront = false
@@ -154,6 +159,14 @@ final class TableWatcher {
             let pending = await batch.pendingReviewID
             if pending != id, routine.reviewID == id { routine.withdraw() }
         }
+        guard !Task.isCancelled else { return }
+        say()
+    }
+
+    /// Something Eti noticed and cannot do: one quiet line, never over another offer and never while the person types.
+    private func say() {
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+        if let line = known.line(free: routine.canNudge && idle > Self.typingPause) { routine.nudge(line.text) }
     }
 
     /// A new document, sheet or set of tables: pick the pairs again and take a baseline of each.

@@ -250,7 +250,8 @@ private struct CopyPattern {
     }
 
     /// A known process: the columns are given, so no row has to show them. Every row already there
-    /// is complete, and one with a source ID agrees with the source.
+    /// is complete. A row that names a source ID with other values is the person's: it is never
+    /// written, and it is named in `leftOut`.
     init?(known mapping: [TablePreview.Column], source: TableState, target: TableState, key: String,
           limit: AmountLimit?, names: [String]) {
         guard let keyIndex = Self.keyColumn(source, target, key), mapping.count == target.headers.count else { return nil }
@@ -264,6 +265,7 @@ private struct CopyPattern {
 
         let empty = [String](repeating: "", count: target.headers.count)
         var used = Set<String>()
+        var conflicts: [TablePreview.LeftOut] = []
         for (r, row) in target.rows.enumerated() where row != empty {
             guard !row.contains(where: Self.blank) else { return nil }   // the person is still typing
             func agrees(_ input: Int, _ c: Int) -> Bool {
@@ -275,8 +277,11 @@ private struct CopyPattern {
                 guard !row.contains(where: { folded.contains(Self.trimmed($0).lowercased()) }) else { return nil }
                 continue
             }
-            guard row.indices.allSatisfy({ agrees(input, $0) }) else { return nil }
-            used.insert(keys[input])
+            let id = keys[input]
+            if !row.indices.allSatisfy({ agrees(input, $0) }), !conflicts.contains(where: { $0.caseID == id }) {
+                conflicts.append(.init(caseID: id, unclear: false, differs: true))
+            }
+            used.insert(id)
         }
         guard let first = target.rows.firstIndex(of: empty),
               let fill = Self.fill(source, keyIndex, from, skipping: used, at: first,
@@ -284,7 +289,7 @@ private struct CopyPattern {
         else { return nil }
         example = ""
         rows = fill.rows
-        leftOut = fill.leftOut
+        leftOut = conflicts + fill.leftOut
         columns = ordered
         self.first = first
     }
@@ -480,12 +485,15 @@ public struct TablePreview: Equatable, Sendable {
         }
     }
 
-    /// A row the person's own limit keeps out of the offer. `unclear`: its amount could not be compared.
+    /// A row left to the person: by their own limit or rule, or because the table already has it with
+    /// other values. `unclear`: its amount could not be compared.
     public struct LeftOut: Codable, Equatable, Sendable {
         public let caseID: String
         public let unclear: Bool
         /// The name in the person's own rule that kept this row out.
         public var name: String?
+        /// The table already has this ID with other values. Eti never overwrites them.
+        public var differs = false
     }
 
     static func range(_ index: Int, width: Int) -> String {
