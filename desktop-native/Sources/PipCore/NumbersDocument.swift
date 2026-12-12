@@ -12,6 +12,7 @@ public struct NumbersDocument: TableWriter {
         var row: Int?
         var expected: TableState?
         var values: [String]?
+        var amounts: [CellAmount?]?
     }
 
     private let location: Request
@@ -35,6 +36,12 @@ public struct NumbersDocument: TableWriter {
         guard verified.documentID == location.path, verified.sheet == location.sheet, verified.table == location.table,
               (2...26).contains(verified.headers.count), verified.rows.allSatisfy({ $0.count == verified.headers.count })
         else { throw Failure.changed }
+        for (row, raw) in verified.numbers ?? [:] {
+            guard verified.rows.indices.contains(row), raw.count == verified.headers.count else { throw Failure.invalid }
+            for (column, value) in raw.enumerated() where value != nil {
+                guard CellAmount(verified.rows[row][column], raw: value) != nil else { throw Failure.invalid }
+            }
+        }
         return verified
     }
 
@@ -54,9 +61,9 @@ public struct NumbersDocument: TableWriter {
         request.row = row
         request.expected = expected
         request.values = values
-        var after = expected
-        after.rows[row - 2] = values
-        guard try checked(request) == after else { throw Failure.unverified }
+        request.amounts = values.map { CellAmount($0) }
+        guard try checked(request).verifies(values, at: row - 2, replacing: expected)
+        else { throw Failure.unverified }
     }
 
     // Only the static script is passed on the command line. All cell data is JSON on stdin.
@@ -111,34 +118,57 @@ public struct NumbersDocument: TableWriter {
         function value(cell, header) {
             const formula = cell.formula()
             check(formula === null || formula === undefined || formula === '')
-            if (!header) { const f = cell.format(); check(f === 'text' || f === undefined) }
+            const format = header ? 'text' : cell.format()
+            check(format === undefined || ['text', 'automatic', 'number', 'currency'].includes(format))
             const v = cell.value()
-            check(v == null || typeof v === 'string')
-            return v == null ? '' : v
+            if (v == null || typeof v === 'string') return {text: v || '', raw: null, format}
+            check(!header && format !== 'text' && typeof v === 'number' && Number.isFinite(v))
+            const text = cell.formattedValue()
+            check(typeof text === 'string' && text.length > 0)
+            return {text, raw: v, format}
         }
         function read() {
             const table = locate()
             const height = table.rowCount(), width = table.columnCount()
             check(width >= 2 && width <= 26 && height >= 2 && height * width <= 512)
-            const rows = []
+            const rows = [], numbers = {}
             for (let r = 0; r < height; ++r) {
-                const row = []
-                for (let c = 0; c < width; ++c) row.push(value(table.rows[r].cells[c], r === 0))
-                rows.push(row)
+                const cells = []
+                for (let c = 0; c < width; ++c) cells.push(value(table.rows[r].cells[c], r === 0))
+                rows.push(cells.map(x => x.text))
+                if (cells.some(x => x.raw !== null)) numbers[r - 1] = cells.map(x => x.raw)
             }
             const headers = rows.shift()
-            return {documentID: request.path, sheet: request.sheet, table: request.table, headers, rows}
+            return {documentID: request.path, sheet: request.sheet, table: request.table, headers, rows,
+                    numbers: Object.keys(numbers).length ? numbers : undefined}
         }
         const snapshot = read()
         if (!request.expected) return JSON.stringify(snapshot)
         const old = request.expected
         check(JSON.stringify(snapshot.headers) === JSON.stringify(old.headers))
         check(JSON.stringify(snapshot.rows) === JSON.stringify(old.rows))
+        check(JSON.stringify(snapshot.numbers) === JSON.stringify(old.numbers))
         const i = request.row - 2
+        const amounts = old.numbers && old.numbers[i]
+        function replacement(j, current) {
+            check(current.text === old.rows[i][j] && current.raw === (amounts ? amounts[j] : null))
+            if (request.values[j] === '') return ''
+            const amount = request.amounts && request.amounts[j]
+            if (current.format === 'number') {
+                check(amount && !amount.unit)
+                return amount.value
+            }
+            // Send the whole amount, including the unit. A bare number would
+            // silently inherit whatever currency the destination uses.
+            if (current.format === 'currency') check(amount && amount.unit)
+            return request.values[j]
+        }
+        const target = locate().rows[i + 1]
+        // Check all destination formats before changing the first cell.
+        request.values.forEach((_, j) => replacement(j, value(target.cells[j], false)))
         for (let j = 0; j < request.values.length; ++j) {
             const cell = locate().rows[i + 1].cells[j]
-            check(value(cell, false) === old.rows[i][j])
-            cell.value = request.values[j]
+            cell.value = replacement(j, value(cell, false))
         }
         return JSON.stringify(read())
     }

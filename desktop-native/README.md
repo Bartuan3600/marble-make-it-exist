@@ -65,8 +65,12 @@ hashes. It has no desktop listener, suggestion display or write path.
 
 [NumbersDocument](Sources/PipCore/NumbersDocument.swift) connects to a named table in
 the selected, saved foreground document on macOS. It accepts a single header row,
-no footer or formulas, text body cells and up to 512 cells. The file trial does
-not exercise Apple Events, live user input or the app interface.
+no footer or formulas, and up to 512 cells. Body cells can contain text or
+nonnegative numbers and symbol-marked amounts with up to two decimal places.
+The adapter checks the stored number against its display. It stops on hidden
+rounding, unsupported formats or a currency mismatch. Text IDs stay exact.
+Run `node --test desktop-native/Tests/NumbersCells.mjs` from the repo root to
+exercise the automation script with simulated cells. Use a Mac for Apple Events.
 
 ## Return to a waiting review
 
@@ -144,7 +148,8 @@ without `--demo-*` flags. The date above fixes the clock for the fictional Mail 
    front with both tables visible. Wait two seconds with the log empty.
 2. In **Invoice Log** row 2, type `INV-204`, `Alder Studio` and `€1,840.00`
    into separate cells. Press Return. If the offer doesn't appear, check Watching,
-   the Automation permission and the exact text. Retry from a fresh copy.
+   the Automation permission, the ID, vendor, currency and amount. Numbers can
+   display the same typed amount as `1.840,00 €`. Retry from a fresh copy.
 3. Check that A3:C5 is empty. Press the key shown for Why (Control–/ on a US
    keyboard) to inspect INV-205 through INV-207. Approve once. Compare all three
    rows with **Invoices**. Use **Undo** in Etc. Only the manual row should remain.

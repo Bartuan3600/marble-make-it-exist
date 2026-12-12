@@ -8,6 +8,9 @@ public struct TableState: Codable, Hashable, Sendable {
     public let table: String
     public let headers: [String]
     public var rows: [[String]]
+    // Display strings are what the person approves. Keep raw Numbers values too,
+    // so an edit below the displayed precision still invalidates approval or Undo.
+    var numbers: [Int: [Double?]]?
 
     public init(documentID: String, sheet: String, table: String, headers: [String], rows: [[String]]) {
         self.documentID = documentID
@@ -20,6 +23,69 @@ public struct TableState: Codable, Hashable, Sendable {
     func sameTable(as other: Self) -> Bool {
         documentID == other.documentID && sheet == other.sheet && table == other.table
             && headers == other.headers && rows.count == other.rows.count
+    }
+
+    func sameRow(_ index: Int, as other: Self) -> Bool {
+        rows[index] == other.rows[index] && numbers?[index] == other.numbers?[index]
+    }
+
+    func verifies(_ values: [String], at index: Int, replacing old: Self) -> Bool {
+        guard sameTable(as: old), rows.indices.contains(index), rows[index].count == values.count,
+              rows.indices.allSatisfy({ $0 == index || sameRow($0, as: old) }) else { return false }
+        return values.indices.allSatisfy { c in
+            CellAmount.matches(values[c], nil, rows[index][c], numbers?[index]?[c])
+        }
+    }
+}
+
+/// Compare a typed number with a written amount. Text-to-text comparisons and
+/// identifiers stay exact. Never infer a currency or exchange one for another.
+struct CellAmount: Equatable, Encodable {
+    let unit: String?
+    let value: Double
+
+    init?(_ displayed: String, raw: Double? = nil) {
+        var s = displayed[...]
+        func currency(_ c: Character?) -> Bool {
+            c?.unicodeScalars.first?.properties.generalCategory == .currencySymbol
+        }
+        if currency(s.first) { unit = String(s.removeFirst()) }
+        else if currency(s.last) { unit = String(s.removeLast()) }
+        else { unit = nil }
+        func space(_ c: Character) -> Bool { c == " " || c == "\u{a0}" || c == "\u{202f}" }
+        while let c = s.first, space(c) { s.removeFirst() }
+        while let c = s.last, space(c) { s.removeLast() }
+
+        // A single separator followed by three digits is ambiguous in text.
+        // A Numbers cell supplies the stored value to disambiguate its display.
+        var fraction = ""
+        var decimal: Character?
+        if let p = s.lastIndex(where: { $0 == "." || $0 == "," }) {
+            let tail = s[s.index(after: p)...]
+            if (1...2).contains(tail.count) {
+                decimal = s[p]
+                fraction = String(tail)
+                s = s[..<p]
+            } else if raw == nil { return nil }
+        }
+        func digit(_ c: Character) -> Bool { c.isASCII && c.isNumber }
+        if let group = s.first(where: { !digit($0) }) {
+            guard group != decimal, group == "," || group == "." || space(group) else { return nil }
+            let parts = s.split(separator: group, omittingEmptySubsequences: false)
+            guard (1...3).contains(parts[0].count), parts.dropFirst().allSatisfy({ $0.count == 3 }) else { return nil }
+            s = parts.joined()[...]
+        }
+        guard !s.isEmpty, s.count == 1 || s.first != "0", s.count + fraction.count <= 15,
+              s.allSatisfy(digit), fraction.allSatisfy(digit),
+              let amount = Double(String(s) + (fraction.isEmpty ? "" : "." + fraction)),
+              raw == nil || raw == amount else { return nil }
+        value = amount
+    }
+
+    static func matches(_ a: String, _ x: Double?, _ b: String, _ y: Double?) -> Bool {
+        if x == nil && y == nil { return a == b }
+        guard let lhs = CellAmount(a, raw: x), let rhs = CellAmount(b, raw: y) else { return false }
+        return lhs == rhs
     }
 }
 
@@ -66,14 +132,14 @@ private struct CopyPattern {
         let keys = source.rows.map { $0[keyIndex] }
         let folded = Set(keys.map { $0.lowercased() })
         guard keys.allSatisfy(Self.safe), folded.count == source.rows.count else { return nil }
-        let byKey = Dictionary(uniqueKeysWithValues: zip(keys, source.rows))
+        let byKey = Dictionary(uniqueKeysWithValues: zip(keys, source.rows.indices))
         let last = target.rows[first - 1]
         let anchors = last.indices.filter { byKey[last[$0]] != nil }
         guard anchors.count == 1, let anchor = anchors.first else { return nil }
 
         var used = Set<String>()
         var candidates = Array(repeating: Set(source.headers.indices), count: width)
-        for example in target.rows.prefix(first) {
+        for (row, example) in target.rows.prefix(first).enumerated() {
             let id = example[anchor]
             guard let input = byKey[id] else {
                 // Older unrelated history can stay. Never skip a source ID in a conflicting column.
@@ -82,7 +148,12 @@ private struct CopyPattern {
             }
             guard used.insert(id).inserted, example.allSatisfy(Self.safe) else { return nil }
             for column in example.indices {
-                candidates[column] = candidates[column].filter { input[$0] == example[column] }
+                candidates[column] = candidates[column].filter { c in
+                    let value = source.rows[input][c]
+                    if c == keyIndex || column == anchor { return value == example[column] }
+                    return CellAmount.matches(value, source.numbers?[input]?[c],
+                                              example[column], target.numbers?[row]?[column])
+                }
             }
         }
         let mapping = candidates.compactMap { $0.count == 1 ? $0.first : nil }
@@ -142,6 +213,9 @@ public struct TableShadow: Sendable {
         let start = observed.flatMap { $0.after == before ? $0.start : nil } ?? slot
         var lesson = table
         lesson.rows.removeFirst(start)
+        if let numbers = table.numbers {
+            lesson.numbers = Dictionary(uniqueKeysWithValues: numbers.filter { $0.key >= start }.map { ($0.key - start, $0.value) })
+        }
         let id = data.rows[row - 2][k]
         let prediction = CopyPattern(source: data, target: lesson, key: key, selected: id)?
             .rows.first?.values.hashValue
@@ -158,6 +232,8 @@ public struct TableShadow: Sendable {
         let row = table.rows[p.slot]
         var prior = table
         prior.rows[p.slot] = Array(repeating: "", count: table.headers.count)
+        prior.numbers?[p.slot] = nil
+        if prior.numbers?.isEmpty == true { prior.numbers = nil }
         guard row.count == table.headers.count, row.allSatisfy(CopyPattern.safe),
               stamp(data, prior, p.keyIndex) == p.before,
               data.rows.indices.contains(p.sourceIndex), data.rows.allSatisfy({ $0.indices.contains(p.keyIndex) })
@@ -295,7 +371,7 @@ public actor TableBatch {
         if requireNewRow {
             guard sameInput, let previous, previous.sameTable(as: base),
                   previous.rows[pattern.first - 1].contains(""),
-                  base.rows.indices.allSatisfy({ $0 == pattern.first - 1 || previous.rows[$0] == base.rows[$0] })
+                  base.rows.indices.allSatisfy({ $0 == pattern.first - 1 || previous.sameRow($0, as: base) })
             else { return nil }
         }
         first = pattern.first
@@ -373,8 +449,10 @@ public actor TableBatch {
                 try table.replace(row: target + 2, expected: expected, with: values)
                 run.preview.rows[index].state = .written
                 await progress(run)
-                expected.rows[target] = values
-                guard try table.read() == expected else { throw TableError.changed }
+                let live = try table.read()
+                guard live.verifies(values, at: target, replacing: expected) else { throw TableError.changed }
+                expected = live
+                original = live // Undo owns only the exact cells that passed readback.
                 run.preview.rows[index].state = .verified
                 await progress(run)
             } catch {
@@ -401,11 +479,13 @@ public actor TableBatch {
         do {
             var live = try table.read()
             guard base.sameTable(as: live),
-                  owned.allSatisfy({ live.rows[first + $0] == run.preview.rows[$0].values }) else { return .refused }
+                  owned.allSatisfy({ live.sameRow(first + $0, as: base) }) else { return .refused }
             for index in owned.reversed() {
                 let target = first + index
                 try table.replace(row: target + 2, expected: live, with: empty)
                 live.rows[target] = empty
+                live.numbers?[target] = nil
+                if live.numbers?.isEmpty == true { live.numbers = nil }
                 guard try table.read() == live else { throw TableError.changed }
             }
             current = nil

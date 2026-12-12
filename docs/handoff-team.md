@@ -41,7 +41,7 @@ Also pushed (11:00, not yet seen live with real data):
 - Main window as a story (headline, Notice → Recall → Ask → Finish strip, rows, Reminders), first-start screen with permissions and "Answer by voice?", routines with Pause, open at login, app icon.
 - Real voice: live transcription, "yes" acts ~0.6 s after you stop talking. Not tested with a real mic yet.
 
-Rehearsal (Kai, now): open a copy of `Payables (sample).numbers`, type INV-204 / Alder Studio / €1,840.00 in Invoice Log row 2, approve, Undo.
+Rehearsal (Kai): [recording steps](../desktop-native/README.md#numbers--one-example-and-three-proposed-rows). The first live invoice run stopped on an automatically formatted amount. PipCore now reads the displayed currency and stored value together. Check the three rows and Undo on a fresh copy before filming.
 
 Open (Maxi): live rehearsal on the recording Mac, Mail → Reminder live, voice model download, engine details (#129 pause core, display names, undo of failed rows).
 

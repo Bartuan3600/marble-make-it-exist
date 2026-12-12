@@ -57,6 +57,65 @@ final class NumbersTests: XCTestCase {
         XCTAssertThrowsError(try unchanged.replace(row: 3, expected: before, with: targetRow))
     }
 
+    func testNumericExamplesRequireExactAmountAndCurrency() {
+        for (text, display, value) in [
+            ("€9,510.25", "9.510,25\u{a0}€", 9510.25),
+            ("$74.00", "$74", 74.0), ("£3400", "£3\u{202f}400.00", 3400.0),
+            ("0", "0,00", 0.0), ("5123.4", "5,123.40", 5123.4)
+        ] {
+            XCTAssertTrue(CellAmount.matches(text, nil, display, value))
+            XCTAssertTrue(CellAmount.matches(display, value, text, nil))
+            XCTAssertFalse(CellAmount.matches(text, nil, display, value + 0.001))
+            XCTAssertFalse(CellAmount.matches(text, nil, display, nil))
+        }
+        for bad in ["$74.00", "74.00", "€074.00", "€74,000", "€7 4.00", "€74.01", "=74"] {
+            XCTAssertFalse(CellAmount.matches(bad, nil, "74,00 €", 74), bad)
+        }
+        XCTAssertFalse(CellAmount.matches("007", nil, "7", 7))
+    }
+
+    func testTypedAmountLearnsAndVerifiesOnlyTheReviewedCurrency() async throws {
+        for change in ["none", "unit", "edit", "precision"] {
+            let t = table()
+            t.state.rows[0] = blank
+            let batch = session(t)
+            _ = await batch.observe()
+            t.state.rows[0] = docs[0]
+            t.state.rows[0][2] = "1.240,00 €"
+            t.state.numbers = [0: [nil, nil, 1240, nil]]
+            let manual = t.state
+            let offer = await batch.observe()
+            let run = try XCTUnwrap(offer)
+            XCTAssertEqual(run.preview.rows.map(\.values), Array(docs.dropFirst()))
+            XCTAssertTrue(t.writes.isEmpty)
+            t.localize = change == "unit" ? "$" : "€"
+            let result = await batch.approve(run.id)
+            if change == "unit" {
+                XCTAssertEqual(result?.phase, .failed(1))
+                XCTAssertEqual(result?.preview.verifiedCount, 0)
+                continue
+            }
+            XCTAssertEqual(result?.preview.verifiedCount, 3)
+            if change == "edit" { t.state.rows[1][2] = "€320.00" }
+            if change == "precision" { t.state.numbers?[1]?[2] = 320.001 }
+            let beforeUndo = t.state
+            let undo = await batch.undo(run.id)
+            XCTAssertEqual(undo, change == "none" ? .removed : .refused)
+            XCTAssertEqual(t.state, change == "none" ? manual : beforeUndo)
+        }
+    }
+
+    func testAdapterRejectsHiddenPrecisionAndMalformedNumberRows() throws {
+        let path = URL(fileURLWithPath: "/tmp/Trial.numbers")
+        for raw in [[0: [nil, nil, 1240.001, nil]], [0: [nil, nil, 1240]], [1: [nil, nil, 1240, nil]]] as [[Int: [Double?]]] {
+            var state = TableState(documentID: path.path, sheet: "S", table: "T", headers: columns, rows: [docs[0]])
+            state.numbers = raw
+            let bytes = try JSONEncoder().encode(state)
+            let reader = try NumbersDocument(file: path, sheet: "S", table: "T") { _ in bytes }
+            XCTAssertThrowsError(try reader.read())
+        }
+    }
+
     func testAdvisoryNeverMakesAReminderOrClaimsUserRuns() throws {
         let json = """
         {"proposal_id":"p","case_id":"O-3","decision":"offer","kind":"repeat_offer",
@@ -573,11 +632,20 @@ private final class TestTable: TableWriter, @unchecked Sendable {
     var state: TableState
     var writes: [Int] = []
     var corruptAt: Int?
+    var localize: String?
     init(_ initial: TableState) { state = initial }
     func read() throws -> TableState { state }
     func replace(row: Int, expected: TableState, with values: [String]) throws {
         guard state == expected, row >= 2 else { throw CocoaError(.fileWriteUnknown) }
         state.rows[row - 2] = values
+        if let localize {
+            if values[2].isEmpty {
+                state.numbers?[row - 2] = nil
+            } else if let amount = Double(values[2].dropFirst()) {
+                state.numbers?[row - 2] = [nil, nil, amount, nil]
+                state.rows[row - 2][2] = "\(Int(amount)),00 \(localize)"
+            }
+        }
         writes.append(row)
         if row == corruptAt { state.rows[row - 2][1] = "External change" }
     }
