@@ -24,7 +24,7 @@ enum Log {
 
 /// What the window shows: the run's story, Settings, or the first-start screen.
 enum Tab: Equatable {
-    case story, settings, welcome
+    case story, knows, activity, routines, connectors, settings, welcome
 }
 
 /// Everything the window, the menu-bar item and the pill share. Lives on the main actor.
@@ -45,8 +45,14 @@ final class AppModel {
     var keptID = ""
     /// Table fills on this Mac, newest first.
     var tableRuns: [TableRecord] = []
+    /// The table pairs the person taught by example, newest first.
+    var learnedRoutines: [LearnedRoutine] = []
+    /// The person's own sentences, newest first. Eti follows the ones that name something; the rest are notes.
+    var ownRules: [OwnRule] = []
     /// The person's limit for table offers.
     var rule: RuleBook.Rule?
+    /// `--demo-setup`: the first start plays its walk with made-up work, and says so.
+    let setupDemo = CommandLine.arguments.contains("--demo-setup")
     /// The first-start screen was read and "Start watching" pressed. Until then Eti watches nothing.
     var welcomed: Bool
     /// What macOS allows right now (first-start screen and Settings).
@@ -105,11 +111,22 @@ final class AppModel {
         }
     }
 
+    /// Ask OpenAI when the rules are not enough. The key is in the Keychain.
+    var usesOpenAI: Bool { didSet { if usesOpenAI != oldValue { modelsChanged() } } }
+    private(set) var hasOpenAIKey = KeyStore.exists
+    private(set) var modelLine = ""
+    private static let usesOpenAIKey = "usesOpenAI"
+
     let demoMode: Bool
     /// `--demo-numbers` / `--demo-routine=…`: one routine with made-up items (RoutineDemo.swift). nil without a flag.
     let routineDemo: RoutineDemo?
     let paths = AppPaths()
     let today: String?   // PIP_TODAY passed through to the server, if set
+    /// The table review or the routine demo is on screen and may use the microphone.
+    var teachMicBusy: Bool { tableRoutine.isOnScreen || routineOnScreen != nil }
+
+    /// Teach Eti: record a routine once, then confidence offers, review and self-heal (TeachEtiState.swift).
+    let teach = TeachEtiModel()
 
     @ObservationIgnored private var supervisor: BackendSupervisor!
     @ObservationIgnored private var driver: PillDriver!
@@ -117,12 +134,18 @@ final class AppModel {
     @ObservationIgnored private var book: ReceiptBook!
     @ObservationIgnored private var runBook = TableRunBook(url: nil)
     @ObservationIgnored private var ruleBook = RuleBook(url: nil)
+    @ObservationIgnored private var routineBook = RoutineBook(url: nil)
+    @ObservationIgnored private var ownRuleBook = OwnRuleBook(url: nil)
+    /// The run that last taught a routine. Each run teaches once, so a forgotten routine stays forgotten.
+    @ObservationIgnored private var taughtBy: String?
     @ObservationIgnored private let store = EventKitReminderStore()
     @ObservationIgnored private let pill = PillController()
     @ObservationIgnored private let hotKeys = HotKeys()
     /// The real table routine (PipCore's engine) and the glue that finds its tables in Numbers.
     @ObservationIgnored private let tableRoutine = TableRoutine()
     @ObservationIgnored private var tables: TableWatcher?
+    /// The app, window and PDF in front, for recognising known work. In memory for 90 seconds.
+    @ObservationIgnored private let trail = ActivityTrail()
     /// Voice for the reminder offer (OfferVoice.swift).
     @ObservationIgnored private let mailVoice = MailVoice(input: OfferInput(voice: MacVoice()))
     @ObservationIgnored private var follower: FeedFollower?
@@ -142,6 +165,7 @@ final class AppModel {
         watching = defaults.bool(forKey: "watching") && welcomed
         tableFillPaused = defaults.bool(forKey: RoutineKind.tableFill.pausedKey)
         remindersPaused = defaults.bool(forKey: RoutineKind.reminders.pausedKey)
+        usesOpenAI = defaults.bool(forKey: Self.usesOpenAIKey)
         listenAfterOffers = defaults.bool(forKey: VoiceSetting.listenAfterOffersKey)
         watchedApps = defaults.string(forKey: "watchedApps") ?? BackendPlan.defaultApps
         demoMode = CommandLine.arguments.contains("--demo-offer")
@@ -150,8 +174,12 @@ final class AppModel {
         // `--window=settings` (or welcome) opens the window on that screen, for demos and checks.
         switch CommandLine.arguments.first(where: { $0.hasPrefix("--window=") })?.dropFirst("--window=".count) {
         case "settings": tab = .settings
+        case "knows": tab = .knows
+        case "activity": tab = .activity
+        case "routines": tab = .routines
+        case "connectors": tab = .connectors
         case "welcome": tab = .welcome
-        default: tab = welcomed ? .story : .welcome
+        default: tab = welcomed && !setupDemo ? .story : .welcome
         }
     }
 
@@ -172,9 +200,17 @@ final class AppModel {
         } else {
             runBook = TableRunBook(url: paths.tableRuns)
             ruleBook = RuleBook(url: paths.rules)
+            routineBook = RoutineBook(url: paths.learnedRoutines)
+            ownRuleBook = OwnRuleBook(url: paths.ownRules)
+        }
+        documentFiles = tableDemo ? nil : DocumentSource.current(CommandLine.arguments)
+        if documentFiles != nil {
+            tableRoutine.bringFront = { true }    // saved files: no app to bring forward
         }
         tableRuns = runBook.all
         rule = ruleBook.rule
+        learnedRoutines = routineBook.all
+        ownRules = ownRuleBook.all
         actions = ActionService(target: ReminderTarget(store: store), book: book)
         driver = PillDriver(actions: actions) { [weak self] action, offer in
             guard let client = await self?.feedClient else { return .unknown("no feed") }
@@ -185,6 +221,7 @@ final class AppModel {
         // While the routine demo or a table routine is on screen, the pill's buttons and keys belong to it.
         pill.scene.onAccept = { [weak self] in
             guard let self else { return }
+            if self.teach.ownsPill { self.teach.accept(); return }
             switch self.owner {
             case .demo(let demo): demo.accept()
             case .table: self.tableRoutine.accept()
@@ -193,6 +230,7 @@ final class AppModel {
         }
         pill.scene.onWaveOff = { [weak self] in
             guard let self else { return }
+            if self.teach.ownsPill { self.teach.cancelVoice(); self.teach.waveOff(); return }
             switch self.owner {
             case .demo(let demo): demo.waveOff()
             case .table: self.tableRoutine.waveOff()
@@ -201,14 +239,20 @@ final class AppModel {
         }
         pill.scene.onUndo = { [weak self] in
             guard let self else { return }
+            if self.teach.ownsPill { self.teach.undo(); return }
             switch self.owner {
             case .demo(let demo): demo.undo()
             case .table: self.tableRoutine.undo()
             case .machine: self.driver.send(.undo)
             }
         }
+        pill.scene.onDropRow = { [weak self] item in
+            guard let self, !self.teach.ownsPill, case .table = self.owner else { return }
+            self.tableRoutine.leaveOut(item)
+        }
         pill.onHover = { [weak self] inside in
             guard let self else { return }
+            if self.teach.ownsPill { self.teach.hover(inside); return }
             switch self.owner {
             case .demo(let demo): demo.hover(inside)
             case .table: self.tableRoutine.hover(inside)
@@ -225,6 +269,10 @@ final class AppModel {
         }
         hotKeys.onKey = { [weak self] key, pressed in
             guard let self else { return }
+            if self.teach.ownsPill {
+                if pressed { self.teach.handle(key) }
+                return
+            }
             if key == .speak {
                 // The one key that is held: down starts listening, up ends it.
                 Log.write("key speak \(pressed ? "down" : "up")")
@@ -266,9 +314,37 @@ final class AppModel {
             }
         }
         routineDemo?.onChange = { [weak self] look, nod in self?.routineChanged(look, nod: nod) }
+        // Teach Eti draws on the same pill; its Done chip ends the recording.
+        if !demoMode && !tableDemo && !setupDemo {
+            teach.bridge = TeachBridge(teach, root: paths.root, repo: { [weak self] in self?.repoRoot }) { [weak self] in
+                guard let self, self.watching else { return [] }
+                return self.watchedApps.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            }
+            teach.bridge?.assist = { [weak self] in self?.modelAPI?.helperAccess ?? [:] }
+        }
+        teach.mayStart = { [weak self] in
+            guard let self else { return false }
+            self.tableRoutine.endNudge()
+            return self.routineOnScreen == nil && !self.tableRoutine.isOnScreen && !self.driver.machine.isVisible
+        }
+        teach.onPill = { [weak self] look, nod in
+            guard let self else { return }
+            if let look {
+                self.pill.show(look, nod: nod)
+                self.setKeys(self.teach.keys, plainEscape: true)
+            } else {
+                self.setKeys([])
+                self.pillChanged(from: self.driver.machine.phase)
+            }
+        }
+        pill.scene.onTeachDone = { [weak self] in self?.teach.finishRecording() }
+        // Click-to-talk improvements on the Teach Eti pill. Never while another routine holds the mic.
+        pill.scene.onTeachMic = { [weak self] in self?.teach.toggleVoice() }
+        teach.micBusy = { [weak self] in self?.teachMicBusy ?? false }
         routineDemo?.listensAfterOffers = { [weak self] in self?.listenAfterOffers ?? true }
         tableRoutine.onChange = { [weak self] look, nod in self?.tableChanged(look, nod: nod) }
-        tableRoutine.mayShow = { [weak self] in self?.routineOnScreen == nil }
+        tableRoutine.mayShow = { [weak self] in self?.routineOnScreen == nil && self?.teach.ownsPill == false }
+        tableRoutine.mayNudge = { [weak self] in self?.driver.machine.isVisible == false }
         // PipCore's voice input. The first offer with "Listen after offers" on lets macOS ask for the
         // microphone and speech recognition; without them there is no mic chip, keys only.
         mailVoice.input.listenAfterOffers = listenAfterOffers
@@ -281,14 +357,27 @@ final class AppModel {
         let input = OfferInput(voice: MacVoice())
         input.listenAfterOffers = listenAfterOffers
         tableRoutine.input = input
-        let rules = ruleBook
+        let rules = ruleBook, routines = routineBook, own = ownRuleBook
         tableRoutine.keepLimit = { rules.keep($0) }
-        tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments) ?? NumbersSource.make(),
-                              routine: tableRoutine, limit: { rules.limit })
+        tableRoutine.interpret = { [weak self] said, preview in
+            guard let api = await self?.modelAPI else { return nil }
+            return await api.tableChange(said, in: preview, today: DayDate(date: Date()))
+        }
+        tables = TableWatcher(source: MemoryTableDemo.make(arguments: CommandLine.arguments)
+                                  ?? documentFiles.map(DocumentSource.make) ?? NumbersSource.make(),
+                              trail: trail, routine: tableRoutine, limit: { rules.limit }, names: { own.names }, isOff: { routines.isOff($0) })
+        trail.allows = { [weak self] id in
+            if NumbersApp.ids.contains(id) || id == "com.apple.Preview" { return true }
+            let name = NSWorkspace.shared.frontmostApplication?.localizedName?.lowercased()
+            return self?.watchedApps.split(separator: ",").contains {
+                $0.trimmingCharacters(in: .whitespaces).lowercased() == name
+            } ?? false
+        }
         syncTables()
         opensAtLogin = LoginItem.isOn
 
-        supervisor = BackendSupervisor(paths: paths)
+        supervisor = BackendSupervisor(paths: paths, python: RepoLocator.python(in: Bundle.main.bundleURL))
+        supervisor.models = modelAccess()
         supervisor.onChange = { [weak self] in self?.backendChanged() }
         refreshReceipts()
         refreshAccess()
@@ -305,6 +394,7 @@ final class AppModel {
     /// Quit: hide the pill, drop the keys, end both children.
     func shutdown() {
         guard started else { return }
+        teach.bridge?.cancel()
         Log.write("quit")
         hotKeys.deactivate()
         tables?.stop()
@@ -321,19 +411,70 @@ final class AppModel {
                          bundle: Bundle.main.bundleURL)
     }
 
+    /// True for a normal build: the engine runs from inside the app, so there is no folder to choose.
+    var hasOwnEngine: Bool {
+        repoRoot.map { $0 == RepoLocator.bundled(in: Bundle.main.bundleURL) } ?? false
+    }
+
     func startBackend() {
         let repo = repoRoot
         let apps = watchedApps
         Task { await supervisor.start(repo: repo, apps: apps, today: today) }
     }
 
+    // MARK: OpenAI, only when the rules are not enough
+
+    /// Demos and the film stay on rules, whatever the switch says.
+    private var scripted: Bool { CommandLine.arguments.contains { $0.hasPrefix("--demo-") } }
+
+    private func modelAccess() -> ModelAccess {
+        usesOpenAI && !scripted ? ModelAccess(key: KeyStore.read()) : .rulesOnly
+    }
+
+    /// The local API, while it may ask a model.
+    private var modelAPI: LocalAPI? {
+        supervisor.models.isOn ? supervisor.localAPI : nil
+    }
+
+    /// false: this does not look like an OpenAI key, or the Keychain refused it.
+    func saveOpenAIKey(_ key: String) -> Bool {
+        guard KeyStore.save(key) else { return false }
+        hasOpenAIKey = true
+        if usesOpenAI { modelsChanged() } else { usesOpenAI = true }
+        return true
+    }
+
+    func forgetOpenAIKey() {
+        KeyStore.forget()
+        hasOpenAIKey = false
+        usesOpenAI = false
+    }
+
+    private func modelsChanged() {
+        UserDefaults.standard.set(usesOpenAI, forKey: Self.usesOpenAIKey)
+        modelLine = ""
+        guard started else { return }
+        supervisor.models = modelAccess()
+        Log.write("models: \(supervisor.models)")
+        if watching { startBackend() }
+    }
+
+    /// One honest line for Settings: does OpenAI answer, and how fast.
+    func refreshModelLine() async {
+        guard let api = modelAPI else { modelLine = watching ? "" : "Starts when Eti is watching."; return }
+        modelLine = await api.modelStatus()?.line ?? "Starting…"
+    }
+
     private func pauseBackend() {
+        if teach.live { teach.waveOff(); teach.bridge?.cancel() }
         supervisor.pause()
     }
 
     func setWatchedApps(_ text: String) {
         let clean = BackendPlan.cleanApps(text)
         guard !clean.isEmpty, clean != watchedApps else { return }
+        if teach.live && teach.session.isRecording { teach.cancelRecording() }
+        if teach.live { teach.waveOff(); teach.bridge?.cancel() }
         watchedApps = clean
         UserDefaults.standard.set(clean, forKey: "watchedApps")
         if watching { startBackend() }   // changing the list restarts the watcher
@@ -360,8 +501,7 @@ final class AppModel {
             feedClient = nil
             feed = nil
             driver.send(.feed(nil))               // no feed: never a stale or fake offer
-            if let port {
-                let client = FeedClient(port: port)
+            if let port, let client = supervisor.feed {
                 feedClient = client
                 let follower = FeedFollower(client: client)
                 follower.start { [weak self] snapshot in await self?.feedArrived(snapshot, port: port) }
@@ -378,11 +518,10 @@ final class AppModel {
     }
 
     func loadRoutines() async {
-        guard let port = supervisor.apiPort else {
+        guard let api = supervisor.localAPI else {
             routinesLoaded = false
             return
         }
-        let api = LocalAPI(port: port)
         guard let cards = try? await api.routines() else {
             routinesLoaded = false
             return
@@ -413,7 +552,9 @@ final class AppModel {
     }
 
     private func pillChanged(from before: PillMachine.Phase) {
+        guard !teach.ownsPill else { return }
         let machine = driver.machine
+        if machine.isVisible { tableRoutine.endNudge() }   // a real offer comes before a quiet line
         mailVoice.show(routineOnScreen == nil && !tableRoutine.isOnScreen ? Self.voiceTarget(machine) : nil)
         var look = machine.face.map(PillLook.init)
         if case .offer = machine.phase { look?.voice = mailVoice.face }
@@ -444,15 +585,16 @@ final class AppModel {
 
     /// Keys exist only while the pill needs them: an offer is on screen, or rows can be stopped.
     /// The talk key comes on top only while the pill shows the mic chip.
-    private func setKeys(_ wanted: [PillKey]) {
+    private func setKeys(_ wanted: [PillKey], plainEscape: Bool = false) {
         if wanted.isEmpty {
             guard hotKeys.isActive else { return }
             hotKeys.deactivate()
             keysHeld = []
             Log.write("keys off")
-        } else if wanted != keysHeld {
+        } else if wanted != keysHeld || plainEscape != usesPlainEscape {
             keysHeld = wanted
-            let failed = hotKeys.activate(wanted)
+            usesPlainEscape = plainEscape
+            let failed = hotKeys.activate(wanted, plainEscape: plainEscape)
             keyFailures = failed.map { "\($0.key.label) (\($0.key.meaning.lowercased())) could not be registered: error \($0.value)" }.sorted()
             Log.write(failed.isEmpty ? "keys on: \(wanted.map(\.label).joined(separator: " "))"
                                      : "keys FAILED: \(keyFailures.joined(separator: "; "))")
@@ -460,6 +602,7 @@ final class AppModel {
     }
 
     @ObservationIgnored private var keysHeld: [PillKey] = []
+    @ObservationIgnored private var usesPlainEscape = false
 
     private func announceOffer(_ look: PillLook) {
         var words = (look.demo ? "Eti, demo offer: " : "Eti: ") + look.text
@@ -482,7 +625,7 @@ final class AppModel {
     /// The demo flags: plays one routine with made-up items. Nothing is written anywhere.
     /// `outcome` nil: the one from the launch flag.
     func playRoutineDemo(_ outcome: RoutineDemo.Outcome? = nil) {
-        guard let routineDemo, !routineDemo.isOnScreen, !driver.machine.isVisible, !tableRoutine.isOnScreen else { return }
+        guard let routineDemo, !teach.ownsPill, !routineDemo.isOnScreen, !driver.machine.isVisible, !tableRoutine.isOnScreen else { return }
         routineDemo.play(outcome)
     }
 
@@ -535,7 +678,8 @@ final class AppModel {
         let said = look.map { "\($0.text) | \($0.routine?.items.map { "\($0.state)" }.joined(separator: ",") ?? "-")" }
         if tableStage != before || said != tableSaid {
             tableSaid = said
-            Log.write("table \(tableStage) <\(said ?? "")>")
+            // A quiet line can name a column of the person's table, so it is not logged.
+            Log.write("table \(tableStage) <\(tableStage == .nudge ? "" : said ?? "")>")
         }
         guard let look else {
             // Over: back to whatever the real machine shows (usually nothing).
@@ -646,10 +790,38 @@ final class AppModel {
     /// `--demo-table`: the engine runs on made-up tables in memory, and the window says so.
     @ObservationIgnored private let tableDemo = MemoryTableDemo.words(CommandLine.arguments) != nil
 
+    /// Saved files Etc. may fill instead of the front Numbers document (`--document-target` or "Use files…").
+    private(set) var documentFiles: DocumentSource.Spec?
+
+    /// "Use files…": the person picks the file to fill and the files to copy from. Kept across launches.
+    func chooseDocumentFiles() {
+        guard !tableDemo, let spec = DocumentSource.choose() else { return }
+        DocumentSource.saved = spec
+        switchTables(to: spec)
+    }
+
+    /// Back to the front Numbers document. The saved choice is forgotten.
+    func stopUsingDocumentFiles() {
+        DocumentSource.saved = nil
+        switchTables(to: nil)
+    }
+
+    private func switchTables(to spec: DocumentSource.Spec?) {
+        tables?.stop()
+        documentFiles = spec
+        tableRoutine.bringFront = spec == nil ? { await TableRoutine.bringNumbersFront() } : { true }
+        let rules = ruleBook, routines = routineBook, own = ownRuleBook
+        tables = TableWatcher(source: spec.map(DocumentSource.make) ?? NumbersSource.make(), trail: trail, routine: tableRoutine,
+                              limit: { rules.limit }, names: { own.names }, isOff: { routines.isOff($0) })
+        Log.write(spec == nil ? "documents: back to Numbers" : "documents: \(spec!.sources.count) source file(s)")
+        syncTables()
+    }
+
     /// The table watcher runs while Eti watches and the table routine is not paused.
     /// Stopping it takes a review that is only an offer off the pill; a run in progress finishes.
     private func syncTables() {
         watching && !tableFillPaused ? tables?.start() : tables?.stop()
+        watching && !tableFillPaused && !tableDemo ? trail.start() : trail.stop()
     }
 
     private func tellTableStory() {
@@ -663,6 +835,10 @@ final class AppModel {
             if tableRuns.first(where: { $0.id == record.id }) != record {
                 do { try runBook.put(record) } catch { Log.write("table runs: not saved, \(type(of: error))") }
                 tableRuns = runBook.all
+            }
+            if taughtBy != kept.id, !kept.run.isKnown, record.outcome != .working, !kept.undone {
+                taughtBy = kept.id
+                if routineBook.learn(kept.run) { learnedRoutines = routineBook.all }
             }
         }
         if tableRoutine.stage == .review, let asked = tableRoutine.latest {
@@ -678,18 +854,75 @@ final class AppModel {
         }
     }
 
+    /// Home's title. Which apps Eti really looks at is in the strip below it (`apps`) and in Settings.
+    var watchingTitle: String {
+        guard watching else { return "Eti is paused" }
+        return tableFillPaused && remindersPaused ? "Eti is resting" : "Eti is ready to help"
+    }
+
+    /// The work apps on this Mac: where Eti works today comes first, the rest is marked as next.
+    var apps: SetupTour {
+        .thisMac(watched: watchedApps, limit: 7) { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
+    }
+
+    /// The mail watcher needs the person. The details and the button are in Settings.
+    var mailHint: String? {
+        guard watching, !remindersPaused else { return nil }
+        switch backend {
+        case .needsAccessibility: return "Needs Accessibility ›"
+        case .noRepo, .serverStopped, .watcherStopped, .failed: return "Mail is not watched ›"
+        case .off, .paused, .starting, .watching: return nil
+        }
+    }
+
+    // MARK: Learned routines
+
+    func setLearned(_ routine: LearnedRoutine, on: Bool) {
+        guard routineBook.set(routine.id, on: on) else { return Log.write("learned routine: not saved") }
+        learnedRoutines = routineBook.all
+        Log.write("learned routine \(on ? "on" : "off")")
+        // An offer for these tables leaves the pill. Nothing was written.
+        if !on, tableRoutine.stage == .review, let asked = tableRoutine.latest?.run,
+           LearnedRoutine.id(of: asked) == routine.id { tableRoutine.withdraw() }
+    }
+
+    func forgetLearned(_ routine: LearnedRoutine) {
+        guard routineBook.forget(routine.id) else { return Log.write("learned routine: not saved") }
+        learnedRoutines = routineBook.all
+        Log.write("learned routine forgotten")
+    }
+
     // MARK: The rule and the lessons
 
-    /// nil: saved. Otherwise one line that says what Eti can take.
+    var lessons: [LearnedItem] { learned.filter { $0.status == "pending" || $0.status == "active" } }
+
+    /// A sentence the person added. Eti follows one amount limit and any number of names; every other
+    /// sentence is kept as a note, and the window says so. nil: saved.
     func addRule(_ text: String) -> String? {
-        guard let limit = AmountLimit(phrase: text) else {
-            return "Eti knows one kind of rule so far: “Leave rows over €1,000 to me.”"
+        if let limit = AmountLimit(phrase: text) {
+            guard ruleBook.keep(limit) else { return "Eti couldn’t save that." }
+            rule = ruleBook.rule
+        } else {
+            guard text.count <= OwnRuleBook.longest else { return "That’s too long. Try one short sentence." }
+            guard ownRuleBook.add(text) else { return "Eti couldn’t save that." }
+            ownRules = ownRuleBook.all
         }
-        guard ruleBook.keep(limit) else { return "Eti couldn’t save that rule." }
-        rule = ruleBook.rule
         Log.write("rule saved")
         tableRoutine.limitChanged()
         return nil
+    }
+
+    func forget(_ own: OwnRule) {
+        guard ownRuleBook.forget(own.id) else { return }
+        ownRules = ownRuleBook.all
+        Log.write("own rule forgotten")
+        tableRoutine.limitChanged()
+    }
+
+    /// "Add" on Routines: the person shows Eti the first one in Numbers.
+    func showInNumbers() {
+        if documentFiles != nil { stopUsingDocumentFiles() }
+        Task { await TableRoutine.bringNumbersFront() }
     }
 
     func forgetRule() {
@@ -702,9 +935,9 @@ final class AppModel {
     /// The person's answer to something the brain noticed in mail.
     func answer(_ item: LearnedItem, keep: Bool) {
         let sorry = "Eti’s local brain didn’t take that answer. Try again when Mail is watched."
-        guard let port = supervisor.apiPort else { historyNote = sorry; return }
+        guard let api = supervisor.localAPI else { historyNote = sorry; return }
         Task {
-            let taken = await LocalAPI(port: port).answer(learned: item.id, keep: keep)
+            let taken = await api.answer(learned: item.id, keep: keep)
             historyNote = taken ? nil : sorry
             Log.write("lesson \(keep ? "kept" : "forgotten") \(taken ? "ok" : "refused")")
             await loadRoutines()

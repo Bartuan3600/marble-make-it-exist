@@ -2,7 +2,7 @@ import Foundation
 
 /// PREVIEW: the voice part of the routine demo (RoutineDemo.swift plays it). There is no microphone
 /// and no speech recognition here: the level and the "heard" words are made up, word by word, so
-/// the pill can be seen and judged. Every pill it shows carries the Demo tag.
+/// the pill can be seen and judged. The pill has no visible Demo tag; the window names the demo.
 ///
 ///     --demo-voice=approve           Eti listens after the offer, hears "yes, do it", says "Yes, all 3", works
 /// Other answers: decline, narrow ("only the first two"), info ("make it Tuesday"), unclear, quiet (nobody speaks).

@@ -1,4 +1,35 @@
 import Foundation
+#if canImport(AppKit)
+import AppKit
+#endif
+
+/// Numbers has two bundle IDs: up to version 14 it is `com.apple.iWork.Numbers`, newer ones are
+/// `com.apple.Numbers`. Everything that talks to Numbers asks here.
+public enum NumbersApp {
+    public static let ids = ["com.apple.Numbers", "com.apple.iWork.Numbers"]
+
+    /// The Numbers in front, else a running one, else the installed one.
+    public static var id: String {
+        #if canImport(AppKit)
+        let workspace = NSWorkspace.shared
+        return pick(front: workspace.frontmostApplication?.bundleIdentifier,
+                    isRunning: { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty },
+                    isInstalled: { workspace.urlForApplication(withBundleIdentifier: $0) != nil })
+        #else
+        return ids[0]
+        #endif
+    }
+
+    static func pick(front: String?, isRunning: (String) -> Bool, isInstalled: (String) -> Bool) -> String {
+        if let front, ids.contains(front) { return front }
+        return ids.first(where: isRunning) ?? ids.first(where: isInstalled) ?? ids[0]
+    }
+
+    /// The scripts are written for `ids[0]`; this names the Numbers on this Mac.
+    public static func script(_ text: String) -> String {
+        text.replacingOccurrences(of: "Application('\(ids[0])')", with: "Application('\(id)')")
+    }
+}
 
 /// Narrow macOS adapter. Both tables must be on the active sheet of a single, explicitly
 /// selected, already open document. No workbook discovery, activation or template matching.
@@ -93,7 +124,7 @@ public struct NumbersDocument: TableWriter {
         let process = Process()
         let input = Pipe(), output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-l", "JavaScript", "-e", script]
+        process.arguments = ["-l", "JavaScript", "-e", NumbersApp.script(script)]
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -125,7 +156,9 @@ public struct NumbersDocument: TableWriter {
         const app = Application('com.apple.Numbers')
         function check(ok) { if (!ok) throw Error('Cannot verify the selected table') }
         function locate(name = request.table) {
-            check(app.running() && app.frontmost())
+            // Reading to find work needs Numbers in front. A run the person approved may finish in the
+            // background: every row still checks this exact file, sheet, table and all its cells.
+            check(app.running() && (request.expected || app.frontmost()))
             const doc = app.documents[0]
             check(doc.file().toString() === request.path)
             const sheet = doc.activeSheet()
@@ -214,6 +247,12 @@ public struct NumbersDocument: TableWriter {
             return request.values[j]
         }
         const target = locate().rows[i + 1]
+        // Select the row first, so the person sees where it happens. Only for the eye: it may fail.
+        try {
+            const last = String.fromCharCode(64 + request.values.length)
+            const here = locate()
+            here.selectionRange = here.ranges[`A${i + 2}:${last}${i + 2}`]
+        } catch (_) {}
         // Check all destination formats before changing the first cell.
         request.values.forEach((_, j) => replacement(j, value(target.cells[j], false)))
         for (let j = 0; j < request.values.length; ++j) {

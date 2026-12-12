@@ -105,6 +105,8 @@ public struct Proposal: Decodable, Equatable, Sendable {
     public private(set) var workflowID = ""
     public private(set) var learnedFrom: [String] = []
     public private(set) var verifiedRunCount: Int?
+    /// A model understood wording the rules don't know, and code confirmed the day: "Maybe follow up Mon 28 Dec?"
+    public internal(set) var modelRead = false
     public private(set) var repeatTargets: [RepeatTarget] = []
     public var remainingCount: Int { repeatTargets.count }
     public var proposalID: String
@@ -126,6 +128,7 @@ public struct Proposal: Decodable, Equatable, Sendable {
         case ghostFields = "ghost_fields"
         case workflowID = "workflow_id", actionType = "action_type", learnedFrom = "learned_from"
         case repeatTargets = "repeat_targets", remainingCount = "remaining_count", verifiedRunCount = "verified_run_count"
+        case modelRead = "model_read"
     }
 
     public init(proposalID: String, caseID: String, decision: String = "offer", kind: String = "offer",
@@ -162,6 +165,7 @@ public struct Proposal: Decodable, Equatable, Sendable {
         actionType = try text(.actionType)
         learnedFrom = try c.decodeIfPresent([String].self, forKey: .learnedFrom) ?? []
         if let n = try c.decodeIfPresent(Int.self, forKey: .verifiedRunCount), n >= 0 { verifiedRunCount = n }
+        modelRead = try c.decodeIfPresent(Bool.self, forKey: .modelRead) ?? false
         if kind == "repeat_offer" {
             let targets = try c.decode([RepeatTarget].self, forKey: .repeatTargets)
             guard decision == "offer", actionType == "none", ghostFields.isEmpty, !targets.isEmpty,

@@ -1,70 +1,138 @@
-# Pip · Task autocomplete for the Marble track
+# Etc.
 
-Pip watches a local practice desk when you switch it on. Read an invoice reply, pause, and open the small suggestion at the bottom of the tab. You can edit the proposed value in the form, approve the change or press Esc to dismiss it for that case. The agent checks the result and hands control back to you.
+Etc. is a Mac app with an assistant called Eti. You open a document, and Eti recognises the office work it belongs to.
+It names the work, says why it thinks so and shows its plan. After one yes it fills the table, reads every row back and
+offers Undo. It also prepares the mail for that work, and never sends it.
 
-[Team desk](TEAM-DESK.md) · [Contributor rules](AGENTS.md) · [Combined concept](docs/combined-concept.md) · [Track brief](docs/marble-reference/event-and-judging.md) · [Langfuse challenge and recording](docs/langfuse-reference/README.md) · [API](contracts/openapi.yaml)
+Built at the CSEE × OpenAI Hackathon 2026 for Marble's track "Task Autocomplete". Every example uses fictional data.
 
-## Try it locally
+[How Eti decides](docs/architecture.md) · [Mac app in detail](desktop-native/README.md) · [When Eti should speak, measured with Langfuse](docs/langfuse-reference/when-to-speak.md) · [Langfuse evidence](docs/langfuse-reference/README.md)
 
-From the repository root with Python 3.10 or later, run
+## See it work
 
-```sh
-python app/start_local.py --open
-```
+<!-- TEAM: replace the next line with the link to the film. -->
+**Film:** link follows.
 
-The default is an **offline replay** with no model, Docker or Python packages required. The practice desk opens at [127.0.0.1:3000](http://127.0.0.1:3000/). The launcher prints the actual address when a worktree uses a port offset. Press Ctrl+C to stop.
+The film's work, step by step:
 
-1. Turn **Watching** on. Pip only observes the two embedded practice desks. While typing or before reading a reply, you should see no suggestion.
-2. Open **INV-204 · Fern Workshop**, choose **Read latest reply**, wait at least 600 ms and open the pill. Change Monday’s follow-up date if you like. Save it, check the receipt, then try **Undo**.
-3. For **INV-118 · Alder Studio**, open the suggestion and save the draft. Review it in the form. **Keep draft** leaves it unsent. **Confirm & Send** adds it once to a simulated, in-memory outbox. No email account is connected.
-4. Switch to **Purchases**, check the budget and inspect the vendors. Open Pip’s offer and choose **Check request**. P-104 is within budget but the preferred vendor is inactive. Choose the queue yourself. The agent verifies that exact queue for this request only.
-5. Choose **Try unseen P-105** and turn **Watching** back on. Check the budget and vendors again. The new request is €160 over budget and its preferred vendor is inactive. Pip should wait for you to choose which issue to review first. There is no P-105 recording or saved answer.
+1. Open `Nordlicht.pdf`, a commission statement, in Preview, then the empty commission log in Numbers.
+2. Eti says "Looks like: Log commission statements", names the two things it saw, and shows the rows and the plan.
+3. Say yes with Control-Return or a click. Eti reads the statements in that folder, writes a row, reads it back, then writes the next.
+4. Eti opens a summary mail in Mail. You check it and send it.
+5. Undo empties the rows Eti wrote. It cannot close the mail, and says so.
 
-To see the quiet behavior, dismiss an offer with Esc and read that case again. **Restart practice** starts a fresh session.
+## Try it
 
-## Watch real computer use
-
-Install [uv](https://docs.astral.sh/uv/), start Docker and pull the same pinned Cua desktop used by [Marble’s starter](https://github.com/marble-company/make-it-hackathon). The first download is several GB.
-
-```sh
-docker pull ghcr.io/trycua/linux@sha256:a54f40c5d5153d7d93b401081282d0aadc143bfb4352ea4efe65a3b135a0ae01
-uv run app/start_local.py --live --open
-```
-
-- **Cua · trace replay** uses recorded actions, actual desktop clicks and keyboard input without an API key.
-- **Cua + OpenAI** uses the OpenAI Agents SDK for screenshot-based targeting. Set `OPENAI_API_KEY` in the shell or in the ignored `.env` in this checkout. Only use fictional information. Live mode sends invoice replies and practice screenshots to OpenAI and may incur API charges.
-- **Chrome · trace replay** uses installed Google Chrome and Playwright without Docker or OpenAI. Run `uv run app/start_local.py --browser --open`.
-
-The live viewer highlights the control for each step on a screenshot. **View last screen** keeps the final image available after the isolated desktop closes. Live mode prepares a blank desktop in the background. Use `--live --cold` to wait until approval before starting Docker. The app shows a labelled offline replay if prerequisites are missing. A failed real action stops without claiming success.
-
-## Try a third workflow
-
-Run `uv run app/check_report.py --watch --year 2025` to watch Chrome build a bestselling product report on a fictional store. This standalone experiment uses four WONDERBREAD demonstrations for 2022 and checks the result for a different year. [Reproduce the public data check](app/README.md#sales-report-experiment) with `--public`.
-
-## How it works
-
-The [six supplied traces](docs/marble-reference/upstream/data/) seed a local playbook store. The recall engine applies the workflow rule to visible evidence and calculates dates in code. The executor follows the recorded branch on an isolated copy of the supplied desk. It checks the visible control before each action, verifies the saved result, then reflects it in the practice tab. [Implementation and setup notes](app/README.md) cover the API, isolation, snapshots and limitations.
-
-| Owner | Scope |
-|---|---|
-| @Bartuan3600 | #17 browser notice and previews, #18 desktop mascot |
-| @nkai7 | #19 playbooks, Recall spans and decision scores |
-| @maxihuang123-svg | #20 computer use, API, local launcher and integration, plus [end-to-end Langfuse evaluation and submission](docs/langfuse-reference/README.md) |
-
-## Verification
-
-Use a keyless shell for the offline checks. The standalone evaluator can export if it inherits both Langfuse keys, even in mock mode. The [isolated evaluation command](docs/langfuse-reference/verification.md) below clears inherited variables in that Python process only.
-
-The browser suite includes an offline test. The command below disables Node’s built-in fetch for that test process so it cannot reach a running Pip API on port 8000.
+You need macOS 15 or later and Swift 6.1 or later. The first build downloads a pinned Python.
 
 ```sh
-python -m unittest discover -s backend/tests -v
-node --import="data:text/javascript,delete%20globalThis.fetch" --test browser/test_notice.mjs
-node --test desktop/test_pill.mjs
-python -c "import os,runpy; os.environ.clear(); os.environ['MOCK_MODE']='true'; runpy.run_module('backend.telemetry.eval_run',run_name='__main__')"
-uv run app/check_demo.py
-uv run app/check_demo.py --mode browser
-uv run app/check_demo.py --mode cua
+sh desktop-native/build.sh        # builds desktop-native/dist/Etc.app
+sh desktop-native/check-app.sh    # starts the engine inside that app and asks it one fictional question
 ```
 
-The last three checks use a private Chrome session. The last one also needs the pinned Docker image. Automated checks disable model calls and do not read your local key.
+Then, with Numbers installed (these two open windows, so the automated checks don't cover them):
+
+```sh
+sh desktop-native/fixtures/statements/setup.sh ~/etc-demo    # fictional PDFs and two empty Numbers logs
+open desktop-native/dist/Etc.app
+```
+
+macOS asks for Accessibility and for control of Numbers. Open a PDF from `~/etc-demo/statements` in Preview, then
+`Commission log.numbers`.
+
+Checks that need no permissions, no key and no model:
+
+```sh
+sh desktop-native/verify.sh                                           # engine, mail replay; on a Mac also build and Swift tests
+python3 -m unittest discover -s backend/tests                         # engine, recorder, replay
+python3 -m backend.telemetry.nudge_eval '13c3718^1' 13c3718 .         # the table under "When it speaks"
+```
+
+## What it can do today
+
+| Work | Eti does | You do |
+|---|---|---|
+| **Commission statements** (PDF) | reads the folder, fills the Numbers log, prepares the mail | say yes, check and send the mail |
+| **Supplier invoices** (PDF) | the same for an invoice log | the same |
+| **A table you started** | you copy one row from a second table, it offers the rest; Numbers, or a saved Excel, CSV, Word or text file you choose | say yes |
+| **A promise to pay in an open mail** | suggests a follow-up Reminder for the next working day | say yes |
+| **A routine you recorded** | replays it with the values you type in | approve each action |
+
+Eti compares documents with ten kinds of office work. It can finish the first two above. The other eight, such as
+delivery notes, travel expenses and bank statements, it **only recognises**.
+Eti then says so once, for example "Looks like a delivery note. I can't finish this yet."
+
+## When it speaks and when it stays quiet
+
+- While you type, Eti waits. A mail offer needs a pause of at least 0.6 seconds, 2 by default.
+- If two kinds of work fit equally well, it says once that it isn't sure. If the evidence is thin, it says nothing.
+- A row that differs from its document is left to you. A log with a column Eti doesn't know gets one line, no rows.
+- "Already paid" or "please resend the invoice" gives no payment follow-up.
+- The same work is offered once. After a no, it stays quiet until the files change or you restart watching.
+
+We tested the mail part on 104 fictional replies. 46 contain a promise Eti should catch, 58 should get no offer.
+
+| Version | Promises caught | False nudges | The 40 blind replies only |
+|---|---:|---:|---|
+| Before we fixed the nagging | 33/46 | 13/58 | 13/20 caught, 3/20 false |
+| After that fix | 14/46 | 0/58 | 9/20 caught, 0/20 false |
+| **Today, rules only (default)** | **36/46** | **0/58** | **12/20 caught, 0/20 false** |
+| Today, rules plus `gpt-6-luna` | 40/46 | 0/58 | 16/20 caught, 0/20 false |
+
+Quote the blind column. A separate AI agent wrote those replies without seeing our rules, and our own cases flattered us.
+We chose the model's threshold after seeing these replies, so its row still needs a test on fresh ones. Eti misses German replies and
+replies that cancel one day and name another. The replies are made up, so they don't show how often each wording
+occurs in real mail. There is no such measurement for recognising documents.
+[Method and limits](docs/langfuse-reference/when-to-speak.md)
+
+## How it decides
+
+Rules and plain code come first. They recognise the document, read dates and amounts, and write and check the rows. A
+model is optional and off by default. It can pick one of the options code gives it when a mail is worded in an unknown
+way, read a spoken change to the rows, or find a renamed button in a replay. It never writes, sends or approves
+anything. [Who may do what, and what happens when they disagree](docs/architecture.md)
+
+## What leaves the Mac
+
+- **By default nothing goes to a model.** The app sends no usage data and no Langfuse traces.
+- **If you add your own OpenAI key and turn on "Ask OpenAI when unsure":** text from the mail in question, the rows you
+  want changed, or the button names of a replay. Card-like numbers, IBANs and common key formats are masked. Names, mail addresses and
+  short account numbers are not. [Details](docs/architecture.md#what-leaves-the-mac)
+- **Voice** is off until you allow it. Speech is recognised on the Mac where macOS supports that. Otherwise Apple's speech service gets the audio.
+- **Kept on this Mac:** receipts, table runs with their values, rules, recorded routines with window images, and logs, in `~/Library/Application Support/Pip`.
+
+## Real, practice or earlier experiment
+
+| Part | Status | What that means |
+|---|---|---|
+| [Etc. for the Mac](desktop-native/README.md) | **Real** | Reads the open documents and writes to Numbers, your chosen file or Reminders. |
+| Teach Eti › On this Mac › **Record a routine** | **Real** | Records the apps you choose and replays with a yes per action. Not yet checked from start to finish. |
+| Teach Eti › On this Mac › **bundled examples** | **Practice** | Accepts only the unchanged files in `demo-kit/`. It writes real new copies and real Reminders, but example 3 fills Eti's own local page, not a real portal. |
+| Teach Eti › **Preview** | **Scripted** | Made-up steps, marked "Sample". Nothing is read or written. |
+| `--demo-…` start flags | **Scripted** | Made-up items for showing the design. The pill has no demo tag. The window says it is a demo. `--demo-table` runs the real table code on made-up tables in memory. |
+| [Practice desk](app/README.md) in the browser | **Earlier experiment** | Two practice forms. Pip, the assistant's old name, works on a copy. The default is a replay. |
+| [Cua](app/README.md#watch-real-computer-use) | **Earlier experiment** | Real clicks in an isolated Docker desktop, on the practice forms only. |
+| [Chrome extension](chrome-extension/README.md) | **Earlier experiment** | Works with the two built-in practice invoices only. |
+| [Website](website/README.md) and [judge desk](demo-site/README.md) | **Earlier experiment** | Product page and tutorial for Pip, simulated in the browser tab. |
+| [Windows](desktop-shell/README.md) and [macOS practice app](desktop-macos/README.md) | **Earlier experiment** | The practice desk as a desktop app. Etc. itself runs on macOS only. |
+
+## Known limits
+
+**Not tested from start to finish on a real Mac yet:**
+
+- a real Mail window to a saved Reminder; tests use simulated windows and a fake Reminders store
+- the real microphone; tests use a fake one
+- recording a routine and replaying it in live apps
+- OpenAI from inside the app; we called the same engine code from tests and the evaluation
+- the signed and notarized download
+
+**Built in:**
+
+- PDFs need text with `Label: value` lines. Scans and values that exist only in a PDF table are not read.
+- A row is left out and named if a value is missing, unclear or contradictory.
+- The check before a saved Reminder repeats the date rules. It cannot tell a payment date from another date in the mail.
+- Undo refuses to touch a row or Reminder you changed afterwards.
+
+## For the team
+
+[Team desk](TEAM-DESK.md) · [Contributor rules](AGENTS.md) · [API](contracts/openapi.yaml) · [Combined concept](docs/combined-concept.md) · [Track brief](docs/marble-reference/event-and-judging.md)

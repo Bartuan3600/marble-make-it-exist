@@ -31,6 +31,9 @@ enum DogImage {
         return image
     }
 
+    /// The app icon as an image, for the window's sidebar and banner.
+    @MainActor static let icon = appIcon(pixels: 512).flatMap(NSImage.init(data:)) ?? NSImage()
+
     /// The app icon: Eti's head on a honey rounded square. Drawn by code from the same paths as the
     /// dog on screen, written by `Pip --write-icon <folder>` during build.sh.
     static func appIcon(pixels: Int) -> Data? {

@@ -16,6 +16,8 @@ struct PillLook: Equatable {
         /// `step` of `of` are finished. `stop`: the person can stop the run from the pill.
         case progress(step: Int, of: Int, stop: Bool)
         case undo
+        /// Only the ×: something Eti noticed and cannot do. There is nothing to say yes to.
+        case dismiss
     }
 
     var text: String
@@ -26,11 +28,26 @@ struct PillLook: Equatable {
     /// A click on the pill means yes.
     var clickAccepts: Bool
     var routine: RoutineLook?
+    /// A click on a row of the card takes it out of the offer.
+    var canDropRows = false
     /// The microphone and what was heard. nil: this pill has nothing to do with voice.
     var voice: VoiceFace?
+    /// Teach Eti is recording: the pill shows the apps in use and a Done chip (TeachEtiViews.swift).
+    var teach: TeachPillLook? = nil
+    /// How sure Eti is that a learned routine fits, and how it would run it. Drawn on the routine card.
+    var confidence: BlueprintConfidence? = nil
+    /// The look at the result after a run: checking, fixing with mouse and keys, checked.
+    var review: CompletionReviewState? = nil
+    /// A known process: who does what. The same list is the offer, the progress and the receipt.
+    /// With a plan the card is always there, and `routine`'s rows stand inside its fill step.
+    var plan: PlanLook?
+    /// Teach Eti: the click-to-talk mic for spoken improvements. nil: no such mic on this pill.
+    var teachVoice: TeachVoiceLook? = nil
+    /// Teach Eti: spoken improvements saved for this routine, as note chips on the card.
+    var refinements: [String] = []
 
     init(text: String, accessory: Accessory, dog: DogState, demo: Bool, why: WhyLook? = nil,
-         clickAccepts: Bool = false, routine: RoutineLook? = nil, voice: VoiceFace? = nil) {
+         clickAccepts: Bool = false, routine: RoutineLook? = nil, voice: VoiceFace? = nil, plan: PlanLook? = nil) {
         self.text = text
         self.accessory = accessory
         self.dog = dog
@@ -39,6 +56,7 @@ struct PillLook: Equatable {
         self.clickAccepts = clickAccepts
         self.routine = routine
         self.voice = voice
+        self.plan = plan
     }
 
     init(_ face: PillFace) {
@@ -72,7 +90,8 @@ struct PillLook: Equatable {
     /// The card says what Eti will touch: where, and the items' names. With one item the pill
     /// says it all, so the card stays away until the why lines are open (they open inside it).
     var card: RoutineLook? {
-        guard let routine, routine.items.count >= 2 || why != nil || valuesChanged else { return nil }
+        guard let routine, plan != nil || confidence != nil || review != nil ||
+                routine.items.count >= 2 || why != nil || valuesChanged else { return nil }
         return routine
     }
 
@@ -211,7 +230,21 @@ struct TableSpot: Equatable {
     /// The place's own name: the table, or the document when the engine names no table.
     var name: String { table.isEmpty ? document : table }
     /// One short line for the card and VoiceOver, e.g. "Numbers · Desk".
-    var short: String { "Numbers · " + name }
+    var short: String { app + " · " + name }
+    var app: String { Self.app(for: file) }
+
+    /// What the person calls the place: the app for Numbers, the kind of file for a named saved file.
+    static func app(for file: URL?) -> String {
+        switch file?.pathExtension.lowercased() {
+        case "xlsx": return "Excel file"
+        case "docx": return "Word file"
+        case "csv", "tsv": return "CSV file"
+        case "txt": return "Text file"
+        case "md", "markdown": return "Markdown file"
+        case "rtf": return "RTF file"
+        default: return "Numbers"
+        }
+    }
 
     /// "A3:C3", "A4:C4", "A5:C5" → "A3:C5". Rows that do not follow each other stay a list.
     static func span(_ ranges: [String]) -> String {

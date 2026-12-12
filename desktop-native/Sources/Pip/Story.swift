@@ -160,7 +160,7 @@ struct RunStory: Equatable {
         case .finished where troubleCount > 0:
             let rows = (items(.unverified) + items(.failed)).map { [$0.key, $0.name].filter { !$0.isEmpty }.joined(separator: " ") }
             parts.append("Eti couldn’t confirm \(rows.joined(separator: ", ")).")
-        case .finished where verifiedCount > 0:
+        case .finished where verifiedCount > 0 && source != .demo:   // made-up items: nothing was read back
             parts.append(verifiedCount == 1 ? "Read back and checked." : "Every \(words.one) was read back and checked.")
         default:
             break
@@ -177,6 +177,15 @@ struct RunStory: Equatable {
     /// The IDs on one line, for a run whose rows are folded away.
     var keysLine: String {
         items.map { $0.key.isEmpty ? $0.name : $0.key }.joined(separator: ", ")
+    }
+
+    /// One line instead of the rows: the IDs and how they ended, then what still matters.
+    var foldedLines: [String] {
+        let allChecked = phase == .finished && verifiedCount == items.count
+        var parts = [keysLine + (allChecked ? (source == .demo ? " · sample" : " · all checked") : "")]
+        if !allChecked { return parts + lines }
+        if demo { parts[0] += " · demo" }
+        return parts + [leftOut, note].compactMap { $0 }
     }
 
     /// The column a person looks at first: the amount, else the last one.
@@ -211,7 +220,7 @@ extension RunStory {
         stopped = run.phase == .stopped
         noticed = run.example
         place = spot.name
-        app = "Numbers"
+        app = spot.app
         document = spot.file
         line = face.text
         let headers = run.preview.headers
@@ -268,8 +277,8 @@ extension RunStory {
         stopped = record.outcome == .stopped
         noticed = record.example
         place = record.table
-        app = "Numbers"
         document = record.document.hasPrefix("/") ? URL(fileURLWithPath: record.document) : nil
+        app = TableSpot.app(for: document)
         line = ""
         leftOut = record.leftOutLine
         let headers = record.columns.map(\.destination)

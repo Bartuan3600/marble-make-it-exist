@@ -33,6 +33,18 @@ public struct URLSessionTransport: HTTPTransport {
     }
 }
 
+/// Adds this launch's token: without it the local API and the feed refuse every question but "are you up?".
+struct TokenTransport: HTTPTransport {
+    let token: String
+    let http: HTTPTransport
+
+    func send(_ request: URLRequest) async throws -> (status: Int, body: Data) {
+        var signed = request
+        signed.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        return try await http.send(signed)
+    }
+}
+
 public enum FeedAction: String, Sendable {
     case accept, dismiss
 }
@@ -42,9 +54,9 @@ public struct FeedClient: Sendable {
     public let base: URL
     private let http: HTTPTransport
 
-    public init(port: Int, http: HTTPTransport = URLSessionTransport()) {
+    public init(port: Int, token: String? = nil, http: HTTPTransport = URLSessionTransport()) {
         self.base = URL(string: "http://127.0.0.1:\(port)")!
-        self.http = http
+        self.http = token.map { TokenTransport(token: $0, http: http) } ?? http
     }
 
     /// `GET /v1/offer?after=<rev>&wait=<s>&session=<s>`. Throws when the feed is unreachable
@@ -212,14 +224,19 @@ public struct LearnedItem: Decodable, Equatable, Identifiable, Sendable {
 /// person's answer about something the brain noticed in mail.
 public struct LocalAPI: Sendable {
     public let base: URL
-    private let http: HTTPTransport
+    let http: HTTPTransport
+    private let token: String?
 
-    public init(port: Int, http: HTTPTransport = URLSessionTransport()) {
+    public init(port: Int, token: String? = nil, http: HTTPTransport = URLSessionTransport()) {
         self.base = URL(string: "http://127.0.0.1:\(port)")!
-        self.http = http
+        self.token = token
+        self.http = token.map { TokenTransport(token: $0, http: http) } ?? http
     }
 
-    private func get(_ path: String, timeout: TimeInterval = 5) async throws -> Data {
+    /// What the replay helper needs to ask this API. Goes through its private pipe, never an argument.
+    public var helperAccess: [String: String] { ["url": base.absoluteString, "token": token ?? ""] }
+
+    func get(_ path: String, timeout: TimeInterval = 5) async throws -> Data {
         var request = URLRequest(url: base.appendingPathComponent(path))
         request.timeoutInterval = timeout
         let (status, body) = try await http.send(request)

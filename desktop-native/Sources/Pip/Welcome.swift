@@ -1,11 +1,43 @@
+import AppKit
 import PipCore
 import SwiftUI
 
-/// First start, one screen: what Eti watches, what it needs, what leaves this Mac, what it does
-/// alone. Shown once (UserDefaults "welcomed"); Eti watches nothing until "Start watching".
-/// Settings opens it again.
+/// First start, with the window to itself: what Eti watches and needs, the walk past the work apps
+/// on this Mac, and where it can start (SetupWalk.swift). Shown once (UserDefaults "welcomed");
+/// Eti watches nothing until "Start watching". Settings opens it again.
 struct WelcomeView: View {
+    private enum Step: Equatable { case access, walk, review, ready }
+
     @Bindable var model: AppModel
+    @State private var step = Step.access
+    @State private var tour = SetupTour.empty
+    @State private var approved = 0
+
+    var body: some View {
+        Group {
+            switch step {
+            case .access: WelcomeAccess(model: model, next: walk).frame(maxWidth: 460)
+            case .walk: SetupWalkView(tour: tour) { step = tour.isPreview ? .review : .ready }
+            case .review: SetupReviewView(tour: tour) { approved = $0; step = .ready }
+            case .ready: SetupReadyView(model: model, tour: tour, approved: approved)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { if model.setupDemo { walk() } }   // `--demo-setup` starts with the walk
+    }
+
+    private func walk() {
+        tour = model.setupDemo ? .preview : .thisMac(watched: model.watchedApps) {
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil
+        }
+        step = tour.stops.isEmpty ? .ready : .walk
+    }
+}
+
+/// The first screen: what Eti watches, what it needs, what leaves this Mac, what it does alone.
+private struct WelcomeAccess: View {
+    @Bindable var model: AppModel
+    var next: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -27,7 +59,7 @@ struct WelcomeView: View {
             ScrollView {
                 VStack(spacing: 8) {
                     card("What I watch") {
-                        note("Only the window in front, and only in the apps you pick. Never password fields.")
+                        note("Only the window in front, and only in these apps. Never password fields.")
                         HStack(spacing: 6) {
                             ForEach(watched, id: \.self) { app in
                                 Text(app)
@@ -54,7 +86,9 @@ struct WelcomeView: View {
                         voiceRow
                     }
                     card("What leaves this Mac") {
-                        note(Permissions.speechStaysOnMac
+                        note(model.usesOpenAI
+                             ? "Only what I’m unsure about, to OpenAI. You turned that on in Settings."
+                             : Permissions.speechStaysOnMac
                              ? "Nothing. I think on this Mac."
                              : "Nothing while you use the keys. If you answer by voice, macOS may send the sound to Apple to turn it into text.")
                     }
@@ -72,7 +106,7 @@ struct WelcomeView: View {
             }
             .scrollIndicators(.never)
 
-            Button(model.welcomed ? "Done" : "Start watching") { model.finishWelcome() }
+            Button("Continue", action: next)
                 .buttonStyle(EtiButtonStyle(kind: .honey, wide: true))
                 .keyboardShortcut(.defaultAction)
                 .padding(.horizontal, StoryView.side)
@@ -110,8 +144,8 @@ struct WelcomeView: View {
 
     /// The apps Eti really looks at: Numbers for the table routine, and the list from Settings.
     private var watched: [String] {
-        ["Numbers"] + model.watchedApps.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && $0 != "Numbers" }
+        ["Numbers", "Preview"] + model.watchedApps.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !["Numbers", "Preview"].contains($0) }
     }
 
     private func note(_ text: String) -> some View {
@@ -198,15 +232,22 @@ enum PermissionKind: CaseIterable, Identifiable {
 struct PermissionControl: View {
     let model: AppModel
     var kind: PermissionKind
+    /// On the Connectors page the same states read as a connection.
+    var connects = false
 
     var body: some View {
         switch kind.grant(model.access) {
         case .allowed:
-            state("On")
+            if connects { Tag("Connected", on: true) } else { state("On") }
         case .later:
-            state("Later").help(kind.laterNote)
+            if connects, kind == .numbers {
+                // macOS answers for Numbers only while it runs. Coming back to Etc. reads the state again.
+                Button("Open Numbers") { Task { await TableRoutine.bringNumbersFront() } }.buttonStyle(EtiButtonStyle(kind: .honey))
+            } else {
+                state("Later").help(kind.laterNote)
+            }
         case .notAsked:
-            Button("Allow…") { ask() }
+            Button(connects ? "Connect" : "Allow…") { ask() }
                 .buttonStyle(EtiButtonStyle(kind: .honey))
                 .accessibilityLabel("Allow \(kind.name)")
         case .denied:

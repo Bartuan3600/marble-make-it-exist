@@ -1,55 +1,103 @@
 import PipCore
 import SwiftUI
 
-/// The app window: one cream surface, 760 x 600. It shows what Eti did and knows (StoryWindow.swift),
-/// Settings behind the small gear, or the first-start screen (Welcome.swift).
+/// The app window: a sidebar and one cream sheet. The pages are in StoryWindow.swift, Settings is
+/// below, and the first-start screen (Welcome.swift) has the window to itself.
 /// Every line shows something real, or it is not there.
 struct MainWindow: View {
     @Bindable var model: AppModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            bar
-            switch model.tab {
-            case .story:
-                StoryView(model: model)
-            case .welcome:
-                WelcomeView(model: model).frame(maxWidth: 460)
-            case .settings:
-                Text("Settings")
-                    .font(Theme.title)
-                    .accessibilityAddTraits(.isHeader)
-                    .padding(.horizontal, StoryView.side)
-                    .padding(.top, 10)
-                    .padding(.bottom, 12)
-                    .frame(maxWidth: 560, alignment: .leading)
-                SettingsView(model: model).frame(maxWidth: 560)
+        Group {
+            if model.tab == .welcome {
+                WelcomeView(model: model)
+                    .padding(.top, 36)
+                    .background(Theme.cream)
+            } else {
+                HStack(spacing: 8) {
+                    Sidebar(model: model).frame(width: 176)
+                    page
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .background(Theme.cream)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line))
+                }
+                .padding(8)
+                .background(Theme.sidebar)
             }
         }
-        .frame(minWidth: 720, idealWidth: 760, maxWidth: 960, minHeight: 560, idealHeight: 600, maxHeight: 900)
+        .frame(minWidth: 1040, idealWidth: 1080, maxWidth: 1240, minHeight: 600, idealHeight: 720, maxHeight: 900)
         .foregroundStyle(Theme.ink)
-        .ignoresSafeArea(.container, edges: .top)   // the bar is the title bar: the surface is one piece
-        .background(Theme.cream.ignoresSafeArea())
+        .ignoresSafeArea(.container, edges: .top)   // the sidebar reaches under the window's three buttons
+        .background(Theme.sidebar.ignoresSafeArea())
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshAccess()                   // back from System Settings: show the new state
         }
     }
 
-    /// The top strip beside the window's three buttons: the way back from Settings.
-    private var bar: some View {
-        HStack {
-            Spacer()
-            switch model.tab {
-            case .settings:
-                Button("Done") { model.tab = .story }
-                    .buttonStyle(EtiButtonStyle())
-                    .keyboardShortcut(.cancelAction)
-            case .story, .welcome:
-                EmptyView()
+    @ViewBuilder private var page: some View {
+        switch model.tab {
+        case .story, .welcome: StoryView(model: model)
+        case .knows: KnowsView(model: model)
+        case .activity: ActivityView(model: model)
+        case .routines: RoutinesView(model: model)
+        case .connectors: ConnectorsView(model: model)
+        case .settings:
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Settings")
+                    .font(Theme.title)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, 28)
+                    .frame(height: 32)
+                SettingsView(model: model).frame(maxWidth: 620)
             }
+            .padding(.top, 24)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 12)
-        .frame(height: 36)
+    }
+}
+
+private struct Sidebar: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Image(nsImage: DogImage.icon).resizable().frame(width: 38, height: 38)
+                Text("Etc.").font(.system(size: 21, weight: .bold, design: .rounded))
+            }
+            .padding(.leading, 4)
+            .padding(.top, 34)
+            .padding(.bottom, 14)
+            .accessibilityElement(children: .combine)
+            item("Home", "house", .story)
+            item("What Eti knows", "book", .knows)
+            item("Activity", "clock", .activity)
+            item("Routines", "arrow.triangle.2.circlepath", .routines)
+            item("Connectors", "puzzlepiece.extension", .connectors)
+            Spacer()
+            item("Settings", "slider.horizontal.3", .settings)
+                .keyboardShortcut(",", modifiers: .command)
+        }
+        .padding(.horizontal, 4)
+        .padding(.bottom, 6)
+    }
+
+    private func item(_ title: String, _ symbol: String, _ tab: Tab) -> some View {
+        let here = model.tab == tab
+        return Button { model.tab = tab } label: {
+            HStack(spacing: 10) {
+                Image(systemName: symbol).font(.system(size: 13.5, weight: .medium)).frame(width: 18)
+                Text(title).font(Theme.body(here ? .semibold : .medium))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .background(here ? Theme.ink.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(here ? .isSelected : [])
     }
 }
 
@@ -152,6 +200,9 @@ struct SetupLines: View {
                         .accessibilityHint("Off pauses this routine")
                 }
             }
+
+            SectionLabel("When the rules are not enough")
+            ModelLines(model: model)
 
             SectionLabel("What macOS allows")
             ForEach(PermissionKind.allCases) { kind in
@@ -274,10 +325,16 @@ struct SettingsView: View {
                 Line(label: "Your data", detail: model.paths.root.path) {
                     QuietButton(title: "Show in Finder") { model.showDataFolder() }
                 }
-                Line(label: "Local brain", detail: model.repoRoot?.path ?? "Not found") {
-                    QuietButton(title: "Choose folder…") { model.chooseRepo() }
+                if model.hasOwnEngine {
+                    Line("Local brain", value: "Built into Etc.")
+                } else {
+                    Line(label: "Local brain", detail: model.repoRoot?.path ?? "Not found") {
+                        QuietButton(title: "Choose folder…") { model.chooseRepo() }
+                    }
                 }
-                Text("The keys work only while the pill is on screen. Eti decides on this Mac only, skips password fields, and reads only the apps listed above.")
+                Text("The keys work only while the pill is on screen. "
+                     + (model.usesOpenAI ? "Eti decides on this Mac and asks OpenAI only when its rules are not enough. It "
+                        : "Eti decides on this Mac only, ") + "skips password fields, and reads only Numbers, Preview and the apps listed above.")
                     .font(Theme.small()).foregroundStyle(Theme.quietInk).padding(.top, 16)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -293,5 +350,56 @@ struct SettingsView: View {
         let does = "When an offer appears, Eti listens for a few seconds so you can answer by voice. "
             + "The pill shows a wave for as long as the microphone is on. Off: the microphone is never used."
         return VoiceSetting.previewOnly ? does + " Not connected yet: only the voice demo uses it." : does
+    }
+}
+
+/// The one switch that lets text leave this Mac, with what is sent and whether it works.
+private struct ModelLines: View {
+    @Bindable var model: AppModel
+    @State private var key = ""
+    @State private var refused = false
+
+    var body: some View {
+        Line(label: "Ask OpenAI when unsure", detail: detail) {
+            if model.hasOpenAIKey {
+                HoneySwitch(label: "Ask OpenAI when unsure", isOn: $model.usesOpenAI)
+            } else {
+                SecureField("sk-…", text: $key)
+                    .textFieldStyle(.plain)
+                    .font(Theme.body())
+                    .padding(.horizontal, 9)
+                    .frame(width: 130, height: 26)
+                    .background(Theme.tint, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .onSubmit(save)
+                    .accessibilityLabel("OpenAI key")
+                QuietButton(title: "Save", action: save)
+            }
+        }
+        if model.hasOpenAIKey {
+            Line(label: "OpenAI key", detail: model.usesOpenAI ? model.modelLine : "In your Keychain. Not used while this is off.") {
+                QuietButton(title: "Forget") { model.forgetOpenAIKey() }
+            }
+            .task(id: model.usesOpenAI) {
+                while model.usesOpenAI, !Task.isCancelled {
+                    await model.refreshModelLine()
+                    try? await Task.sleep(for: .seconds(3))
+                }
+            }
+        }
+    }
+
+    private var detail: String {
+        if refused { return "That is not an OpenAI key. It starts with sk-." }
+        if model.usesOpenAI {
+            return "Eti sends only what it is unsure about: the latest reply in a mail, the rows you want changed, or the "
+                + "button names of a replay. Card and account numbers are removed. You still approve everything."
+        }
+        return model.hasOpenAIKey ? "Off. Eti uses its rules and sends nothing."
+            : "Off. Eti uses its rules and sends nothing. Add your own key to turn it on; it stays in your Keychain."
+    }
+
+    private func save() {
+        refused = !model.saveOpenAIKey(key)
+        if !refused { key = "" }
     }
 }

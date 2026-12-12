@@ -134,10 +134,17 @@ public extension LocalVoice {
 
     public init(voice: any LocalVoice) { self.voice = voice }
 
+    #if compiler(>=6.2)
     isolated deinit {
         timeout?.cancel()
         voice.cancel()
     }
+    #else
+    deinit {
+        timeout?.cancel()
+        Task { @MainActor [voice] in voice.cancel() }
+    }
+    #endif
 
     /// Only provide a cue for a new, visible offer. Redraws, permission changes and
     /// corrections of the same review must never start another microphone session.

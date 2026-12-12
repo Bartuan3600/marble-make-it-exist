@@ -39,13 +39,15 @@ public struct PillOffer: Equatable, Sendable {
         let p = offer.proposal
         let line = PillText.stripKeyHint(p.pillText)
         guard !offer.offerID.isEmpty, offer.revision > 0, !p.proposalID.isEmpty,
-              !p.caseID.isEmpty, !line.isEmpty, p.kind == "offer", p.decision == "offer",
+              !p.caseID.isEmpty, !line.isEmpty,
+              p.kind == "offer" || (p.kind == "question" && p.modelRead), p.decision == "offer",
               p.actionType.isEmpty || p.actionType == "schedule_followup",
               p.workflowID.isEmpty || p.workflowID == "invoice-follow-up",
               !p.requiresSendConfirmation, p.ghostFields.count == 1, let due = p.followUpDate else { return nil }
         self.init(offerID: offer.offerID, revision: offer.revision, proposalID: p.proposalID, caseID: p.caseID,
                   routineName: p.routineName, line: PillText.oneLine(line, limit: 60),
-                  why: PillText.oneLine(p.why), source: PillText.oneLine(p.sourceSummary, limit: 80), due: due)
+                  why: PillText.oneLine(p.why), source: PillText.oneLine(p.sourceSummary, limit: 80), due: due,
+                  isQuestion: p.kind == "question")
     }
 
     /// The sample offer for `--demo-offer`. Its day is computed, its text says it is a demo.
@@ -78,8 +80,9 @@ public struct WhyCard: Equatable, Sendable {
 
 public extension TableBatch {
     init(table: any TableWriter, source: any TableReader, key: String,
-         limit: @escaping @Sendable () -> AmountLimit? = { nil }) {
-        self.init(table: table, source: source, key: key, limit: limit, today: { DayDate(date: Date()).iso })
+         mapping: [TablePreview.Column]? = nil,
+         limit: @escaping @Sendable () -> AmountLimit? = { nil }, names: @escaping @Sendable () -> [String] = { [] }) {
+        self.init(table: table, source: source, key: key, mapping: mapping, limit: limit, names: names, today: { DayDate(date: Date()).iso })
     }
 }
 
@@ -98,8 +101,10 @@ public extension TableRun {
             if let question { return face(question.prompt, .question, .none) }
             if needsClarification { return face("Which rows or date should I use?", .question, .none) }
             let why = WhyCard(what: "Fill \(count) in \(preview.destination)",
-                              reason: "You just logged \(example) this way.",
+                              reason: isKnown ? "Eti knows this work and fills only what is missing."
+                                  : "You just logged \(example) this way.",
                               source: preview.leftOutLine ?? preview.verifiedRunCount.map { "Learned from \($0) verified runs" } ?? "")
+            if isKnown { return face(n == 1 ? "Finish this one?" : "Finish these \(n)?", .offer, .key(yes: true), why) }
             return face(n == 1 ? "Same for the last one?" : "Same for the other \(n)?", .offer, .key(yes: true), why)
         case .working(let i):
             return face("Row \(i) of \(n)", .working, .progress(step: preview.verifiedCount, of: n))

@@ -24,6 +24,8 @@ struct TableSource {
     var locate: @Sendable () -> TablePlace?
     /// Blocking. Called off the main thread, only when the place changed.
     var pairs: @Sendable (TablePlace) -> [TablePair]
+    /// The tables that could be filled, for work Eti knows. Blocking. Called off the main thread, with `pairs`.
+    var open: @Sendable (TablePlace) -> [OpenTable] = { _ in [] }
 }
 
 /// Finds the tables to watch and forwards every change to PipCore's engine (`TableBatch.observe`).
@@ -37,24 +39,42 @@ struct TableSource {
 /// Nothing is offered for what was already there: the engine only answers a row typed while it watches.
 @MainActor
 final class TableWatcher {
+    private struct Watch {
+        let pair: TablePair
+        var batch: TableBatch
+    }
+
     static let interval = 1.0
     static let maxSources = 3
+    /// Seconds without a key before Eti says that it noticed something.
+    static let typingPause = 2.0
 
     private let source: TableSource
     private let routine: TableRoutine
     private var task: Task<Void, Never>?
     private var place: TablePlace?
-    private var watches: [TableBatch] = []
+    private var watches: [Watch] = []
     private var lastClassified = Date.distantPast
     private var lostFront = false
 
     /// The person's saved limit, read by the engine at every new offer.
     private let limit: @Sendable () -> AmountLimit?
+    /// The names whose rows the person keeps, read by the engine at every new offer.
+    private let names: @Sendable () -> [String]
+    /// The person switched this learned routine off: no offer for its tables.
+    private let isOff: @Sendable (TableRun) -> Bool
+    /// Work Eti recognises from the last minute. It comes before learning from a typed row.
+    private let known: KnownWork
+    private var hasOpenTable = false
 
-    init(source: TableSource, routine: TableRoutine, limit: @escaping @Sendable () -> AmountLimit?) {
+    init(source: TableSource, trail: ActivityTrail, routine: TableRoutine, limit: @escaping @Sendable () -> AmountLimit?,
+         names: @escaping @Sendable () -> [String], isOff: @escaping @Sendable (TableRun) -> Bool) {
         self.source = source
         self.limit = limit
+        self.names = names
+        self.isOff = isOff
         self.routine = routine
+        known = KnownWork(trail: trail, limit: limit, names: names)
         routine.onFinished = { [weak self] batch in self?.renew(batch) }
     }
 
@@ -78,6 +98,8 @@ final class TableWatcher {
         self.task = nil
         place = nil
         watches = []
+        known.forget()
+        hasOpenTable = false
         routine.withdraw()
         Log.write("tables: paused")
     }
@@ -86,9 +108,9 @@ final class TableWatcher {
     private func renew(_ batch: TableBatch) {
         Task {
             let fresh = await batch.nextBatch()
-            guard let index = watches.firstIndex(where: { $0 === batch }) else { return }
-            watches[index] = fresh
-            _ = await fresh.observe()   // only rows typed from now on count
+            guard let index = watches.firstIndex(where: { $0.batch === batch }) else { return }
+            watches[index].batch = fresh
+            _ = await fresh.observe()   // the baseline: only rows typed from now on count
         }
     }
 
@@ -100,22 +122,38 @@ final class TableWatcher {
             // document, sheet, table and cells again before it writes anything.
             if !lostFront {
                 lostFront = true
-                for batch in watches { await batch.interruptPrediction() }
+                for watch in watches { await watch.batch.interruptPrediction() }
             }
+            await known.glance()
+            guard !Task.isCancelled else { return }
+            say()
             return
         }
         lostFront = false
         let locate = source.locate
         let found = await Task.detached { locate() }.value
         guard !Task.isCancelled, !routine.isBusy else { return }
-        if found != place || (watches.isEmpty && Date().timeIntervalSince(lastClassified) > 5) {
+        if found != place || (watches.isEmpty && !hasOpenTable && Date().timeIntervalSince(lastClassified) > 5) {
             await settle(on: found)
             return
         }
-        for batch in watches {
-            if let review = await batch.observe(), review.phase == .review, !Task.isCancelled {
+        if let work = await known.recognise() {
+            guard !Task.isCancelled, !routine.isBusy else { return }
+            // An offer for other work makes room: the newest document decides.
+            if let shown = routine.batch, shown !== work.batch, routine.stage == .review { routine.withdraw() }
+            if let review = await work.batch.observe(), review.phase == .review {
+                Log.write("tables: known work, review of \(review.preview.rows.count) row(s)")
+                routine.offer(review, from: work.batch, as: work)
+            }
+        }
+        for watch in watches where routine.plan == nil {
+            if let review = await watch.batch.observe(), review.phase == .review, !Task.isCancelled {
+                guard !isOff(review) else {
+                    await watch.batch.stop(review.id)   // switched on later, it waits for the next typed row
+                    continue
+                }
                 Log.write("tables: review of \(review.preview.rows.count) row(s)")
-                routine.offer(review, from: batch)
+                routine.offer(review, from: watch.batch)
             }
         }
         // The table changed under the review: the engine dropped it, so the pill drops it too.
@@ -125,6 +163,14 @@ final class TableWatcher {
             let pending = await batch.visibleReviewID
             if pending != id, routine.reviewID == id { routine.withdraw() }
         }
+        guard !Task.isCancelled else { return }
+        say()
+    }
+
+    /// Something Eti noticed and cannot do: one quiet line, never over another offer and never while the person types.
+    private func say() {
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+        if let line = known.line(free: routine.canNudge && idle > Self.typingPause) { routine.nudge(line.text) }
     }
 
     /// A new document, sheet or set of tables: pick the pairs again and take a baseline of each.
@@ -135,29 +181,45 @@ final class TableWatcher {
         guard let found else {
             if !watches.isEmpty { Log.write("tables: none") }
             watches = []
+            known.open([])
+            hasOpenTable = false
             return
         }
         let pairs = source.pairs
-        let chosen = await Task.detached { pairs(found) }.value
+        let open = source.open
+        let (chosen, tables) = await Task.detached { (pairs(found), open(found)) }.value
         guard place == found else { return }
+        known.open(tables)
+        hasOpenTable = !tables.isEmpty
         watches = chosen.prefix(Self.maxSources).map { pair in
-            TableBatch(table: pair.table, source: pair.source, key: pair.key, limit: limit)
+            Watch(pair: pair, batch: TableBatch(table: pair.table, source: pair.source, key: pair.key, limit: limit, names: names))
         }
         Log.write("tables: \(found.tables.count) on the sheet, \(watches.count) source(s) to learn from")
-        for batch in watches { _ = await batch.observe() }
+        for watch in watches { _ = await watch.batch.observe() }
     }
 }
 
 // MARK: Numbers
 
 enum NumbersSource {
-    static let bundleID = "com.apple.Numbers"
+    static var bundleID: String { NumbersApp.id }
 
     static func make() -> TableSource {
         TableSource(
-            isActive: { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleID },
+            isActive: { NumbersApp.ids.contains(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "") },
             locate: { locate() },
-            pairs: { pairs(at: $0) })
+            pairs: { pairs(at: $0) },
+            open: { open(at: $0) })
+    }
+
+    /// Every table with an empty last row, read once.
+    static func open(at place: TablePlace) -> [OpenTable] {
+        let file = URL(fileURLWithPath: place.path), id = bundleID
+        return place.tables.prefix(8).compactMap { name in
+            guard let doc = try? NumbersDocument(file: file, sheet: place.sheet, table: name), let state = try? doc.read(),
+                  state.rows.last?.allSatisfy(\.isEmpty) == true else { return nil }
+            return OpenTable(table: doc, name: name, headers: state.headers, bundleID: id)
+        }
     }
 
     /// Names only: the front saved document, its active sheet and that sheet's tables. No cell is read here.
@@ -229,7 +291,7 @@ enum NumbersSource {
         let process = Process()
         let output = Pipe(), errors = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-l", "JavaScript", "-e", script]
+        process.arguments = ["-l", "JavaScript", "-e", NumbersApp.script(script)]
         process.standardOutput = output
         process.standardError = errors
         do { try process.run() } catch { return nil }

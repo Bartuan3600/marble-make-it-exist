@@ -13,6 +13,7 @@ final class HotKeys {
 
     private var refs: [PillKey: EventHotKeyRef] = [:]
     private var wanted: [PillKey] = []
+    private var plainEscape = false
     private var handler: EventHandlerRef?
     private static let signature: OSType = 0x50495021   // "PIP!"
 
@@ -40,18 +41,20 @@ final class HotKeys {
     /// Registers these pill keys. Returns the ones that failed (also kept in `failures`).
     /// Asking again for the same keys does nothing; a different set replaces the old one.
     @discardableResult
-    func activate(_ keys: [PillKey] = PillKey.basic) -> [PillKey: OSStatus] {
+    func activate(_ keys: [PillKey] = PillKey.basic, plainEscape: Bool = false) -> [PillKey: OSStatus] {
         if isActive {
-            guard keys != wanted else { return failures }
+            guard keys != wanted || plainEscape != self.plainEscape else { return failures }
             deactivate()
         }
+        self.plainEscape = plainEscape
         isActive = true
         wanted = keys
         failures = [:]
         for key in keys {
             var ref: EventHotKeyRef?
             let id = EventHotKeyID(signature: Self.signature, id: key.rawValue)
-            let status = RegisterEventHotKey(key.keyCode, key.modifiers, id, GetApplicationEventTarget(), 0, &ref)
+            let modifiers = plainEscape && key == .waveOff ? 0 : key.modifiers
+            let status = RegisterEventHotKey(key.keyCode, modifiers, id, GetApplicationEventTarget(), 0, &ref)
             if status == noErr, let ref {
                 refs[key] = ref
             } else {

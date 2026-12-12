@@ -1,7 +1,7 @@
 import Foundation
 
-// What Eti keeps about table fills between starts: the person's one limit, and the list of past runs.
-// Both are small private JSON files on this Mac, like the reminder receipts.
+// What Eti keeps about table fills between starts: the person's one limit, the list of past runs,
+// and the routines learned from them. All are small private JSON files on this Mac, like the reminder receipts.
 
 // MARK: The limit, in words
 
@@ -54,21 +54,29 @@ public extension AmountLimit {
     }
 
     /// The rule as Eti says it back.
-    var sentence: String { "Leave rows over \(label) to me" }
+    var sentence: String { "Leave amounts over \(label) to me" }
 }
 
 public extension TablePreview {
-    /// "INV-206 left for you: over €1,000." nil: the limit kept nothing out.
+    /// "INV-206 left for you: over €1,000." or "COM-1102 differs in the log, left for you."
+    /// nil: nothing was kept out.
     var leftOutLine: String? {
-        guard let limit, !leftOut.isEmpty else { return nil }
+        guard !leftOut.isEmpty else { return nil }
         func names(_ items: [LeftOut]) -> String {
             items.count <= 3 ? items.map(\.caseID).joined(separator: ", ") : "\(items.count) rows"
         }
-        let over = leftOut.filter { !$0.unclear }, unclear = leftOut.filter(\.unclear)
         var parts: [String] = []
-        if !over.isEmpty { parts.append("\(names(over)) left for you: over \(limit.label).") }
+        let differing = leftOut.filter(\.differs)
+        if !differing.isEmpty {
+            parts.append("\(names(differing)) \(differing.count == 1 ? "differs" : "differ") in the log, left for you.")
+        }
+        for name in leftOut.compactMap(\.name).reduce(into: [String](), { if !$0.contains($1) { $0.append($1) } }) {
+            parts.append("\(names(leftOut.filter { $0.name == name })) left for you: \(name).")
+        }
+        let over = leftOut.filter { $0.name == nil && !$0.unclear && !$0.differs }, unclear = leftOut.filter { $0.name == nil && $0.unclear }
+        if !over.isEmpty, let limit { parts.append("\(names(over)) left for you: over \(limit.label).") }
         if !unclear.isEmpty { parts.append("\(names(unclear)) left for you: couldn’t compare the amount.") }
-        return parts.joined(separator: " ")
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 }
 
@@ -221,6 +229,192 @@ public final class TableRunBook: @unchecked Sendable {
             next = Array(next.prefix(Self.keeps))
             items = next          // the window shows it even if the disk is full
             try file.save(next)
+        }
+    }
+}
+
+// MARK: Routines the person taught
+
+/// A pair of tables the person showed Eti with one row and then said yes to. It lists what was learned
+/// and can be switched off. It never approves anything: every fill still starts with a typed row and a yes.
+public struct LearnedRoutine: Codable, Equatable, Identifiable, Sendable {
+    /// The document, sheet and table that is filled, and the table it is filled from.
+    public let id: String
+    public let document: String
+    public let table: String
+    public let sourceTable: String
+    public let key: String
+    public let columns: [TablePreview.Column]
+    /// The row the person typed, newest approved fill.
+    public let example: String
+    public let learnedAt: Date
+    public var isOn: Bool
+
+    public static func id(of run: TableRun) -> String { run.preview.destination + " ‹ " + run.preview.sourceTable }
+
+    init(run: TableRun, learnedAt: Date, isOn: Bool) {
+        let record = TableRecord(startedAt: learnedAt, run: run)
+        id = Self.id(of: run)
+        document = record.document
+        table = record.table
+        sourceTable = record.sourceTable
+        key = record.key
+        columns = record.columns
+        example = record.example
+        self.learnedAt = learnedAt
+        self.isOn = isOn
+    }
+
+    /// "Invoices → Invoice Log"
+    public var title: String { "\(sourceTable) → \(table)" }
+    /// "Payables"
+    public var documentName: String { URL(fileURLWithPath: document).deletingPathExtension().lastPathComponent }
+}
+
+public final class RoutineBook: @unchecked Sendable {
+    public static let keeps = 50
+    private let lock = NSLock()
+    private let file: PrivateFile<[LearnedRoutine]>
+    private var items: [LearnedRoutine]
+
+    /// `url == nil` keeps the routines in memory only (tests, demos).
+    public init(url: URL?) {
+        file = PrivateFile(url: url)
+        items = file.load() ?? []
+    }
+
+    /// Newest first.
+    public var all: [LearnedRoutine] { lock.withLock { items } }
+
+    /// The person switched this pair of tables off. An unknown pair is never off.
+    public func isOff(_ run: TableRun) -> Bool {
+        let id = LearnedRoutine.id(of: run)
+        return lock.withLock { items.contains { $0.id == id && !$0.isOn } }
+    }
+
+    /// Only a fill with a verified row teaches a routine. The same tables again update the one entry.
+    @discardableResult
+    public func learn(_ run: TableRun, at now: Date = Date()) -> Bool {
+        guard run.preview.verifiedCount > 0, !run.preview.columns.isEmpty else { return false }
+        let id = LearnedRoutine.id(of: run)
+        return change { items in
+            let old = items.first { $0.id == id }
+            items.removeAll { $0.id == id }
+            items.insert(LearnedRoutine(run: run, learnedAt: now, isOn: old?.isOn ?? true), at: 0)
+            items = Array(items.prefix(Self.keeps))
+        }
+    }
+
+    @discardableResult
+    public func set(_ id: String, on: Bool) -> Bool {
+        change { items in
+            if let index = items.firstIndex(where: { $0.id == id }) { items[index].isOn = on }
+        }
+    }
+
+    @discardableResult
+    public func forget(_ id: String) -> Bool { change { $0.removeAll { $0.id == id } } }
+
+    /// false: the file could not be written; the old list then stays.
+    private func change(_ edit: (inout [LearnedRoutine]) -> Void) -> Bool {
+        lock.withLock {
+            var next = items
+            edit(&next)
+            guard (try? file.save(next)) != nil else { return false }
+            items = next
+            return true
+        }
+    }
+}
+
+// MARK: The person's own rules
+
+/// A sentence the person wrote for Eti. Eti follows it when it names something to leave alone
+/// ("Leave Fern Press to me"). Any other sentence is kept as a note and changes nothing.
+public struct OwnRule: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let text: String
+    public let savedAt: Date
+
+    /// The name whose rows are left to the person. nil: a note. Worked out from the text each time.
+    public var name: String? { Self.name(in: text) }
+
+    /// Only "Leave X to me" and "Skip X", where X can be a name: not "the last one" or "big invoices".
+    static func name(in text: String) -> String? {
+        let line = text.trimmingCharacters(in: CharacterSet(charactersIn: ".! \u{a0}"))
+        let form = #"^(?i:(?:please )?(?:always )?)(?:(?i:leave) (.+) (?i:to me|for me|alone)|(?i:skip) (.+))$"#
+        guard let match = try? NSRegularExpression(pattern: form).firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+              let range = Range(match.range(at: 1), in: line) ?? Range(match.range(at: 2), in: line) else { return nil }
+        var name = String(line[range])
+        let lead = #"^(?i:everything|anything|all|any|the)?\s*(?i:invoices?|rows?|orders?|mails?)?\s*(?i:from|by) "#
+        if let from = name.range(of: lead, options: .regularExpression) { name.removeSubrange(from) }
+        name = name.trimmingCharacters(in: CharacterSet(charactersIn: "\"“”' "))
+        let lower = " " + name.lowercased() + " "
+        let vague = [" over ", " under ", " above ", " below ", " than ", " if ", " when ", " until ", " and ", " or ", " except "]
+        let general: Set = ["a", "an", "the", "this", "that", "these", "those", "it", "them", "my", "your", "everything", "anything",
+                            "all", "any", "every", "each", "some", "row", "rows", "invoice", "invoices", "order", "orders", "mail",
+                            "mails", "last", "first", "next", "big", "large", "small", "old", "new", "late", "open", "empty"]
+        let start = name.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).first.map(String.init) ?? ""
+        guard name.count >= 3, name.count <= 60, name.contains(where: \.isLetter), !general.contains(start), !vague.contains(where: lower.contains) else { return nil }
+        return name
+    }
+
+    /// The first of the names that stands in one of the cells as whole words, in any case.
+    static func match(_ names: [String], in row: [String]) -> String? {
+        func edge(_ c: Character?) -> Bool { c.map { !$0.isLetter && !$0.isNumber } ?? true }
+        return names.first { name in
+            row.contains { cell in
+                var from = cell.startIndex
+                while let hit = cell.range(of: name, options: [.caseInsensitive, .diacriticInsensitive], range: from..<cell.endIndex) {
+                    let before = hit.lowerBound == cell.startIndex ? nil : cell[cell.index(before: hit.lowerBound)]
+                    if edge(before), edge(hit.upperBound == cell.endIndex ? nil : cell[hit.upperBound]) { return true }
+                    from = hit.upperBound
+                }
+                return false
+            }
+        }
+    }
+}
+
+public final class OwnRuleBook: @unchecked Sendable {
+    public static let keeps = 50, longest = 200
+    private let lock = NSLock()
+    private let file: PrivateFile<[OwnRule]>
+    private var items: [OwnRule]
+
+    /// `url == nil` keeps the rules in memory only (tests, demos).
+    public init(url: URL?) {
+        file = PrivateFile(url: url)
+        items = file.load() ?? []
+    }
+
+    /// Newest first.
+    public var all: [OwnRule] { lock.withLock { items } }
+    /// The names Eti leaves to the person.
+    public var names: [String] { all.compactMap(\.name) }
+
+    /// false: empty, too long, or the file could not be written. The same sentence is kept once.
+    @discardableResult
+    public func add(_ text: String, at now: Date = Date()) -> Bool {
+        let text = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !text.isEmpty, text.count <= Self.longest else { return false }
+        return change { items in
+            items.removeAll { $0.text.lowercased() == text.lowercased() }
+            items.insert(OwnRule(id: UUID().uuidString, text: text, savedAt: now), at: 0)
+            items = Array(items.prefix(Self.keeps))
+        }
+    }
+
+    @discardableResult
+    public func forget(_ id: String) -> Bool { change { $0.removeAll { $0.id == id } } }
+
+    private func change(_ edit: (inout [OwnRule]) -> Void) -> Bool {
+        lock.withLock {
+            var next = items
+            edit(&next)
+            guard (try? file.save(next)) != nil else { return false }
+            items = next
+            return true
         }
     }
 }

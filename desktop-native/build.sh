@@ -24,6 +24,10 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/Pip"
 cp "$here/Resources/Info.plist" "$app/Contents/Info.plist"
+mkdir -p "$app/Contents/Resources/logos"
+cp "$here"/Resources/logos/*.png "$app/Contents/Resources/logos/"
+
+sh "$here/engine.sh" "$app/Contents/Resources"
 
 # The icon is drawn by the app's own code, so there is no binary asset in the repo.
 iconset=$(mktemp -d)/Pip.iconset
@@ -37,9 +41,15 @@ rm -rf "$(dirname "$iconset")"
 
 identity=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) "Apple Development.*/\1/p' | head -n 1)
 if [ -n "${PIP_SIGN_ADHOC:-}" ]; then identity=""; fi
+# Every program inside the bundle needs its own signature before the app is sealed.
+sign_runtime() {
+    [ -d "$app/Contents/Resources/python" ] || return 0
+    find "$app/Contents/Resources/python" -type f \( -name '*.so' -o -name '*.dylib' -o -name 'python3.12' \) \
+        -exec codesign --force --sign "$1" --timestamp=none {} + 2>/dev/null
+}
 if [ -n "$identity" ]; then
     echo "build.sh: signing with the Apple Development identity in your keychain."
-    if ! codesign --force --sign "$identity" --identifier "$bundle_id" --timestamp=none "$app"; then
+    if ! sign_runtime "$identity" || ! codesign --force --sign "$identity" --identifier "$bundle_id" --timestamp=none "$app"; then
         echo "build.sh: signing with that identity failed (if macOS asked for the keychain, answer it and run again)." >&2
         echo "build.sh: falling back to an ad-hoc signature." >&2
         identity=""
@@ -48,6 +58,7 @@ fi
 if [ -z "$identity" ]; then
     echo "build.sh: WARNING: ad-hoc signature. It changes with every build, so macOS will ask again" >&2
     echo "          for Reminders and Accessibility after each rebuild." >&2
+    sign_runtime -
     codesign --force --sign - --identifier "$bundle_id" "$app"
 fi
 

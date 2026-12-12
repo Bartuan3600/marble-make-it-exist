@@ -88,8 +88,8 @@ struct CellAmount: Equatable, Encodable {
         return lhs == rhs
     }
 
-    // A manually entered currency can stay text in a different locale. Only the
-    // demonstration may use this equivalence. Saved text must read back exactly.
+    // A manually entered currency can stay text in a different locale. Only rows
+    // that were there before may use this equivalence. Saved text must read back exactly.
     static func matchesExample(_ a: String, _ x: Double?, _ b: String, _ y: Double?) -> Bool {
         if x == nil, y == nil, a != b {
             guard let amount = CellAmount(a), amount.unit != nil else { return false }
@@ -139,6 +139,9 @@ public protocol TableReader: Sendable {
 public protocol TableWriter: TableReader {
     /// Opt in only for reversible row fills with checked read-back and Undo.
     var allowsVoiceApproval: Bool { get }
+    /// A form: one record whose empty fields may be completed from the source row its ID names,
+    /// matched by field name. Tables never opt in.
+    var completesRows: Bool { get }
     /// Recheck the whole snapshot before replacing one physical row. Row 1 is the header.
     func replace(row: Int, expected: TableState, with values: [String]) throws
     /// Return a fresh snapshot after writing. A native adapter can do all three
@@ -149,6 +152,7 @@ public protocol TableWriter: TableReader {
 
 public extension TableWriter {
     var allowsVoiceApproval: Bool { false }
+    var completesRows: Bool { false }
 
     func replaceAndRead(row: Int, expected: TableState, with values: [String],
                         checking source: (reader: any TableReader, state: TableState)?) throws -> TableState {
@@ -227,6 +231,8 @@ private struct CopyPattern {
     let first: Int
     var question: TableQuestion?
     var date: DatePreference?
+    /// Completes the person's own row `first` instead of filling the empty rows after it.
+    var completing = false
 
     fileprivate static func safe(_ value: String) -> Bool {
         guard let c = value.first, !"=+-@".contains(c), value.count <= 256,
@@ -236,18 +242,24 @@ private struct CopyPattern {
         }
     }
 
-    init?(source: TableState, target: TableState, key: String, selected: String? = nil, limit: AmountLimit? = nil,
-          preference: DatePreference? = nil, answer: Answer? = nil) {
-        let width = target.headers.count
-        let empty = [String](repeating: "", count: width)
+    /// Where the key column is. nil: one of the two tables cannot be used.
+    private static func keyColumn(_ source: TableState, _ target: TableState, _ key: String) -> Int? {
         for t in [source, target] {
             guard Self.safe(t.documentID), Self.safe(t.sheet), Self.safe(t.table),
                   (2...26).contains(t.headers.count), t.headers.allSatisfy(Self.safe),
                   Set(t.headers.map { $0.lowercased() }).count == t.headers.count,
                   t.rows.allSatisfy({ $0.count == t.headers.count }) else { return nil }
         }
-        guard source.documentID != target.documentID || source.sheet != target.sheet || source.table != target.table,
-              let keyIndex = source.headers.firstIndex(of: key),
+        guard source.documentID != target.documentID || source.sheet != target.sheet || source.table != target.table
+        else { return nil }
+        return source.headers.firstIndex(of: key)
+    }
+
+    init?(source: TableState, target: TableState, key: String, selected: String? = nil, limit: AmountLimit? = nil,
+          names: [String] = [], preference: DatePreference? = nil, answer: Answer? = nil) {
+        let width = target.headers.count
+        let empty = [String](repeating: "", count: width)
+        guard let keyIndex = Self.keyColumn(source, target, key),
               let first = target.rows.firstIndex(of: empty), first > 0,
               target.rows[first...].allSatisfy({ $0 == empty }),
               target.rows[first - 1].allSatisfy(Self.safe) else { return nil }
@@ -286,6 +298,7 @@ private struct CopyPattern {
         for (index, row) in source.rows.enumerated() {
             let id = row[keyIndex]
             guard !used.contains(id), selected == nil || selected == id else { continue }
+            if let name = OwnRule.match(names, in: row) { left.append(.init(caseID: id, unclear: false, name: name)); continue }
             switch limit?.verdict(headers: source.headers, row: row, numbers: source.numbers?[index]) ?? .allowed {
             case .allowed: remaining.append(row)
             case .over: left.append(.init(caseID: id, unclear: false))
@@ -357,10 +370,136 @@ private struct CopyPattern {
             }
             guard values.allSatisfy(Self.safe) else { return nil }
             let id = input[keyIndex]
-            rows.append(.init(caseID: id, label: id, range: TablePreview.range(first + i, width: width), values: values))
+            rows.append(.init(caseID: id, label: id, range: TablePreview.range(first + i, width: mapping.count), values: values))
         }
         columns = mapping.indices.map { .init(source: source.headers[mapping[$0]], destination: target.headers[$0]) }
         self.rows = question == nil ? rows : []
+    }
+
+    /// A known process: the columns are given, so no row has to show them. Every row already there
+    /// is complete. A row that names a source ID with other values is the person's: it is never
+    /// written, and it is named in `leftOut`.
+    init?(known mapping: [TablePreview.Column], source: TableState, target: TableState, key: String,
+          limit: AmountLimit?, names: [String]) {
+        guard let keyIndex = Self.keyColumn(source, target, key), mapping.count == target.headers.count else { return nil }
+        let ordered = target.headers.compactMap { header in mapping.first { $0.destination == header } }
+        let from = ordered.compactMap { source.headers.firstIndex(of: $0.source) }
+        guard from.count == target.headers.count, Set(from).count == from.count,
+              let anchor = from.firstIndex(of: keyIndex) else { return nil }
+        let keys = source.rows.map { $0[keyIndex] }
+        let folded = Set(keys.map { $0.lowercased() })
+        guard keys.allSatisfy(Self.safe), folded.count == keys.count else { return nil }
+
+        let empty = [String](repeating: "", count: target.headers.count)
+        var used = Set<String>()
+        var conflicts: [TablePreview.LeftOut] = []
+        for (r, row) in target.rows.enumerated() where row != empty {
+            guard !row.contains(where: Self.blank) else { return nil }   // the person is still typing
+            func agrees(_ input: Int, _ c: Int) -> Bool {
+                let value = source.rows[input][from[c]], x = source.numbers?[input]?[from[c]], y = target.numbers?[r]?[c]
+                return c == anchor ? CellAmount.matches(value, x, row[c], y) : CellAmount.matchesExample(value, x, row[c], y)
+            }
+            guard let input = keys.indices.first(where: { agrees($0, anchor) }) else {
+                // Never add a source ID again that is there in another column or another spelling.
+                guard !row.contains(where: { folded.contains(Self.trimmed($0).lowercased()) }) else { return nil }
+                continue
+            }
+            let id = keys[input]
+            if !row.indices.allSatisfy({ agrees(input, $0) }), !conflicts.contains(where: { $0.caseID == id }) {
+                conflicts.append(.init(caseID: id, unclear: false, differs: true))
+            }
+            used.insert(id)
+        }
+        guard let first = target.rows.firstIndex(of: empty),
+              let fill = Self.fill(source, keyIndex, from, skipping: used, at: first,
+                                   room: target.rows[first...].prefix { $0 == empty }.count, limit: limit, names: names)
+        else { return nil }
+        example = ""
+        rows = fill.rows
+        leftOut = conflicts + fill.leftOut
+        columns = ordered
+        self.first = first
+    }
+
+    /// The source rows to offer, placed from row `first` on. nil: none, too many or an unsafe value.
+    private static func fill(_ source: TableState, _ keyIndex: Int, _ mapping: [Int], skipping used: Set<String>,
+                             selected: String? = nil, at first: Int, room: Int, limit: AmountLimit?,
+                             names: [String]) -> (rows: [TablePreview.Row], leftOut: [TablePreview.LeftOut])? {
+        var remaining: [[String]] = []
+        var left: [TablePreview.LeftOut] = []
+        for (index, row) in source.rows.enumerated() {
+            let id = row[keyIndex]
+            guard !used.contains(id), selected == nil || selected == id else { continue }
+            if let name = OwnRule.match(names, in: row) { left.append(.init(caseID: id, unclear: false, name: name)); continue }
+            switch limit?.verdict(headers: source.headers, row: row, numbers: source.numbers?[index]) ?? .allowed {
+            case .allowed: remaining.append(row)
+            case .over: left.append(.init(caseID: id, unclear: false))
+            case .unclear: left.append(.init(caseID: id, unclear: true))
+            }
+        }
+        guard !remaining.isEmpty, remaining.count <= room else { return nil }
+        var rows: [TablePreview.Row] = []
+        for (i, input) in remaining.enumerated() {
+            let values = mapping.map { input[$0] }
+            guard values.allSatisfy(Self.safe) else { return nil }
+            let id = input[keyIndex]
+            rows.append(.init(caseID: id, label: id, range: TablePreview.range(first + i, width: mapping.count), values: values))
+        }
+        return (rows, left)
+    }
+}
+
+/// Empty, or a blank to write on ("____"): a form field the engine may complete.
+func blankField(_ value: String) -> Bool { value.allSatisfy { $0 == " " || $0 == "\t" || $0 == "_" } }
+
+extension CopyPattern {
+    static func blank(_ value: String) -> Bool { blankField(value) }
+
+    static func trimmed(_ value: String) -> String {
+        var s = Substring(value)
+        while let c = s.first, c == " " || c == "\t" { s.removeFirst() }
+        while let c = s.last, c == " " || c == "\t" { s.removeLast() }
+        return String(s)
+    }
+
+    /// A form: the person typed one source ID into the last record; its empty fields take the source
+    /// row's values for fields of the same name. A filled field that disagrees with that row stops it.
+    init?(completing source: TableState, target: TableState, key: String, limit: AmountLimit? = nil, names: [String] = []) {
+        guard let keyIndex = Self.keyColumn(source, target, key),
+              let r = target.rows.lastIndex(where: { $0.contains { !Self.blank($0) } }) else { return nil }
+        let keys = source.rows.map { $0[keyIndex] }
+        guard keys.allSatisfy(Self.safe), Set(keys.map { $0.lowercased() }).count == source.rows.count else { return nil }
+        let byKey = Dictionary(uniqueKeysWithValues: zip(keys, source.rows.indices))
+        let row = target.rows[r]
+        let anchors = row.indices.filter { byKey[Self.trimmed(row[$0])] != nil }
+        guard anchors.count == 1, let anchor = anchors.first, let input = byKey[Self.trimmed(row[anchor])] else { return nil }
+        func named(_ c: Int) -> Int? { source.headers.firstIndex { $0.lowercased() == target.headers[c].lowercased() } }
+        if let n = named(anchor), n != keyIndex { return nil }
+        guard OwnRule.match(names, in: source.rows[input]) == nil else { return nil }
+        if limit?.verdict(headers: source.headers, row: source.rows[input], numbers: source.numbers?[input]) ?? .allowed != .allowed {
+            return nil
+        }
+        var values = row
+        var columns: [TablePreview.Column] = []
+        for c in row.indices where c != anchor {
+            guard let h = named(c) else { continue }
+            let value = source.rows[input][h]
+            if Self.blank(row[c]) {
+                guard !value.isEmpty, Self.safe(value) else { return nil }
+                values[c] = value
+                columns.append(.init(source: source.headers[h], destination: target.headers[c]))
+            } else if Self.trimmed(row[c]) != value {
+                return nil
+            }
+        }
+        guard !columns.isEmpty else { return nil }
+        let id = keys[input]
+        example = id
+        rows = [.init(caseID: id, label: id, range: TablePreview.range(r, width: target.headers.count), values: values)]
+        leftOut = []
+        self.columns = columns
+        first = r
+        completing = true
     }
 }
 
@@ -499,12 +638,22 @@ public struct TablePreview: Equatable, Sendable {
     public struct Column: Codable, Equatable, Sendable {
         public let source: String
         public let destination: String
+
+        public init(source: String, destination: String) {
+            self.source = source
+            self.destination = destination
+        }
     }
 
-    /// A row the person's own limit keeps out of the offer. `unclear`: its amount could not be compared.
+    /// A row left to the person: by their own limit or rule, or because the table already has it with
+    /// other values. `unclear`: its amount could not be compared.
     public struct LeftOut: Codable, Equatable, Sendable {
         public let caseID: String
         public let unclear: Bool
+        /// The name in the person's own rule that kept this row out.
+        public var name: String?
+        /// The table already has this ID with other values. Eti never overwrites them.
+        public var differs = false
     }
 
     static func range(_ index: Int, width: Int) -> String {
@@ -553,7 +702,10 @@ public struct TableRun: Equatable, Sendable {
     public let id: ID
     public internal(set) var phase: Phase
     public internal(set) var preview: TablePreview
+    /// The ID in the row the person typed. Empty for a known process.
     public let example: String
+    /// The columns came from a known process, not from a row the person typed.
+    public internal(set) var isKnown = false
     public internal(set) var needsClarification = false
     public internal(set) var question: TableQuestion?
 }
@@ -562,14 +714,21 @@ private enum TableError: Error { case changed }
 public enum TableUndo: Equatable, Sendable { case removed, refused, unverified }
 
 /// A session is scoped to an explicitly chosen source, key column and destination.
-/// The caller forwards changes to observe(). Merely opening the table produces no offer.
+/// The caller forwards changes to observe(). Merely opening the table produces no offer,
+/// unless the caller gives the mapping of a known process.
 public actor TableBatch {
     private let table: any TableWriter
     private let source: any TableReader
     private let key: String
+    /// The columns of a known process. nil: learn them from a typed row.
+    private let mapping: [TablePreview.Column]?
+    /// The tables of a known offer the person stopped or undid. They are not offered again as they are.
+    private var quiet: (table: TableState, source: TableState)?
     private var original: TableState?
     private var inputs: TableState?
     private var first = 0
+    /// The rows as they were before the approved run, which Undo puts back.
+    private var before: [[String]] = []
     private var current: TableRun?
     private var answerUsed: Answer?
     private var preference: DatePreference?
@@ -579,31 +738,44 @@ public actor TableBatch {
     /// Counts belong to this set of inputs. Predictions never authorize a change.
     public private(set) var predictions = (matched: 0, different: 0)
     private var stopRequested = false
+    /// The person is changing this review right now. A yes would still mean the rows they just left out.
+    private var changing: TableRun.ID?
     private var dismissedOn: String?
     private let today: @Sendable () -> String
     /// The person's saved limit, asked for at every new offer.
     private let limit: @Sendable () -> AmountLimit?
+    /// Names whose rows the person keeps ("Leave Fern Press to me"), asked for at every new offer.
+    private let names: @Sendable () -> [String]
 
     public init(table: any TableWriter, source: any TableReader, key: String,
+                mapping: [TablePreview.Column]? = nil,
                 limit: @escaping @Sendable () -> AmountLimit? = { nil },
+                names: @escaping @Sendable () -> [String] = { [] },
                 today: @escaping @Sendable () -> String) {
-        self.init(table: table, source: source, key: key, limit: limit, today: today, preference: nil)
+        self.init(table: table, source: source, key: key, mapping: mapping, limit: limit, names: names,
+                  today: today, preference: nil)
     }
 
     private init(table: any TableWriter, source: any TableReader, key: String,
-                 limit: @escaping @Sendable () -> AmountLimit?, today: @escaping @Sendable () -> String,
+                 mapping: [TablePreview.Column]?,
+                 limit: @escaping @Sendable () -> AmountLimit?,
+                 names: @escaping @Sendable () -> [String],
+                 today: @escaping @Sendable () -> String,
                  preference: DatePreference?) {
         self.preference = preference
         self.today = today
         self.limit = limit
+        self.names = names
         self.table = table
         self.source = source
         self.key = key
+        self.mapping = mapping
     }
 
     /// Keep a confirmed style through watcher renewal, leaving the old run intact for Undo.
     public func nextBatch() -> TableBatch {
-        TableBatch(table: table, source: source, key: key, limit: limit, today: today, preference: preference)
+        TableBatch(table: table, source: source, key: key, mapping: mapping, limit: limit, names: names,
+                   today: today, preference: preference)
     }
 
     public func interruptPrediction() { shadow.interrupt() }
@@ -659,35 +831,46 @@ public actor TableBatch {
         original = base
         inputs = data
         let limit = limit()
+        let names = names()
         guard dismissedOn != today(),
-              var pattern = CopyPattern(source: data, target: base, key: key, limit: limit, preference: preference)
+              var pattern = pattern(data, base, limit: limit, names: names, preference: preference)
         else { return nil }
-        if requireNewRow {
-            let r = pattern.first - 1
-            guard sameInput, let previous, previous.sameTable(as: base),
-                  previous.rows[r].count == base.headers.count,
-                  base.rows.indices.allSatisfy({ $0 == r || previous.sameRow($0, as: base) })
-            else { return nil }
-            if !previous.rows[r].contains("") {
-                let changed = base.headers.indices.filter { previous.rows[r][$0] != base.rows[r][$0] }
-                guard changed.count == 1, let c = changed.first,
-                      previous.numbers?[r] == base.numbers?[r],
-                      let format = TableDateFormat.change(from: previous.rows[r][c], to: base.rows[r][c]),
-                      pattern.date?.column == c else { return nil }
-                // Changing the same cell back to the source spelling overrides
-                // the remembered choice, even during a still-open review.
-                if pattern.date?.format != format {
-                    guard let plain = CopyPattern(source: data, target: base, key: key, limit: limit),
-                          plain.question == nil, plain.date == nil else { return nil }
-                    preference = nil
-                    pattern = plain
+        if mapping != nil {
+            if requireNewRow, let quiet, quiet == (base, data) { return nil }
+        } else if requireNewRow {
+            if pattern.completing {
+                let typed = pattern.first
+                guard sameInput, let previous, previous.sameTable(as: base),
+                      !previous.sameRow(typed, as: base),
+                      base.rows.indices.allSatisfy({ $0 == typed || previous.sameRow($0, as: base) })
+                else { return nil }
+            } else {
+                let r = pattern.first - 1
+                guard sameInput, let previous, previous.sameTable(as: base),
+                      previous.rows[r].count == base.headers.count,
+                      base.rows.indices.allSatisfy({ $0 == r || previous.sameRow($0, as: base) })
+                else { return nil }
+                if !previous.rows[r].contains("") {
+                    let changed = base.headers.indices.filter { previous.rows[r][$0] != base.rows[r][$0] }
+                    guard changed.count == 1, let c = changed.first,
+                          previous.numbers?[r] == base.numbers?[r],
+                          let format = TableDateFormat.change(from: previous.rows[r][c], to: base.rows[r][c]),
+                          pattern.date?.column == c else { return nil }
+                    // Changing the same cell back to the source spelling overrides
+                    // the remembered choice, even during a still-open review.
+                    if pattern.date?.format != format {
+                        guard let plain = CopyPattern(source: data, target: base, key: key, limit: limit, names: names),
+                              plain.question == nil, plain.date == nil else { return nil }
+                        preference = nil
+                        pattern = plain
+                    }
                 }
-            }
-            if let row = pattern.rows.first {
-                shadow.expect(row, at: pattern.first, data: data, target: base, key: key)
-                // A wrong prediction earns no immediate repeat offer. Wait for
-                // a correct prediction on another record or an explicit review.
-                if waitingForMatch { return nil }
+                if let row = pattern.rows.first {
+                    shadow.expect(row, at: pattern.first, data: data, target: base, key: key)
+                    // A wrong prediction earns no immediate repeat offer. Wait for
+                    // a correct prediction on another record or an explicit review.
+                    if waitingForMatch { return nil }
+                }
             }
         }
         return present(pattern, data: data, base: base, limit: limit)
@@ -701,7 +884,7 @@ public actor TableBatch {
         let answer = Answer(question: question, choice: choice)
         guard matchesReview(), limit() == run.preview.limit,
               let pattern = CopyPattern(source: data, target: base, key: key, limit: run.preview.limit,
-                                        preference: preference, answer: answer),
+                                        names: names(), preference: preference, answer: answer),
               pattern.question == nil else { stop(); return nil }
         answerUsed = answer
         if case .dateFormat = question { preference = pattern.date }
@@ -721,9 +904,20 @@ public actor TableBatch {
         preview.key = key
         preview.limit = limit
         let run = TableRun(id: TableRun.ID(), phase: .review, preview: preview, example: pattern.example,
-                           needsClarification: pattern.question != nil, question: pattern.question)
+                           isKnown: mapping != nil, needsClarification: pattern.question != nil, question: pattern.question)
         current = run
         return run
+    }
+
+    private func pattern(_ data: TableState, _ base: TableState, limit: AmountLimit?, names: [String],
+                         preference: DatePreference? = nil, answer: Answer? = nil) -> CopyPattern? {
+        if let mapping {
+            if table.completesRows { return nil }   // a form has no empty rows to fill
+            return CopyPattern(known: mapping, source: data, target: base, key: key, limit: limit, names: names)
+        }
+        if table.completesRows { return CopyPattern(completing: data, target: base, key: key, limit: limit, names: names) }
+        return CopyPattern(source: data, target: base, key: key, limit: limit, names: names,
+                           preference: preference, answer: answer)
     }
 
     func reviewForInput(_ id: TableRun.ID) -> TableRun? {
@@ -732,6 +926,13 @@ public actor TableBatch {
         case .working, .review: return current
         default: return nil
         }
+    }
+
+    /// Asks for the change while this review cannot be approved. Stop and dismiss still work.
+    func askForChange(_ id: TableRun.ID, _ ask: @Sendable () async -> TableChange?) async -> TableChange? {
+        changing = id
+        defer { if changing == id { changing = nil } }
+        return await ask()
     }
 
     /// An edit consumes the old approval ID, including when the edit is unclear.
@@ -745,7 +946,7 @@ public actor TableBatch {
         }
         let next = edit(run.preview)
         let updated = TableRun(id: .init(), phase: .review, preview: next ?? run.preview,
-                               example: run.example, needsClarification: next == nil)
+                               example: run.example, isKnown: run.isKnown, needsClarification: next == nil)
         current = updated
         return updated
     }
@@ -758,10 +959,8 @@ public actor TableBatch {
         let limit = limit()
         shadow.interrupt()
         guard !run.needsClarification,
-              let before = CopyPattern(source: inputs, target: original, key: key,
-                                       preference: preference, answer: answerUsed),
-              let now = CopyPattern(source: inputs, target: original, key: key, limit: limit,
-                                    preference: preference, answer: answerUsed),
+              let before = pattern(inputs, original, limit: nil, names: [], preference: preference, answer: answerUsed),
+              let now = pattern(inputs, original, limit: limit, names: names(), preference: preference, answer: answerUsed),
               before.question == nil, now.question == nil else {
             stop()
             return nil
@@ -779,7 +978,7 @@ public actor TableBatch {
                                       values: shown[row.caseID]?.values ?? row.values))
         }
         guard !preview.rows.isEmpty else { stop(); return nil }
-        let updated = TableRun(id: .init(), phase: .review, preview: preview, example: run.example)
+        let updated = TableRun(id: .init(), phase: .review, preview: preview, example: run.example, isKnown: run.isKnown)
         current = updated
         return updated
     }
@@ -804,15 +1003,20 @@ public actor TableBatch {
     public func stop() {
         stopRequested = true
         shadow.interrupt()
-        if current?.phase == .review { current = nil; original = nil }
+        if current?.phase == .review {
+            if let original, let inputs { quiet = (original, inputs) }
+            current = nil
+            original = nil
+        }
     }
 
     @discardableResult
     public func approve(_ id: TableRun.ID, progress: @Sendable (TableRun) async -> Void = { _ in }) async -> TableRun? {
-        guard var run = current, run.id == id, run.phase == .review, !run.needsClarification,
+        guard var run = current, run.id == id, run.phase == .review, !run.needsClarification, changing != id,
               var expected = original, let inputs else { return nil }
         stopRequested = false
         shadow.interrupt()
+        before = run.preview.rows.indices.map { expected.rows.indices.contains(first + $0) ? expected.rows[first + $0] : [] }
         let clock = ContinuousClock.now
         for index in run.preview.rows.indices {
             if index > 0 && (stopRequested || Task.isCancelled) {
@@ -865,12 +1069,14 @@ public actor TableBatch {
                   owned.allSatisfy({ live.sameRow(first + $0, as: base) }) else { return .refused }
             for index in owned.reversed() {
                 let target = first + index
-                let after = try table.replaceAndRead(row: target + 2, expected: live, with: empty, checking: nil)
-                live.rows[target] = empty
+                let restore = before.indices.contains(index) && before[index].count == empty.count ? before[index] : empty
+                let after = try table.replaceAndRead(row: target + 2, expected: live, with: restore, checking: nil)
+                live.rows[target] = restore
                 live.numbers?[target] = nil
                 if live.numbers?.isEmpty == true { live.numbers = nil }
                 guard after == live else { throw TableError.changed }
             }
+            if let inputs { quiet = (live, inputs) }
             current = nil
             original = nil
             return .removed

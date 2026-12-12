@@ -40,7 +40,13 @@ final class TableMemoryTests: XCTestCase {
                      "Leave invoices over 1,00,0 to me", "Leave invoices over €1,000 to me and pay the rest", "yes"] {
             XCTAssertNil(AmountLimit(phrase: text), text)
         }
-        XCTAssertEqual(AmountLimit(unit: "€", value: 1000).sentence, "Leave rows over €1,000 to me")
+        // The window's blank: only the amount is typed.
+        for (text, unit) in [("€1,000", "€"), ("1000", nil), ("1.000 €", "€"), ("1000 euro", "€")] as [(String, String?)] {
+            XCTAssertEqual(AmountLimit(phrase: "Leave rows over \(text) to me"), AmountLimit(unit: unit, value: 1000), text)
+        }
+        for text in ["eee", "0", "-5", "10 or 20"] { XCTAssertNil(AmountLimit(phrase: "Leave rows over \(text) to me"), text) }
+        XCTAssertEqual(AmountLimit(unit: "€", value: 1000).sentence, "Leave amounts over €1,000 to me")
+        XCTAssertEqual(AmountLimit(phrase: AmountLimit(unit: "€", value: 1000).sentence), AmountLimit(unit: "€", value: 1000))
         XCTAssertEqual(AmountLimit(unit: "€", value: 1250.5).label, "€1,250.50")
     }
 
@@ -157,6 +163,109 @@ final class TableMemoryTests: XCTestCase {
         try Data("broken".utf8).write(to: runs)
         XCTAssertTrue(TableRunBook(url: runs).all.isEmpty)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).contains { $0.contains("unreadable") })
+    }
+
+    func testOnlyASentenceThatNamesSomethingIsFollowed() {
+        for (text, name) in [("Leave Fern Press to me", "Fern Press"), ("leave invoices from fern press to me.", "fern press"),
+                             ("Please always skip Ochre Paper", "Ochre Paper"), ("Leave everything from Birch & Co to me", "Birch & Co"),
+                             ("Leave INV-205 to me", "INV-205"), ("leave fern press to me", "fern press"), ("Skip “Studio Eight”", "Studio Eight")] {
+            XCTAssertEqual(OwnRule.name(in: text), name, text)
+        }
+        for text in ["eee", "Always write dates as 12 Dec", "skip the last one", "leave big invoices to me", "Skip it", "Leave rows under €5 to me", "Leave A to me",
+                     "Leave Fern Press and Ochre Paper to me", "Leave Fern Press to me if it is late", "Leave 2026 to me"] {
+            XCTAssertNil(OwnRule.name(in: text), text)
+        }
+        XCTAssertEqual(OwnRule.match(["fern"], in: ["INV-1", "Fern Press"]), "fern")
+        XCTAssertNil(OwnRule.match(["Fern"], in: ["INV-1", "Ferndale"]), "Whole words only")
+        XCTAssertEqual(OwnRule.match(["Fern"], in: ["Ferndale Fern"]), "Fern")
+    }
+
+    func testOwnRulesNarrowTheOfferAndSurviveARestart() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("own.json")
+        let book = OwnRuleBook(url: file)
+        XCTAssertTrue(book.add("Leave  Fern Press to me"))
+        XCTAssertTrue(book.add("leave fern press to me"), "The same sentence replaces itself")
+        XCTAssertTrue(book.add("Always write dates as 12 Dec"))
+        XCTAssertFalse(book.add("  "))
+        XCTAssertFalse(book.add(String(repeating: "a", count: 201)))
+        XCTAssertEqual(OwnRuleBook(url: file).all.count, 2)
+        XCTAssertEqual(OwnRuleBook(url: file).names, ["fern press"], "Case does not matter; the other sentence is a note")
+        XCTAssertTrue(book.add("Leave Fern Press to me"))
+        let saved = OwnRuleBook(url: file)
+        XCTAssertEqual(saved.names, ["Fern Press"], "The newer spelling replaced it")
+
+        let target = log()
+        let batch = TableBatch(table: target, source: source(), key: "Invoice",
+                               limit: { AmountLimit(unit: "€", value: 1000) }, names: { saved.names })
+        let offer = await batch.prepare()
+        XCTAssertEqual(offer?.preview.rows.map(\.caseID), ["INV-207"])
+        XCTAssertEqual(offer?.preview.leftOutLine, "INV-205 left for you: Fern Press. INV-206 left for you: over €1,000.")
+        // Forgetting the rule while the offer is up brings the row back, with a new id.
+        XCTAssertTrue(saved.forget(try XCTUnwrap(saved.all.first { $0.name != nil }).id))
+        let wider = await batch.applyLimit(try XCTUnwrap(offer).id)
+        XCTAssertEqual(wider?.preview.rows.map(\.caseID), ["INV-205", "INV-207"])
+        XCTAssertNotEqual(wider?.id, offer?.id)
+        XCTAssertEqual(target.state.rows[1], ["", "", ""], "A rule never writes")
+    }
+
+    func testAnApprovedFillTeachesOneRoutineThatCanBeSwitchedOffAndForgotten() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("learned.json")
+        let book = RoutineBook(url: file)
+        let batch = TableBatch(table: log(), source: source(), key: "Invoice")
+        let prepared = await batch.prepare()
+        let offer = try XCTUnwrap(prepared)
+
+        XCTAssertFalse(book.learn(offer), "An offer alone teaches nothing")
+        XCTAssertFalse(book.isOff(offer), "Unknown tables are never off")
+        let approved = await batch.approve(offer.id)
+        let done = try XCTUnwrap(approved)
+        XCTAssertTrue(book.learn(done))
+        let routine = try XCTUnwrap(book.all.first)
+        XCTAssertEqual(routine.title, "Invoices → Invoice Log")
+        XCTAssertEqual(routine.documentName, "P")
+        XCTAssertEqual(routine.example, done.example)
+        XCTAssertTrue(routine.isOn)
+
+        // Off is kept over a restart, stops the same tables only, and the same tables stay one entry.
+        XCTAssertTrue(book.set(routine.id, on: false))
+        let reopened = RoutineBook(url: file)
+        XCTAssertTrue(reopened.isOff(offer))
+        XCTAssertTrue(reopened.learn(done))
+        XCTAssertEqual(reopened.all.count, 1)
+        XCTAssertTrue(reopened.isOff(offer), "A later run does not switch it on")
+        let other = Memory(TableState(documentID: "/tmp/Other.numbers", sheet: "S", table: "Invoice Log", headers: headers,
+                                      rows: [docs[0]] + Array(repeating: ["", "", ""], count: 4)))
+        let elsewhere = await TableBatch(table: other, source: source(), key: "Invoice").prepare()
+        XCTAssertFalse(reopened.isOff(try XCTUnwrap(elsewhere)))
+        let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o600)
+
+        XCTAssertTrue(reopened.forget(routine.id))
+        XCTAssertTrue(RoutineBook(url: file).all.isEmpty)
+        XCTAssertFalse(reopened.isOff(offer))
+    }
+
+    /// What the watcher does with an offer for tables that are off: end it, and wait for the next typed row.
+    func testAnEndedOfferDoesNotComeBackUntilTheNextTypedRow() async throws {
+        let target = log(); target.state.rows[0] = ["", "", ""]
+        let batch = TableBatch(table: target, source: source(), key: "Invoice")
+        _ = await batch.observe()
+        target.state.rows[0] = docs[0]
+        let first = await batch.observe()
+        await batch.stop(try XCTUnwrap(first).id)
+        for _ in 0..<3 {
+            let again = await batch.observe()
+            XCTAssertNil(again)
+        }
+        target.state.rows[1] = docs[1]
+        let next = await batch.observe()
+        XCTAssertEqual(next?.preview.rows.map(\.caseID), ["INV-206", "INV-207"])
     }
 
     func testAnswersToALessonUseTheBrainsOwnContract() async throws {

@@ -125,8 +125,23 @@ enum RoutineKind: String, CaseIterable, Identifiable {
     /// The two words on the window's main page.
     var short: String {
         switch self {
-        case .tableFill: return "Fill table rows"
-        case .reminders: return "Invoice follow-ups"
+        case .tableFill: return "Finish the rest"
+        case .reminders: return "Follow up"
+        }
+    }
+
+    /// When it speaks up, in a few words.
+    var trigger: String {
+        switch self {
+        case .tableFill: return "When Eti knows the work"
+        case .reminders: return "When a mail names a pay day"
+        }
+    }
+
+    var example: String {
+        switch self {
+        case .tableFill: return "Open a document Eti knows and its table in Numbers, or do the first row yourself. Eti offers the rest, checks each row and can take them back."
+        case .reminders: return "A mail promises something by a day, for example a payment. Eti offers a reminder for the next workday and can take it back."
         }
     }
 

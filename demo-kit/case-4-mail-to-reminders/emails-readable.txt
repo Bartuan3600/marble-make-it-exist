@@ -1,0 +1,62 @@
+E-MAILS ZUM KOPIEREN (Inhalt identisch mit den .eml-Dateien)
+==============================================================
+
+Datei:    01_Larkspur_Delivery_Confirm.eml
+Von:      Mira Seidel <mira.seidel@larkspur-tea.example>
+An:       Sparsh Roy <sparsh.roy@sendlinger-werkstatt.example>
+Datum:    Fri, 11 Dec 2026, 09:14
+Betreff:  Q4 samples – delivery on Tuesday
+
+Hi Sparsh,
+
+thanks for the quick call yesterday. Good news: the Q4 sample assortment is packed and ready.
+
+We'll deliver the Q4 samples by Tuesday Dec 15 at 14:00 to your Sendling office - please confirm receipt once the boxes have arrived, so we can release the invoice INV-900.
+
+Kind regards
+Mira
+
+Mira Seidel
+Larkspur Tea GmbH
+Gartenstrasse 14, 80469 Muenchen
+--------------------------------------------------------------
+
+Datei:    02_Fernhill_Print_Proof.eml
+Von:      Tobias Brandl <tobias.brandl@fernhill-print.example>
+An:       Sparsh Roy <sparsh.roy@sendlinger-werkstatt.example>
+Datum:    Fri, 11 Dec 2026, 15:40
+Betreff:  Print proof for your flyers – approval needed
+
+Hello Sparsh,
+
+the digital proof for your A5 flyers and business cards is attached to our order portal (order FP-2209).
+
+Final print proof approval needed by Wednesday Dec 16 at 11:00. Only then can we keep the slot on the press and ship before the weekend.
+
+Best regards
+Tobias
+
+Tobias Brandl
+Fernhill Print Studio
+Rosenheimer Strasse 47, 81669 Muenchen
+--------------------------------------------------------------
+
+Datei:    03_Okapi_Invoice_Conflict.eml
+Von:      Hannah Weiss <hannah.weiss@okapi-design.example>
+An:       Sparsh Roy <sparsh.roy@sendlinger-werkstatt.example>
+Datum:    Sat, 12 Dec 2026, 10:05
+Betreff:  Re: Payment reminder INV-897 – all settled
+
+Hi Sparsh,
+
+quick update on our earlier payment reminder: Invoice INV-897 (EUR 450.00) was already settled on Dec 12 - no follow-up needed.
+
+Please ignore my note from last week about paying by Dec 14. Thanks for the fast transfer!
+
+Have a great weekend
+Hannah
+
+Hannah Weiss
+Okapi Design Studio
+Schwanthalerhoehe 9, 80339 Muenchen
+--------------------------------------------------------------

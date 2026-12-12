@@ -1,5 +1,7 @@
 # Etc. on macOS
 
+[What Etc. is, what it can do and what is untested](../README.md) · [Known work, the main flow](#known-work)
+
 Open a fictional invoice reply in Apple Mail. Etc. can suggest a follow-up day.
 A click or Control–Return approves one Reminder. After the item is read back, switch
 messages and use Undo. History keeps the original item ID across restarts.
@@ -12,11 +14,91 @@ Run from the repository root with Python 3.9 or later.
 sh desktop-native/verify.sh
 ```
 
-Every platform replays six fictional messages against the local watcher and API.
+Every platform copies the engine into a temporary app folder and imports its helpers
+outside the repo with the host Python and no site packages. It also checks that a
+release cannot opt out of bundled Python. The Mac release check runs the actual bundled
+interpreter. Every platform replays six fictional messages against the local watcher and API.
 The window reader and saved-item reports are simulated. No mailbox, microphone or
 real Reminders are needed. On macOS the script also builds the app and runs the
-Swift tests with a fake store. The full package requires Xcode 26, Swift 6.2 and
-macOS 26. The Command Line Tools alone may lack XCTest.
+Swift tests with a fake store. The app targets macOS 15 or newer with Swift 6.1 or later.
+Building with Xcode 26 enables Liquid Glass and SpeechAnalyzer on macOS 26.
+The Command Line Tools alone may lack XCTest.
+
+## Teach Eti on Home
+
+Preview runs use made-up steps, marked "Sample": nothing is read, written or checked. Choose **On this Mac** to review one of the four
+bundled file sets. Their card says "Bundled example · exact files" because only files identical to the
+kit are accepted; that is not a computed match. Drop unchanged inputs from the demo kit on the card or choose
+**Review files**. Confirm with Control-Return. Escape dismisses the offer.
+
+* PDF and notes produce new copies in Application Support/Pip/Teach. Each copy
+  includes the taught example once. Finder reveals it after read-back. Undo
+  trashes only a copy whose contents still match.
+* ClearLedger submits four expenses to a private, local WebKit form. Undo closes
+  the form. It never types into your browser.
+* Reminders needs one writable list called Etc Demo. Creation and completing the
+  existing paid reminder require separate approval. Undo checks for later edits.
+
+To teach a routine, choose apps in Settings, enable watching and press
+**Record a routine**. Use fictional data and close unrelated windows. The packaged
+recorder needs Accessibility, Input Monitoring and Screen Recording. Save within
+two minutes. Cancel discards the session. Saved workflow JSON, labels and window
+images stay under Application Support/Pip/Teach.
+
+Open **Saved routines** to select a recording. Alternatively **Match recording**
+listens for the first click or copy in selected apps for up to 45 seconds. A
+unique match at or above 70% (the sum of the signals that fit) opens the same routine on Home. The matching click
+has already happened, so it is skipped. Use the example picker separately for
+the bundled files.
+
+Review the steps and enter fresh, single-line values for this run. A copy and
+its pastes share one input. Eti does not save the characters or read the clipboard.
+For live controls, switch to each requested app. Control-Return confirms each
+target, including any correction. Escape stops future steps. Check the target app
+for earlier edits and use its own Undo. A changed window, ambiguous label, secure
+field or visual-only target stops the run. A click is checked for a visible state
+change, which cannot verify delivery to an external service.
+
+For recordings with named next-row columns, choose a CSV, TSV or XLSX file with
+matching headers. For a plain unnamed editor in a TXT or Markdown recording,
+choose a text file. Eti writes a verified copy and offers Undo. Unsupported
+anchors and mixed table/UI flows require manual review. The microphone for notes appears only in
+Preview runs. Such a note is saved as a note, not applied, and never authorizes an action.
+
+## Make a download
+
+```sh
+sh desktop-native/release.sh
+```
+
+This builds `dist/Etc-<version>-<arch>.dmg`, then starts the engine from a copy of the app
+with an empty environment and checks one answer. For a DMG that opens without a warning on
+other Macs, the Mac needs a Developer ID Application identity (paid Apple developer account)
+and a saved notary profile in `ETC_NOTARY_PROFILE`. Without both, the script says the result
+is a test build. The signed and notarized path has not been run yet.
+
+If a local helper stops on its own, Etc. starts it again up to three times in ten minutes.
+Recovery uses the current list of allowed apps, even when it changes during setup.
+The log of the run that ended stays in `logs/previous-server.log` or `previous-watcher.log`.
+
+## Ask OpenAI when the rules are not enough
+
+Off by default. Settings › When the rules are not enough takes your own OpenAI key, keeps it in the Keychain and restarts
+the local API with it. Eti can then offer "Maybe follow up Fri 18 Dec?" for wording its rules don't know, understand
+spoken changes such as "leave out Birch and make it the 20th", and find a replay button that was renamed. The row below
+the switch says whether OpenAI answers and how fast. "Forget" deletes the key. Starts with a `--demo-*` flag never ask a
+model. [What is sent, and what only code may do](../docs/architecture.md).
+
+## First start
+
+The setup has the window to itself: what Eti watches and needs, a short walk past the work
+apps installed on this Mac, then where Eti can start. The walk checks only which apps are
+installed. It opens and reads none of them. Apps without a connection say "Not yet".
+Settings › First start shows it again.
+
+For the film, `open desktop-native/dist/Etc.app --args --demo-setup` plays the walk through
+Outlook, SAP, Teams and Salesforce with made-up work. It's labelled as a preview, switches
+nothing on, and Eti has no connection to those four apps.
 
 ## Try the real Numbers connection
 
@@ -35,7 +117,53 @@ in the temporary folder printed by Terminal. The check leaves the files open.
 
 The check uses the live table adapter with Terminal controls. It does not test
 the floating pill, voice or the app’s own permissions. The app’s
-`--demo-numbers` flag plays a scripted example.
+`--demo-numbers` flag plays a scripted example. It writes nothing, so its window entry claims no read-back.
+
+## Saved files: Excel, Word, CSV, text and PDF
+
+Etc. can also fill a table in a saved file that you name at launch (#150). It uses
+the same engine as Numbers: one example row from you, a review, a yes, a read-back
+after every row, Stop and Undo.
+
+```sh
+open dist/Etc.app --args \
+  "--document-target=$PWD/fixtures/documents/Payment log.csv" \
+  "--document-source=$PWD/fixtures/documents/Invoices.csv"
+```
+
+1. Open `Payment log.csv` in a text editor, type `Birch & Co,INV-101,€120.00`
+   on line 2 and save.
+2. Etc. offers the other three invoices. Approve; the file gains three rows.
+3. Undo removes them, and the file is byte for byte as you saved it.
+
+Without flags: menu bar › Use Files… picks the file to fill (and which table,
+list or form when it has several), then the files to copy from. The choice stays
+until Stop Using … in the same menu. Launch flags win over it.
+
+- Destinations: `.xlsx` (one table per sheet, headers in row 1), `.docx` (each
+  top-level table), `.csv`/`.tsv`, `.txt` (tab-separated blocks), `.md` (pipe
+  tables) and `.rtf`. Add `#Sheet` to the target when the file has several tables.
+- Lists in `.txt`, `.md`, `.rtf` and `.docx`: items with one marker (`- `, `* `,
+  `• `, `1. `, or Word's own bullets and numbering), split by one separator
+  (` · `, ` — `, ` | `, `, `…). Type one item with the ID, for example
+  `- INV-101 · Birch & Co · €120.00`, and Etc. offers the other items.
+- Forms in the same files: lines like `Customer: ____`. Type a source ID into
+  one field (`Invoice: INV-103`) and Etc. offers to fill the empty fields whose
+  labels match the source's column names. A field that already disagrees with
+  that record stops the offer. Undo puts the blanks back and keeps your ID.
+- Sources: the same formats, read-only, and PDFs. Several PDFs become one table of
+  their `Label: value` lines (for example `Invoice: INV-201`), one row per file.
+- Only the named files are read. Nothing is written without a yes.
+- A file that is open in Excel, Word or LibreOffice (a `~$` or `.~lock` file sits
+  next to it) is not written. Close it and approve again.
+- Excel: text goes in as inline text, plain numbers as numbers; each cell keeps
+  its style. Rows with a formula in the written columns are refused. A cell in an
+  added row takes the format of the nearest cell above it (currency, date).
+- Word: a written cell keeps its cell, paragraph and character style. Tables with
+  merged cells are skipped.
+
+Tests: `swift test --filter DocumentTableTests` (made-up files, every format, Undo
+checked byte for byte; RTF by text).
 
 ## One example, two possible column orders
 
@@ -48,7 +176,7 @@ supplies confirmation, checks the saved rows and verifies that Undo restores the
 cd desktop-native
 trial=$(mktemp -d)
 swiftc -swift-version 6 -strict-concurrency=complete -warnings-as-errors -parse-as-library \
-  Sources/PipCore/TableTransfer.swift Tests/TransferCheck.swift -o "$trial/check"
+  Sources/PipCore/{TableTransfer,TableMemory,TableChange}.swift Tests/TransferCheck.swift -o "$trial/check"
 "$trial/check"
 ```
 
@@ -163,7 +291,13 @@ sh desktop-native/build.sh
 open -n --env PIP_TODAY=2026-12-12 desktop-native/dist/Etc.app
 ```
 
-Keep the checkout beside the app. It runs `/usr/bin/python3` from there.
+The app carries its own engine and Python. It needs no checkout, Xcode or system Python
+to run, and can be moved to Applications. The first build downloads the pinned Python
+(22 MB, checksum verified) and keeps it in `~/Library/Caches/etc-build`. Builds with
+Teach Eti also cache five checksum-pinned PyObjC wheels. The first release build
+needs network access or a populated cache. The isolated app check imports the
+Mac bridges without starting a recording or sending input. Rebuild after changing
+`backend/`, or set `PIP_REPO_ROOT` to run the engine from a checkout.
 Watching must be on. Rehearse permissions before recording. Use the regular app
 without `--demo-*` flags. The date above fixes the clock for the fictional Mail examples.
 
@@ -212,20 +346,71 @@ quote, a mismatched invoice ID and an uncertain date. None should create a dated
 offer. A draft is not sent. Use Control–Escape to dismiss and Control–/ to inspect
 the reason on a US keyboard.
 
+## Known work
+
+Open a commission statement in Preview, then the commission log in Numbers. Etc. says
+“Looks like: Log commission statements”, why, and what it would do. One yes reads the
+statements in that folder, fills the log and opens a summary mail. You send the mail.
+
+```sh
+sh desktop-native/fixtures/statements/setup.sh ~/etc-demo   # fictional PDFs and two empty logs
+```
+
+- **Recognition** is plain code (`ProcessMatcher.swift`), not a model. It compares the last 90
+  seconds with ten sample processes in `ProcessLibrary.swift`. Two can be taken over: commission
+  statements and supplier invoices. Two that fit equally well, or weak evidence: no offer.
+- **What is read:** the title of the window in front in Numbers, Preview and the apps you
+  listed and, if it shows a PDF, that file's text. After a match, also the other PDFs in its
+  folder. It stays in memory for about 90 seconds. Needs Accessibility.
+- **Different wording is fine:** “Statement no.”, “Abrechnungsnr.” and “Reference” are one field
+  (`ProcessDocuments.swift`). A PDF with a missing, unclear or conflicting value is left out
+  and named. Scans and values that exist only in a PDF table are not read.
+- **After your yes** you can work in another app. Every row still checks the exact file, sheet,
+  table and cells. Looking for work needs Numbers in front.
+- **You see who does it.** A honey frame with Eti's head stands around the Numbers window while
+  Etc. changes it, and the row it writes is selected. The prepared mail gets the same frame for
+  a few seconds: “Prepared by Eti · not sent”. If you went on to another app, there is no frame
+  and the mail waits in Mail.
+- **Stop** works between rows. Etc. waits 0.6 seconds after each checked row, so you can follow
+  it and stop it. After a stop it prepares no mail.
+- **Undo** empties the rows Etc. filled. It cannot close the mail, and says so.
+- The same work is offered once. New PDFs, or Pause and Start watching, allow another offer.
+
 ## The window
 
-The left side lists what Etc. did. Table runs are kept in `table-runs.json` and
+The sidebar has Home, What Eti knows, Activity, Routines and Settings. Home sums up
+today; its counts come from the list below them.
+
+The window describes Eti as a helper for any repeated work and says what is ready. Home
+lists the work apps installed on this Mac as **Works now** or **Next**. Routines keeps
+what works, with switches, apart from **Eti learns next** (writing text, clicking, any
+app). Those are plans: they have no switch and do nothing yet. Connectors shows Numbers,
+saved files, Mail and Reminders with their real state and a button to connect. Everything
+under **Coming next** is a plan without a button.
+
+Activity lists what Etc. did. Table runs are kept in `table-runs.json` and
 reminders in `receipts.json`, both private files in `~/Library/Application Support/Pip`.
 `table-runs.json` contains the proposed cell values. Undo for a table run needs the
 engine that wrote it, so only the last run since Etc. started has the button.
 Reminders can be undone after a restart.
 
-The right side shows how the last example row was read, one rule, and any lesson
+Routines has a switch for each kind of work and lists the table pairs you taught Eti:
+fill in one row, say yes, and the pair appears. Its switch stops offers for those
+two tables. **Forget** removes it from the list; Eti can learn it again from your
+next example. The list is in `learned-routines.json`, with table and column names and
+the example row's ID, but no amounts. A listed routine never fills anything by itself: each fill still needs a
+typed row and your yes.
+
+What Eti knows shows how the last example row was read, one rule, and any lesson
 the local API noticed in mail. A pending lesson does nothing until you press
-**Keep this**. The rule is one sentence, “Leave rows over €1,000 to me”, saved in
+**Keep this**. The rule is one sentence, “Leave amounts over €1,000 to me”, saved in
 `rules.json`. Plain code compares the amount in the source table. A row without a
 readable amount, or in another currency, is left to you as well. The rule only
 takes rows out. It never approves anything and doesn't apply to mail follow-ups.
+
+**Add** takes any sentence. Eti follows “Leave Fern Press to me” and “Skip Fern Press”:
+rows with that name in a cell are left to you. Any other sentence is kept with the tag
+Note and changes nothing. These are in `own-rules.json`.
 
 ## What counts as a save
 

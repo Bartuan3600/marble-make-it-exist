@@ -499,12 +499,27 @@ def load_cards(directory: Optional[Path] = None) -> Tuple[List[dict], List[str]]
 
 
 # ------------------------------------------------------------- text matching
-_QUOTE = re.compile(r"^[ \t]*(?:>|on [^\n]{1,250} wrote:|--+[ \t]*(?:original|forwarded) message)", re.I | re.M)
+# Where an older mail starts. Besides ">" and "On … wrote:": Gmail's two-line form, German "Am <date> … schrieb …:"
+# (a date and a name, so "Am Montag schrieb ich Ihnen:" stays), and the header block Outlook and Mail put above a quote.
+# That block counts when the day follows the sender, as Outlook writes it (Mail's own header names the subject first); a window that joined all lines into one still matches.
+_QUOTE = re.compile(
+    r"^[ \t]*(?:>|on [^\n]{1,250} wrote:|on [^\n]{0,120}\d[^\n]{0,160}\n[^\n]{0,120}\bwrote:[ \t]*$"
+    r"|am [^\n]{0,60}\d[^\n]{0,120}?\s+schrieb (?!(?:ich|wir|sie|er|es|man|ihr|du)\b)[^\n:]{1,200}(?:\n[^\n:]{1,200})?:[ \t]*$"
+    r"|--+[ \t]*(?:original|forwarded) message|--+[ \t]*(?:ursprüngliche|weitergeleitete|original)[ -]?nachricht)"
+    r"|(?P<block>(?:^|(?<=\s))\*?(?:from|von):(?:(?!\b(?:subject|betreff):).){0,300}?(?:^|(?<=\s))\*?(?:sent|gesendet|date|datum):"
+    r"(?:[^\n]{0,200}\n){0,4}?[^\n]{0,200}?(?:^|(?<=\s))\*?(?:to|an|cc|subject|betreff):)",
+    re.I | re.M | re.S)
+_HEADER_LINE = re.compile(r"\*?[^\W\d_][\w-]{1,13}:")
+
+
+def _own_header(text: str, start: int) -> bool:
+    """The block at the very top belongs to the mail being read, not to a quote."""
+    return all(_HEADER_LINE.match(line.strip()) for line in text[:start].splitlines() if line.strip())
 
 
 def latest_reply(text: str) -> str:
     """Keep the original span offsets. An interleaved reply cannot be attributed reliably."""
-    header = _QUOTE.search(text)
+    header = next((m for m in _QUOTE.finditer(text) if not (m["block"] and _own_header(text, m.start()))), None)
     if not header:
         return text
     if header[0].endswith(">") and any(line.strip() and not line.lstrip().startswith(">")

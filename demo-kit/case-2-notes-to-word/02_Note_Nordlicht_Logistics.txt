@@ -1,0 +1,13 @@
+Meeting Notes - Nordlicht Logistics
+===================================
+Date:     10 Dec 2026, 14:30 (Office Sendling)
+Contact:  Jonas Winkler, Operations Lead (jonas.winkler@nordlicht-logistics.example)
+
+Key decisions
+- Weekly pickup moves from Thursday to Wednesday, 09:00-11:00.
+- Shipment tracking links are sent automatically per parcel starting January.
+- Damaged-goods claims are handled within 3 working days.
+
+Next steps
+1. Send the updated pickup schedule by Fri 18 Dec 2026.
+2. Confirm access to the tracking dashboard by 21 Dec 2026.

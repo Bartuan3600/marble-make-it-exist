@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 
-for file in Package.swift build.sh README.md Resources/Info.plist \
+for file in Package.swift build.sh engine.sh release.sh check-app.sh README.md Resources/Info.plist \
     Sources/PipCore/PillMachine.swift Sources/PipCore/Actions.swift Sources/PipCore/Reminders.swift \
     Sources/PipCore/NativeReminderAPI.swift Sources/PipCore/Feed.swift Sources/Pip/PipApp.swift \
     Sources/PipCore/TableTransfer.swift Sources/PipCore/NumbersDocument.swift \
@@ -20,13 +20,15 @@ for file in Package.swift build.sh README.md Resources/Info.plist \
     fi
 done
 
-sh -n build.sh
+for script in build.sh engine.sh release.sh check-app.sh; do sh -n "$script"; done
+sh Tests/check-engine.sh
 "${PYTHON:-python3}" -B Tests/verify_mail.py
 if [ "$(uname -s)" = "Darwin" ]; then
     swift build
     swift test
     swiftc -swift-version 6 -strict-concurrency=complete -warnings-as-errors -parse-as-library \
-        Sources/PipCore/TableTransfer.swift Tests/TransferCheck.swift -o .build/TransferCheck
+        Sources/PipCore/TableTransfer.swift Sources/PipCore/TableMemory.swift Sources/PipCore/TableChange.swift \
+        Tests/TransferCheck.swift -o .build/TransferCheck
     .build/TransferCheck
 else
     echo "Mail replay passed with simulated windows and receipts. Swift build and tests require macOS."

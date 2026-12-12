@@ -38,6 +38,10 @@ PUSH_RE = re.compile(r"\b(?:push|move|delay)\s+(?:it\s+)?(?:back\s+)?(?:by\s+)?(
                      r"five|six|seven)\s+(?P<work>work(?:ing)?\s*)?(?P<unit>days?|weeks?)\b", re.I)
 ADD_RE = re.compile(r"\b(?:also\s+)?(?:mention|add|include|note|say|tell them)\s+(?:that\s+)?(?P<what>[^.!?\n]{2,})",
                     re.I)
+# A named day that only limits the answer. Reading it as the new day would set exactly what the person ruled out.
+BOUNDARY_RE = re.compile(
+    r"(?:\b(?:not|never|cannot|nicht)|n't)\b[^.;!?]{0,30}?\b(?:before|until|till|on|by|vor|bis)\b"
+    r"|\b(?:away|off|out|closed|holiday|vacation|leave|busy)\b[^.;!?]{0,20}?\b(?:until|till|through)\b", re.I)
 CANCEL_RE = re.compile(r"^\W*(?:no|nope|cancel|stop|skip(?:\s+it)?|not now|never ?mind|forget it|don'?t|do not)"
                        r"(?:\s+(?:it|this|that|now|thanks|thank you|please))*\W*$", re.I)
 SEND_RE = re.compile(r"\b(?:send|sent|email|mail)\b[^.]*\b(?:now|right away|immediately|directly|without)\b|"
@@ -114,6 +118,8 @@ def _shift_days(m: "re.Match", sign: int) -> Dict[str, Any]:
 
 def parse_offline(note: str, ctx: NoteContext) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """Clear cases only -> (changes, refusal question). No changes and no refusal = unclear."""
+    if BOUNDARY_RE.search(note):  # "not before Thursday", "away until Friday": that day is not the answer
+        return [], None
     if SEND_RE.search(note):
         return [], QUESTION_SEND
     changes: List[Dict[str, Any]] = []

@@ -2,6 +2,8 @@
 
 **Record one minute showing how Langfuse helped us understand or improve Pip.** The [organizer announcement](announcement.md) sets the length. The [original slides, PDF page 6](langfuse-hackathon.pdf#page=6) give two judging criteria, **fit to our problem** and **real improvement** to the app or UX. Cost tracking and failure analysis are examples. Pick the strongest evidence we have.
 
+**Newest evidence and script:** [When should Pip speak?](when-to-speak.md) compares three revisions on the same replies.
+
 [Original PDF](langfuse-hackathon.pdf) · [Announcement and setup prompts](announcement.md) · [Reproduce the evidence](verification.md) · [Marble deliverables](../marble-reference/event-and-judging.md#what-we-hand-in)
 
 ## What we can show
