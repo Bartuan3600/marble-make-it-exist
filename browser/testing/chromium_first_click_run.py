@@ -71,7 +71,7 @@ def main():
 
             def replace(text):
                 page.focus("#body")
-                page.keyboard.press("Control+A")
+                page.keyboard.press("ControlOrMeta+A")
                 if text:
                     page.keyboard.type(text)
                 else:

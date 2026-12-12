@@ -11,7 +11,7 @@ import { isAllowedHref } from "./downloads.mjs";
 const here = fileURLToPath(new URL(".", import.meta.url));
 const outDir = process.env.SCREENSHOT_DIR || join(here, "screenshots");
 mkdirSync(outDir, { recursive: true });
-const chromeBin = process.env.CHROME || ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"].find(existsSync);
+const chromeBin = process.env.CHROME || ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"].find(existsSync);
 if (!chromeBin) { console.error("No Chrome found; set CHROME"); process.exit(2); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
