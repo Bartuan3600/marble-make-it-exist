@@ -41,6 +41,23 @@ final class TableRoutine {
     /// Reads a spoken change the rules don't know. nil: no model is allowed or none answered.
     var interpret: (@Sendable (String, TablePreview) async -> TableChange?)?
 
+    var savedRoutines: SavedRoutineBook?
+    var onRoutinesChanged: () -> Void = {}
+    private(set) var candidate: RoutineCandidate?
+    private struct ProposedRule {
+        let text: String
+        let scope: RuleScope
+        let andRun: Bool
+    }
+    private var proposed: ProposedRule?
+    private var routineNotice: String?
+
+    /// Never spend a first observation while the previous offer still owns the pill.
+    var canObserve: Bool {
+        (stage == .off || stage == .review || stage == .nudge) && !changing && mayShow()
+    }
+    var hasRoutinePrompt: Bool { proposed != nil || run?.fromRoutine != nil }
+
     private(set) var stage = Stage.off
     private(set) var batch: TableBatch?
     private var run: TableRun? {
@@ -125,6 +142,8 @@ final class TableRoutine {
     var keys: [PillKey] {
         switch stage {
         case .review: return voice?.micAvailable == true ? PillKey.basic + [.speak] : PillKey.basic
+        case .result where candidate != nil:
+            return voice?.micAvailable == true ? [.yes, .waveOff, .speak] : [.yes, .waveOff]
         case .working: return PillKey.basic
         case .nudge: return [.waveOff]
         default: return []
@@ -138,6 +157,9 @@ final class TableRoutine {
     /// A new review from the engine. A newer review replaces one that is still only an offer.
     func offer(_ review: TableRun, from batch: TableBatch, as work: KnownWork.Current? = nil) {
         guard review.phase == .review, stage == .off || stage == .review || stage == .nudge, mayShow() else { return }
+        candidate = nil
+        proposed = nil
+        routineNotice = nil
         plan = work.map { PlanLook($0, review: review.preview) }
         process = work?.match.process
         mailIsOpen = false
@@ -204,8 +226,11 @@ final class TableRoutine {
 
     /// ⌃⏎ or a click. Only the review the person sees is approved, by its own id.
     func accept() {
+        if stage == .result { return saveRoutine() }
+        if proposed != nil { return confirmRule(spoken: false) }
         guard stage == .review, !changing, let batch, let review = run, review.face.clickAccepts else { return }
         stage = .working
+        routineNotice = nil
         whyPinned = false
         nodNext = true
         step()
@@ -230,6 +255,11 @@ final class TableRoutine {
 
     /// The wave-off key and the ×: away with the offer, Stop while working, away with a result.
     func waveOff() {
+        if stage == .review, proposed != nil, !changing {
+            proposed = nil
+            routineNotice = "Rule discarded"
+            return limitChanged()
+        }
         switch stage {
         case .review:
             guard let batch, let id = run?.id else { return leave(finished: false) }
@@ -275,7 +305,7 @@ final class TableRoutine {
     /// A click on a row of the card: the person does this one. The review gets a new id, so a yes
     /// to the old rows is void. The last row stays; the × is the no to all of them.
     func leaveOut(_ item: String) {
-        guard stage == .review, !changing, let batch, let shown = run,
+        guard stage == .review, proposed == nil, !changing, let batch, let shown = run,
               let row = shown.preview.rows.first(where: { $0.id == item }) else { return }
         changing = true                                   // a yes waits for the rows that are left
         Task {
@@ -297,6 +327,9 @@ final class TableRoutine {
     /// Removes exactly the verified rows, after the engine checked that nobody changed them.
     func undo() {
         guard stage == .result, let batch, let done = run, done.face.accessory == .undo else { return }
+        candidate = nil
+        input?.show(nil)
+        voice = nil
         stage = .undoing
         kept?.note = nil
         step()
@@ -361,7 +394,7 @@ final class TableRoutine {
 
     /// The talk chip or the talk key.
     func talk(_ event: TalkEvent) {
-        guard stage == .review, let input else { return }
+        guard stage == .review || candidate != nil, let input else { return }
         switch event {
         case .press: input.press()
         case .release: input.release()
@@ -372,11 +405,11 @@ final class TableRoutine {
     /// The person said a change together with the work ("log these, but leave out Meridian").
     func change(_ text: String) {
         guard stage == .review, let run, let note = Instruction(text, for: .table(run.id)) else { return }
-        instructed(note)
+        instructed(note, spoken: false)
     }
 
     private func heard(_ status: OfferInput.Status) {
-        guard stage == .review, let face = Understood.voice(status, understood) else {
+        guard stage == .review || candidate != nil, let face = Understood.voice(status, understood) else {
             if voice != nil { voice = nil; publish() }
             return
         }
@@ -387,9 +420,45 @@ final class TableRoutine {
 
     /// PipCore answers the words for this exact review. A plain yes then goes the yes key's way
     /// (`accept`, which approves the run on the pill by its own id); a plain no is the wave-off key.
-    private func instructed(_ note: Instruction) {
-        guard stage == .review, let batch, let shown = run, note.target == .table(shown.id) else { return }
+    private func instructed(_ note: Instruction, spoken: Bool = true) {
+        guard let batch, let shown = run, note.target == .table(shown.id) else { return }
+        if stage == .result, candidate != nil {
+            switch note.intent {
+            case .approve, .save: saveRoutine()
+            case .name(let name): saveRoutine(named: name)
+            case .stop:
+                candidate = nil
+                input?.show(nil)
+                voice = nil
+                publish()
+            default:
+                routineNotice = "Say save, or save as followed by a name."
+                publish()
+            }
+            return
+        }
+        guard stage == .review else { return }
         if note.intent == .stop { return waveOff() }
+        guard !changing else { return }
+        if proposed != nil {
+            if note.intent == .approve { confirmRule(spoken: true) }
+            else if note.intent == .why { toggleWhy() }
+            else { routineNotice = "Say yes to confirm or no to cancel."; publish() }
+            return
+        }
+        routineNotice = nil
+        switch note.intent {
+        case .rule(let text, let scope):
+            let said = input?.status.heard ?? ""
+            let andRun = spoken && said.range(of: #"^\s*yes[ ,]+but[ ,]+"#, options: [.regularExpression, .caseInsensitive]) != nil
+            proposeRule(text, scope: scope, andRun: andRun, for: shown, batch: batch)
+            return
+        case .save, .name:
+            routineNotice = "Finish and verify the rows before saving."
+            publish()
+            return
+        default: break
+        }
         understood = Understood.face(note.intent)
         if case .edit = note.intent { changing = true }
         Task {
@@ -422,11 +491,115 @@ final class TableRoutine {
         }
     }
 
+    // MARK: Rules and saved routines
+
+    /// Preview the actual narrower rows first. A rule by itself has no authority to run.
+    private func proposeRule(_ text: String, scope: RuleScope, andRun: Bool, for shown: TableRun, batch: TableBatch) {
+        guard savedRoutines != nil, shown.preview.destination.lowercased().contains(".numbers › "),
+              !shown.needsClarification else {
+            routineNotice = "Rules need a Numbers review."
+            publish()
+            return
+        }
+        changing = true
+        input?.show(nil)
+        Task {
+            let preview = await batch.previewRule(text, for: shown.id)
+            self.changing = false
+            guard self.reviewID == shown.id else { return }
+            let actionable = SavedRoutineBook.isActionable(text)
+            let next = preview ?? shown
+            self.run = next
+            self.follow(next)
+            self.proposed = ProposedRule(text: text, scope: scope,
+                                         andRun: andRun && actionable && preview != nil)
+            if !actionable { self.routineNotice = "Saved as a note only if you confirm." }
+            else if preview == nil { self.routineNotice = "Confirm to save only. No rows will be written." }
+            self.understood = nil
+            self.whyPinned = true
+            self.publish()
+            self.input?.showPrompt(.table(next.id), cue: .confirmRule)
+            if let status = self.input?.status { self.heard(status) }
+        }
+    }
+
+    /// The second yes addresses the displayed rule and its exact, narrowed review. If
+    /// another edit changed even one row, show it again and wait for fresh approval.
+    private func confirmRule(spoken: Bool) {
+        guard stage == .review, !changing, let proposed, let savedRoutines, let batch, let shown = run else { return }
+        changing = true
+        input?.show(nil)
+        Task {
+            defer { self.changing = false }
+            if spoken {
+                guard let answer = Instruction("yes", for: .table(shown.id)),
+                      await batch.respond(to: answer, today: DayDate(date: Date())) == .approve else {
+                    if self.reviewID == shown.id { self.withdraw() }
+                    return
+                }
+            }
+            guard await batch.pendingReviewID == shown.id, self.reviewID == shown.id,
+                  self.proposed != nil else { return }
+            guard savedRoutines.confirm(proposed.text, scope: proposed.scope, for: shown) else {
+                self.routineNotice = "Could not save this rule. Nothing was written."
+                self.input?.show(.table(shown.id))
+                self.publish()
+                return
+            }
+            self.onRoutinesChanged()
+            let revised = await batch.applyLimit(shown.id)
+            guard self.reviewID == shown.id, self.proposed != nil else { return }
+            self.proposed = nil
+            guard let revised else {
+                self.show(note: PillLook(text: "Rule saved. No rows written.", accessory: .none, dog: .leaving, demo: false))
+                return
+            }
+            self.run = revised
+            self.follow(revised)
+            self.changing = false
+            if proposed.andRun, revised.preview.rows == shown.preview.rows {
+                return self.accept()
+            }
+            self.routineNotice = SavedRoutineBook.isActionable(proposed.text) ? "Rule saved. Review the rows."
+                : "Saved as a note. This rule cannot run yet."
+            self.publish()
+            self.input?.show(.table(revised.id), cue: .rows(revised.preview.rows.count))
+        }
+    }
+
+    /// Stays on the verified result so saving (or declining) never takes Undo away.
+    func saveRoutine(named name: String? = nil) {
+        guard stage == .result, let candidate, let savedRoutines else { return }
+        let chosen = name ?? candidate.suggestedName
+        guard savedRoutines.save(candidate, name: chosen) else {
+            routineNotice = "Could not save. Try another short name."
+            publish()
+            return
+        }
+        self.candidate = nil
+        input?.show(nil)
+        voice = nil
+        routineNotice = "Saved “\(chosen)”"
+        onRoutinesChanged()
+        publish(nod: true)
+        leaveLater(Self.resultSeconds)
+    }
+
+    func savedRulesChanged() {
+        guard stage == .review else { return }
+        routineNotice = nil
+        limitChanged()
+    }
+
     /// The rule changed in the window: the review on the pill follows it, with a new id and a fresh yes.
     func limitChanged() {
         guard stage == .review, let batch, let shown = run else { return }
+        proposed = nil
+        changing = true
+        input?.show(nil)
         Task {
             let revised = await batch.applyLimit(shown.id)
+            self.changing = false
             guard self.stage == .review, self.run?.id == shown.id else { return }
             guard let revised else { return self.leave(finished: false) }   // no row is left to offer
             self.run = revised
@@ -509,7 +682,14 @@ final class TableRoutine {
         run = result
         follow(result)
         stage = .result
+        candidate = savedRoutines != nil && result.preview.destination.lowercased().contains(".numbers › ")
+            ? result.candidate : nil
+        understood = nil
         publish(nod: nodNext)
+        if candidate != nil {
+            input?.showPrompt(.table(result.id), cue: .saveRoutine)
+            if let status = input?.status { heard(status) }
+        }
         nodNext = false
         leaveLater(Self.resultSeconds)
     }
@@ -535,6 +715,9 @@ final class TableRoutine {
         let renew = finished && !wavedOff
         step()
         stage = .off
+        proposed = nil
+        candidate = nil
+        routineNotice = nil
         run = nil
         note = nil
         batch = nil
@@ -574,12 +757,23 @@ final class TableRoutine {
         case .review, .working, .result:
             guard let run else { return nil }
             var look = PillLook(run.face)
+            look.fromRoutine = run.fromRoutine
+            if stage == .result { look.skippedSummary = run.skippedSummary }
+            look.routineNotice = routineNotice
+            if let proposed {
+                look.pendingRule = proposed.text + (proposed.scope == .everywhere ? " everywhere" : "")
+                look.confirmRuleAndRun = proposed.andRun
+            }
+            if stage == .result, let candidate {
+                look.saveRoutineName = candidate.suggestedName
+                look.voice = voice
+            }
             // The engine always carries the why lines; the pill opens them on hover or the why key.
             if stage != .review || !(whyPinned || hovering) { look.why = nil }
             if stage == .review {
                 look.voice = voice
                 look.changeNeedsYes = true
-                look.canDropRows = run.preview.rows.count > 1 && !run.needsClarification
+                look.canDropRows = proposed == nil && run.preview.rows.count > 1 && !run.needsClarification
             }
             if let plan {
                 look.plan = plan

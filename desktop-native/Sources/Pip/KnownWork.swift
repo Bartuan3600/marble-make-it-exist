@@ -27,6 +27,7 @@ final class KnownWork {
         let files: [URL]
     }
 
+    private let savedRoutines: SavedRoutineBook?
     private let trail: ActivityTrail
     private let limit: @Sendable () -> AmountLimit?
     private let names: @Sendable () -> [String]
@@ -40,7 +41,9 @@ final class KnownWork {
     /// The last look without a table in front, so that a PDF is not matched again every second.
     private var glanced: (what: [ActivitySignal.What], seen: Recognition)?
 
-    init(trail: ActivityTrail, limit: @escaping @Sendable () -> AmountLimit?, names: @escaping @Sendable () -> [String]) {
+    init(trail: ActivityTrail, limit: @escaping @Sendable () -> AmountLimit?, names: @escaping @Sendable () -> [String],
+         savedRoutines: SavedRoutineBook? = nil) {
+        self.savedRoutines = savedRoutines
         self.trail = trail
         self.limit = limit
         self.names = names
@@ -105,7 +108,9 @@ final class KnownWork {
         let id = Key(process: process.id, table: [state.documentID, state.sheet, state.table].joined(separator: "\n"), files: files)
         if wanted == nil, let same = batches[id] { return Current(match: match, batch: same.batch, documents: same.documents) }
         guard let documents = SteadyDocuments(process: process, files: files) else { return nil }
-        let batch = TableBatch(table: target.table, source: documents, key: key.name, mapping: columns, limit: limit, names: names)
+        let batch = TableBatch(table: target.table, source: documents, key: key.name, mapping: columns,
+                               savedRoutines: NumbersApp.ids.contains(target.bundleID) ? savedRoutines : nil,
+                               limit: limit, names: names)
         var new = Current(match: match, batch: batch, documents: documents)
         batches[id] = new
         KnownTables.remember(state.documentID, for: process)

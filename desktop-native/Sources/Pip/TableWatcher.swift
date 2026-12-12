@@ -36,7 +36,7 @@ struct TableSource {
 /// - the table to type into is the one table whose last row is empty;
 /// - every other table that reads cleanly and has no empty row is a source (at most three);
 /// - a source's key is its leftmost column whose values are all filled and unique.
-/// Nothing is offered for what was already there: the engine only answers a row typed while it watches.
+/// Only an explicitly saved routine may offer a table mapping on the first observation.
 @MainActor
 final class TableWatcher {
     private struct Watch {
@@ -78,7 +78,7 @@ final class TableWatcher {
         self.names = names
         self.isOff = isOff
         self.routine = routine
-        known = KnownWork(trail: trail, limit: limit, names: names)
+        known = KnownWork(trail: trail, limit: limit, names: names, savedRoutines: routine.savedRoutines)
         routine.onFinished = { [weak self] batch in self?.renew(batch) }
     }
 
@@ -119,17 +119,23 @@ final class TableWatcher {
         Log.write("tables: paused")
     }
 
+    private func makeBatch(_ pair: TablePair) -> TableBatch {
+        TableBatch(table: pair.table, source: pair.source, key: pair.key,
+                   savedRoutines: place?.path.lowercased().hasSuffix(".numbers") == true ? routine.savedRoutines : nil,
+                   limit: limit, names: names)
+    }
+
     /// A finished run leaves its batch done. A fresh batch on the same tables can learn again.
     private func renew(_ batch: TableBatch) {
         guard let index = watches.firstIndex(where: { $0.batch === batch }) else { return }
         let pair = watches[index].pair
-        let fresh = TableBatch(table: pair.table, source: pair.source, key: pair.key, limit: limit, names: names)
+        let fresh = makeBatch(pair)
         watches[index].batch = fresh
         Task { _ = await fresh.observe() }   // the baseline: only rows typed from now on count
     }
 
     private func tick() async {
-        guard !routine.isBusy, !isSpokenTo() else { return }
+        guard routine.canObserve, !isSpokenTo() else { return }
         guard source.isActive() else {
             // The person looked away (to read the pill, a message, Terminal). The offer stays:
             // a yes brings Numbers back to the front first, and the engine checks the exact
@@ -143,13 +149,13 @@ final class TableWatcher {
         lostFront = false
         let locate = source.locate
         let found = await Task.detached { locate() }.value
-        guard !Task.isCancelled, !routine.isBusy, !isSpokenTo() else { return }
+        guard !Task.isCancelled, routine.canObserve, !isSpokenTo() else { return }
         if found != place || (watches.isEmpty && !hasOpenTable && Date().timeIntervalSince(lastClassified) > 5) {
             await settle(on: found)
             return
         }
-        if let work = await known.recognise() {
-            guard !Task.isCancelled, !routine.isBusy else { return }
+        if !routine.hasRoutinePrompt, let work = await known.recognise() {
+            guard !Task.isCancelled, routine.canObserve, !routine.hasRoutinePrompt else { return }
             // An offer for other work makes room: the newest document decides.
             if let shown = routine.batch, shown !== work.batch, routine.stage == .review { routine.withdraw() }
             if let review = await work.batch.observe(), review.phase == .review {
@@ -165,16 +171,7 @@ final class TableWatcher {
                 onTold(false)
             }
         }
-        for watch in watches where routine.plan == nil {
-            if let review = await watch.batch.observe(), review.phase == .review {
-                guard !isOff(review) else {
-                    await watch.batch.stop(review.id)   // switched on later, it waits for the next typed row
-                    continue
-                }
-                Log.write("tables: review of \(review.preview.rows.count) row(s)")
-                routine.offer(review, from: watch.batch)
-            }
-        }
+        await observePairs()
         // The table changed under the review: the engine dropped it, so the pill drops it too.
         // A correction or a rule may have replaced the review while the engine answered: ask about the
         // one that is still on the pill, or a good offer would leave without a word.
@@ -211,10 +208,25 @@ final class TableWatcher {
         known.open(tables)
         hasOpenTable = !tables.isEmpty
         watches = chosen.prefix(Self.maxSources).map { pair in
-            Watch(pair: pair, batch: TableBatch(table: pair.table, source: pair.source, key: pair.key, limit: limit, names: names))
+            Watch(pair: pair, batch: makeBatch(pair))
         }
         Log.write("tables: \(found.tables.count) on the sheet, \(watches.count) source(s) to learn from")
-        for watch in watches { _ = await watch.batch.observe() }
+        // The baseline can itself be an offer when the person saved a routine.
+        await observePairs()
+    }
+
+    private func observePairs() async {
+        for watch in watches where routine.plan == nil {
+            guard !Task.isCancelled, routine.canObserve else { return }
+            if routine.hasRoutinePrompt, routine.batch !== watch.batch { continue }
+            guard let review = await watch.batch.observe(), review.phase == .review else { continue }
+            guard !Task.isCancelled, routine.canObserve, !isOff(review) else {
+                await watch.batch.stop(review.id)
+                continue
+            }
+            Log.write("tables: review of \(review.preview.rows.count) row(s)")
+            routine.offer(review, from: watch.batch)
+        }
     }
 }
 
