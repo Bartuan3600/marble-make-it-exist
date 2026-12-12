@@ -331,6 +331,10 @@ import Speech
                 self.lastCaptureFailure = .analyzerFailed
                 // Avoid repeating a failed analyzer session on the next bounded retry.
                 self.analyzerSetup = nil
+            } else if text.isEmpty {
+                Self.onDiagnostic?(.analyzerEndedEmpty, nil)
+            } else if !TranscriptCheck.accepts(sure) {
+                Self.onDiagnostic?(.analyzerUncertain, nil)
             }
             self.cancel()
             result(failureCode == nil && !text.isEmpty && TranscriptCheck.accepts(sure) ? text : nil)
@@ -369,6 +373,8 @@ import Speech
                 if let failureCode {
                     Self.onDiagnostic?(.recognizerFailed, failureCode)
                     self.lastCaptureFailure = .recognizerFailed
+                } else if value?.isEmpty != false {
+                    Self.onDiagnostic?(.recognizerEndedEmpty, nil)
                 }
                 self.cancel()
                 result(value)
