@@ -1,0 +1,43 @@
+# Team handoff: Etc. (Sat 12 Dec, ~10:45)
+
+Written by Kai's agent, approved by Kai. Read this first, then `desktop-native/README.md`.
+
+## The product in one line
+**Etc.** is a Mac app with a dog mascot, **Eti**. You do a task once by hand (e.g. log one invoice row in Numbers); Eti notices, asks "Same for the other 3?", fills the rest after your yes (key ⌃⏎ or voice), checks every row, and offers Undo. Marble track: Notice → Recall → Ask → Finish.
+
+## Who does what
+- **Kai** (+ his agent): UI/UX/design only, `desktop-native/Sources/Pip/**` (pill, dog, card, window, first start, look, wording).
+- **Maxi** (+ his agent): everything not UI: engine (`Sources/PipCore`), backend, voice recognition, tests, demo workbook, README, recording-Mac setup.
+- **Mert**: see "Mert's tasks" below.
+- Talk on GitHub issue #9. Posts under someone's name only with their OK.
+
+## Branches
+- `issue/119` (PR #133, draft): the native app. Pill, routine card, Numbers scene, voice UI, real-pill wiring to the Numbers engine. Main working branch for the app.
+- `issue/138` (PR #139): Maxi's rehearsal build: demo workbook `desktop-native/fixtures/Payables (sample).numbers`, recording setup in its README, Reminder checks. Will be merged into `issue/119`.
+- Never commit to `main`. One issue = one branch.
+
+## Run it
+```bash
+sh desktop-native/build.sh && open desktop-native/dist/Etc.app
+```
+Demos without real data: `--demo-routine=numbers,wait`, `--demo-voice=narrow,wait`, `--demo-table=yes`.
+
+## Status
+Works and is pushed:
+- Pill + Eti + card (white, honey buttons), keys ⌃⏎ yes, ⌃Esc no/stop, ⌃/ details, ⌃T talk.
+- Numbers engine: learns from one typed row, fills the rest, verifies each, Undo. Passed live on Kai's Mac (Numbers Creator Studio 16).
+- Real pill offers "Same for the other 3?" in live Numbers.
+
+In progress (Kai's agent, lands within the hour):
+- Main window as a story (headline, Notice → Recall → Ask → Finish strip, rows, Reminders), first-start screen with permissions and "Answer by voice?", routines with Pause, launch at login, app icon.
+- Real voice: live transcription, "yes" acts ~0.6 s after you stop talking (code done, not tested with a real mic).
+
+Open (Maxi): live rehearsal on the recording Mac, Mail → Reminder live, voice model download, engine details (#129 pause core, display names, undo of failed rows).
+
+## Mert's tasks (proposal, Mert please confirm on #9)
+1. **Film script + shot list** (2–3 min). Recording must start by **19:00**, freeze ~20:30, deadline **23:59**. Main scene: invoice rows in Numbers ("Same for the other 3?" → filled → checked → Undo). Supporting: voice answer, the window that tells the story. First 20 seconds must show the product, not slides. Say out loud what is a demo.
+2. **Submission pack**: judge-first README section, form answers, 3 likely judge questions with answers ("What is hard here?", "Why not a ChatGPT wrapper?", "Who pays?").
+3. **Rehearsal partner**: with Maxi's README, run the Numbers scene on the recording Mac once and write down what breaks.
+
+## Rules
+No secrets or `.env` in git. Only fictional data. Protected: `contracts/**`, `.env.example`, `scripts/**`. Small commits, PR with `Closes #<n>`.
