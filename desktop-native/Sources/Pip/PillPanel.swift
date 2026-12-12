@@ -1,0 +1,185 @@
+import AppKit
+import PipCore
+import SwiftUI
+
+/// A borderless panel that never becomes key or main: the person's app keeps the keyboard.
+final class PillPanel: NSPanel {
+    init() {
+        super.init(contentRect: CGRect(origin: .zero, size: PillMetrics.panelSize),
+                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        isFloatingPanel = true
+        level = .statusBar                       // set after isFloatingPanel, which resets the level; above windows and the Dock
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        hidesOnDeactivate = false
+        isMovable = false
+        isReleasedWhenClosed = false
+        ignoresMouseEvents = true                // click-through; opened only over the pill (see PillController)
+        animationBehavior = .none
+        isExcludedFromWindowsMenu = true
+        setAccessibilityTitle("Eti")
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+/// A click on the pill must work at once, although the panel is never the key window.
+final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// Shows and hides the pill panel, places it, and keeps it click-through outside the pill.
+@MainActor
+final class PillController {
+    let scene = PillScene()
+    private let panel = PillPanel()
+    private var mouseTimer: Timer?
+    private var showing = false
+    private var generation = 0
+    private var lastHover = false
+    var onHover: (Bool) -> Void = { _ in }
+
+    init() {
+        let host = FirstClickHostingView(rootView: PillRootView(scene: scene))
+        host.frame = CGRect(origin: .zero, size: PillMetrics.panelSize)
+        panel.contentView = host
+    }
+
+    /// Draw this look (nil: nothing on screen). `nod`: the dog nods once (on yes).
+    func show(_ face: PillLook?, nod: Bool) {
+        if let face {
+            scene.face = face
+            scene.dog = face.dog
+            if nod { scene.nods += 1 }
+            guard !showing else { return }
+            showing = true
+            let run = bringUp()
+            // Dog first, then the pill grows out of it (Motion.dc.html).
+            after(0.22, run) { [self] in scene.pillOpen = true }
+        } else {
+            guard showing else { return }
+            showing = false
+            generation += 1
+            scene.pillOpen = false               // the pill shrinks back, then the dog sinks
+            scene.dog = .leaving
+            after(0.25, generation) { [self] in scene.dogUp = false }
+            after(0.85, generation) { [self] in takeDown() }
+        }
+    }
+
+    /// Watching was turned on: the dog jumps up with a flip, looks, and goes down again.
+    func greet() {
+        guard !showing else { return }
+        scene.dog = .hello
+        let run = bringUp()
+        scene.saltos += 1
+        after(1.6, run) { [self] in scene.dogUp = false }
+        after(2.2, run) { [self] in takeDown() }
+    }
+
+    /// Watching was turned off: the dog shows itself with its ears down and sinks slowly.
+    func sayGoodbye() {
+        guard !showing else { return }
+        scene.dog = .asleep
+        let run = bringUp()
+        after(0.9, run) { [self] in
+            scene.slowSink = true
+            scene.dogUp = false
+        }
+        after(2.6, run) { [self] in takeDown() }
+    }
+
+    /// Puts the panel on screen and lets the dog rise. Returns the run that later steps belong to.
+    private func bringUp() -> Int {
+        generation += 1
+        let run = generation
+        scene.slowSink = false
+        place()
+        panel.orderFrontRegardless()             // shows without activating the app
+        startMouseTracking()
+        after(0, run) { [self] in scene.dogUp = true }
+        return run
+    }
+
+    private func takeDown() {
+        stopMouseTracking()
+        panel.orderOut(nil)                      // watching: nothing of Eti is on screen
+        scene.face = nil
+        scene.slowSink = false
+    }
+
+    /// Runs `step` later, unless something newer started in the meantime.
+    private func after(_ seconds: Double, _ run: Int, _ step: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            guard let self, run == self.generation else { return }
+            step()
+        }
+    }
+
+    var isOnScreen: Bool { panel.isVisible }
+
+    // MARK: Placement
+
+    /// On the bottom edge of the screen that holds the front app's window: on top of the Dock
+    /// area, or on the real edge when that window is full screen. The slot (centre, right or
+    /// left) is the first one that does not cover the control the person is typing in. It is
+    /// chosen once, when the pill appears, and stays for as long as the pill is visible.
+    private func place() {
+        let front = FrontApp.window()
+        guard let screen = front?.screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
+        let area = screen.visibleFrame            // excludes the Dock (bottom, left or right) and the menu bar
+        let bottom = front?.coversBottomEdge == true ? screen.frame.minY : area.minY
+        let slot = PillPlacement.pick(area: area, bottom: bottom, focus: FrontApp.focusedControlFrame(),
+                                      canReadFocus: FrontApp.canReadFocus)
+        let group = PillPlacement.groupRect(slot, area: area, bottom: bottom)
+        let size = PillMetrics.panelSize
+        // The slot is sized for a short pill. A long line or a card is wider, so the
+        // panel moves in far enough that nothing of it is cut off at the screen's edge.
+        let x = max(area.minX, min(group.minX - PillMetrics.dogLeft, area.maxX - size.width))
+        panel.setFrame(CGRect(x: x, y: bottom, width: size.width, height: size.height), display: true)
+        Log.write("pill slot \(slot.rawValue) frame \(Int(x)) \(Int(bottom)) \(Int(size.width)) \(Int(size.height))")
+    }
+
+    // MARK: Click-through and hover
+
+    /// The panel ignores the mouse except over the pill and the why card. A cheap poll, running
+    /// only while the pill is on screen, decides that and reports hover.
+    private func startMouseTracking() {
+        stopMouseTracking()
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.trackMouse() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        mouseTimer = timer
+    }
+
+    private func stopMouseTracking() {
+        mouseTimer?.invalidate()
+        mouseTimer = nil
+        panel.ignoresMouseEvents = true
+        if lastHover {
+            lastHover = false
+            onHover(false)
+        }
+    }
+
+    private func trackMouse() {
+        let mouse = NSEvent.mouseLocation
+        let inside = scene.pillOpen && [scene.pillFrame, scene.cardFrame].contains { frame in
+            guard !frame.isEmpty else { return false }
+            // SwiftUI frames have a top-left origin inside the panel.
+            let onScreen = CGRect(x: panel.frame.minX + frame.minX, y: panel.frame.maxY - frame.maxY,
+                                  width: frame.width, height: frame.height)
+            return onScreen.insetBy(dx: -3, dy: -3).contains(mouse)
+        }
+        if scene.face?.why == nil, scene.face?.card == nil { scene.cardFrame = .zero }
+        panel.ignoresMouseEvents = !(inside || scene.pressing)   // a held talk chip keeps the mouse until it lets go
+        if inside != lastHover {
+            lastHover = inside
+            onHover(inside)
+        }
+    }
+}

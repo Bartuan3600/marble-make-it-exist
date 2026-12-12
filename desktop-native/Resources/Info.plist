@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Etc.</string>
+	<key>CFBundleExecutable</key>
+	<string>Pip</string>
+	<key>CFBundleIconFile</key>
+	<string>Pip</string>
+	<key>CFBundleIdentifier</key>
+	<string>dev.pip.native</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Etc.</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>26.0</string>
+	<key>LSUIElement</key>
+	<false/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Etc. reads and fills the Numbers table you are working in, only after you say yes.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Etc. listens for a few seconds after Eti shows an offer, and while you hold the talk key, so you can answer by voice. The pill shows a wave whenever the microphone is on.</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>After you approve, Etc. saves one follow-up reminder, reads it back to check it, and removes it again if you choose Undo.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>After you approve, Etc. saves one follow-up reminder, reads it back to check it, and removes it again if you choose Undo.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Etc. turns what you say to Eti into text to understand yes, no, or a change. Your words are not saved.</string>
+</dict>
+</plist>

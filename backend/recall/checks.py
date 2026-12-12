@@ -19,7 +19,8 @@ from __future__ import annotations
 import re
 import string
 from datetime import date, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from decimal import Decimal
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from backend.recall import cards as cardlib
 from backend.recall.dates import (CLOSED_DAYS, find_all_dates, find_payment_date, is_workday, next_workday,
@@ -32,7 +33,12 @@ ACTIONS = ("save", "send")
 QUOTE_MAX = 160
 GENERIC_CASE_ID = r"\b[A-Z]{1,6}-\d{2,}\b"
 GREETING_RE = re.compile(r"^\s*(?:hi|hello|dear|hey|good (?:morning|afternoon))\s+([^,\n!:]{2,60})", re.I)
-MONEY_RE = re.compile(r"(?:€|eur\s*|\$|£)\s*(\d[\d,.]*\d|\d)|(\d[\d,.]*\d|\d)\s*(?:€|eur\b)", re.I)
+_UNIT = r"(?:[€$£]|EUR|USD|GBP)"
+_NUMBER = r"[-−]?\d+(?:[,.]\d+)*"
+# In "INV-209 €1,240" the symbol belongs to the number on its right.
+MONEY_RE = re.compile(rf"(?<![a-z])[-−]?({_UNIT})\s*({_NUMBER})|"
+                      rf"(?<![\w.,/-])({_NUMBER})\s*({_UNIT})(?![a-z]|\s*\d)", re.I)
+_CURRENCIES = {"€": "EUR", "$": "USD", "£": "GBP"}
 DATE_KEYS = ("date", "followup", "follow-up", "due")
 AMOUNT_KEYS = ("amount", "total", "sum")
 
@@ -54,23 +60,37 @@ def quote_of(text: str, needle: str) -> Optional[str]:
     if i < 0:
         return None
     q = sentence_around(text, i, i + len(needle))
-    if len(q) > QUOTE_MAX:  # keep it exact: a window of the text around the needle
+    if len(q) > QUOTE_MAX or needle.lower() not in q.lower():  # a decimal point can split an amount
         left = max(0, i - (QUOTE_MAX - len(needle)) // 2)
         q = text[left:left + QUOTE_MAX].strip()
     return q if q and q in text else None
 
 
-def money_values(text: str) -> List[float]:
+class Amount(NamedTuple):
+    value: Decimal
+    currency: str
+    label: str
+
+
+def _number(raw: str) -> Optional[Decimal]:
+    # Accept both 1,240.50 and 1.240,50. Never guess malformed grouping.
+    raw = raw.replace("−", "-")
+    if re.fullmatch(r"-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?", raw):
+        return Decimal(raw.replace(",", ""))
+    if re.fullmatch(r"-?(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{1,2})?", raw):
+        return Decimal(raw.replace(".", "").replace(",", "."))
+    return None
+
+
+def amounts(text: str) -> List[Amount]:
     out = []
-    for m in MONEY_RE.finditer(text or ""):
-        v = cardlib._to_number(m.group(1) or m.group(2))
-        if v is not None and v not in out:
-            out.append(v)
+    for m in MONEY_RE.finditer(text):
+        unit = (m[1] or m[4]).upper()
+        sign = "-" if m[1] and m[0][0] in "-−" else ""
+        value = _number(sign + (m[2] or m[3]))
+        if value is not None:
+            out.append(Amount(value, _CURRENCIES.get(unit, unit), m[0]))
     return out
-
-
-def money_label(v: float) -> str:
-    return f"€{v:,.2f}".replace(".00", "") if v != int(v) else f"€{int(v):,}"
 
 
 def parse_day(value: Any, today: date) -> Optional[date]:
@@ -120,10 +140,13 @@ class Ctx:
                 return k, v
         return None
 
-    def amount_values(self) -> List[float]:
-        out = [v for k, raw in self.values.items() if any(w in k.lower() for w in AMOUNT_KEYS)
-               for v in [cardlib._to_number(re.sub(r"[^\d,.]", "", raw))] if v is not None]
-        return out + [v for v in money_values(self.draft) if v not in out]
+    def amount_values(self) -> List[Amount]:
+        out = amounts(self.draft)
+        for key, raw in self.values.items():
+            if any(w in key.lower() for w in AMOUNT_KEYS):
+                number = _number(raw.strip())
+                out.extend([Amount(number, "", raw)] if number is not None else amounts(raw))
+        return out
 
     def case_quote(self, *needles: str) -> Optional[str]:
         for n in needles:
@@ -246,26 +269,28 @@ def check_date(c: Ctx) -> Optional[Dict[str, Any]]:
 
 
 def check_amount(c: Ctx) -> Optional[Dict[str, Any]]:
-    out = c.amount_values()
-    if not out:
+    return _compare_amounts(c, c.amount_values())
+
+
+def _compare_amounts(c: Ctx, outgoing: List[Amount]) -> Optional[Dict[str, Any]]:
+    if not outgoing:
         return None
-    fact = c.facts.values.get("amount") if c.card else None
-    screen = [float(fact)] if isinstance(fact, (int, float)) else money_values(c.text)
-    if len(screen) != 1:
-        return None  # no single amount on screen to compare with: stay quiet
+    fact = c.facts.values.get("amount")
+    span = c.facts.spans.get("amount")
+    screen = amounts(c.text)
+    if isinstance(fact, (int, float)):
+        # A structured amount can disambiguate a total from another nearby number.
+        value = Decimal(str(fact))
+        screen = [a for a in screen if a.value == value] or [Amount(value, "", str(fact))]
+    if len({(a.value, a.currency) for a in screen}) != 1:
+        return None
     want = screen[0]
-    for v in out:
-        if abs(v - want) > 0.005:
-            span = c.facts.spans.get("amount") if isinstance(fact, (int, float)) else None
-            quote = cardlib.quote_for(c.text, span) if span else c.case_quote(*_money_needles(c.text, want))
-            return _warn("amount_mismatch", f"This says {money_label(v)}, but the case shows {money_label(want)}.",
-                         quote, money_label(want))
+    for got in outgoing:
+        if got.value != want.value or (got.currency and want.currency and got.currency != want.currency):
+            quote = c.case_quote(want.label) or (cardlib.quote_for(c.text, span) if span else None)
+            return _warn("amount_mismatch", f"This says {got.label}, but the case shows {want.label}.",
+                         quote, want.label)
     return None
-
-
-def _money_needles(text: str, want: float) -> List[str]:
-    return [m.group(0) for m in MONEY_RE.finditer(text or "")
-            if cardlib._to_number(m.group(1) or m.group(2)) == want]
 
 
 def check_missing_piece(c: Ctx) -> Optional[Dict[str, Any]]:
@@ -281,10 +306,11 @@ def check_missing_piece(c: Ctx) -> Optional[Dict[str, Any]]:
     money = {f["name"] for f in c.card["facts"] if f["type"] == "money"}
     for n in sorted(names & money):
         v = c.facts.values.get(n)
-        if isinstance(v, (int, float)) and all(abs(x - v) > 0.005 for x in money_values(c.draft)):
+        if isinstance(v, (int, float)) and all(a.value != Decimal(str(v)) for a in amounts(c.draft)):
             span = c.facts.spans.get(n)
-            return _warn("missing_piece", f"The draft does not mention the amount {money_label(v)}.",
-                         cardlib.quote_for(c.text, span) if span else None, money_label(v))
+            label = next((a.label for a in amounts(c.text) if a.value == Decimal(str(v))), str(v))
+            return _warn("missing_piece", f"The draft does not mention the amount {label}.",
+                         cardlib.quote_for(c.text, span) if span else None, label)
     return None
 
 
@@ -301,6 +327,44 @@ def run_all(c: Ctx) -> List[Dict[str, Any]]:
         if w is not None:
             out.append(w)
     return out
+
+
+def reminder_conflict(case_id: str, text: str, due: str, today: date, *, changed: bool) -> Optional[Dict[str, str]]:
+    """Recheck a proposed save without a model, warning budget or dismissal history.
+
+    The feed only gets fixed reason codes and a possible replacement day. The
+    sentence, names, document IDs and arbitrary card strings stay in this process.
+    """
+    reply = cardlib.latest_reply(text)
+    if not reply.strip():
+        raise ValueError("No readable reply")
+    card = next(c for c in cardlib.load_cards()[0] if c["id"] == "invoice-follow-up")
+    pattern = card["where"]["case_id_pattern"]
+    ids = {m[0].casefold() for m in re.finditer(pattern, reply, re.I)}
+    if ids - {case_id.casefold()}:
+        return {"kind": "wrong_case"}
+    if changed and not ids:
+        return None  # The source check already refuses it. Don't attribute an unidentified message.
+    ctx = Ctx({"case_id": case_id, "visible_text": reply, "action_type": "schedule_followup",
+               "values": {"followup-date": due}}, card, today, [])
+    findings = run_all(ctx)
+    if findings and findings[0]["kind"] == "reply_rules_out":
+        paid = cardlib.option_by_id(card, "already_paid")
+        qualified = re.search(r"\?|\b(?:no|not|never|if|unless|whether|when|maybe)\b|n't\b",
+                              cardlib.normalize(reply), re.I)
+        if not qualified and paid and cardlib.check_option(paid, reply, ctx.facts).rule_ok:
+            return {"kind": "reply_rules_out", "reason": "payment_already_made"}
+        return {"kind": "reply_rules_out"}
+    # A date alone (e.g. "our meeting is Friday") cannot justify a replacement day.
+    option = _option_for(card, "schedule_followup")
+    if not option or not cardlib.check_option(option, reply, ctx.facts).rule_ok:
+        raise ValueError("No definite payment promise")
+    if not findings:
+        return None
+    if findings[0]["kind"] == "date_mismatch":
+        day = date.fromisoformat(findings[0]["suggestion"])
+        return {"kind": "date_mismatch", "suggestion": day.isoformat()}
+    raise ValueError("Unrecognized Reminder conflict")
 
 
 # --------------------------------------------------------- live pointer
@@ -324,12 +388,7 @@ def confirm_pointer(c: Ctx, raw: Any) -> Optional[Dict[str, Any]]:
             return _warn(kind, f"This is addressed to {quote}, but this case is {c.customer}.",
                          c.case_quote(c.customer), c.customer)
     elif kind == "amount_mismatch":
-        said, shown = money_values(quote), money_values(c.text)
-        odd = [v for v in said if v not in shown]
-        if odd and shown:
-            return _warn(kind, f"This says {money_label(odd[0])}, but the case shows "
-                               f"{' or '.join(money_label(v) for v in shown[:2])}.",
-                         c.case_quote(*_money_needles(c.text, shown[0])), money_label(shown[0]))
+        return _compare_amounts(c, amounts(quote))
     elif kind == "date_mismatch":
         said = {m.value for m in find_all_dates(quote, c.today)}
         shown = {m.value for m in find_all_dates(c.text, c.today)}

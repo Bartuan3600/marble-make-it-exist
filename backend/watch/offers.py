@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+from copy import deepcopy
+from pathlib import Path
 import json
 import re
 import subprocess
@@ -24,7 +26,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from collections import OrderedDict
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 OFFER_DECISIONS = ("offer", "ask_mid_run")
@@ -33,6 +35,8 @@ DEFAULT_MAX_PARKED = 5  # parked offers kept; the oldest goes first
 DEFAULT_NOTIFY_GAP_S = 60.0  # the same offer is not shown twice within this time
 MAX_WAIT_S = 30.0  # long-poll cap
 MAX_BODY = 4096
+MAX_NOTE = 280  # NoticeEvent.user_note
+NOTE_TIMEOUT_S = 20.0
 ACTIONS = {"accept": "accepted", "dismiss": "dismissed", "waveOff": "dismissed"}  # waveOff: Chrome receiver name
 OUTCOME_KIND = {"accepted": "accepted", "dismissed": "waved_off"}  # contracts OutcomeEvent.kind
 LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
@@ -70,6 +74,57 @@ def is_offer(result: Dict[str, object]) -> bool:
 # ---------------------------------------------------------------- offers: current + parked
 
 
+def _trace_sources() -> Dict[str, List[str]]:
+    """Only bundled, synthetic Marble examples cited by the same routine. No user metrics."""
+    backend = Path(__file__).resolve().parents[1]
+    fixtures = backend.parent / "docs" / "marble-reference" / "upstream" / "data"
+    sources = {}
+    for card in (backend / "recall" / "routines").glob("*.json"):
+        try:
+            routine = json.loads(card.read_text(encoding="utf-8"))
+            if routine.get("id") != card.stem:
+                continue
+            referenced = routine.get("learned_from") or []
+            for trace in sorted((fixtures / card.stem / "rollouts").glob("*.json")):
+                if trace.stem not in referenced:
+                    continue
+                sample = json.loads(trace.read_text(encoding="utf-8"))
+                if (sample.get("workflow_id") == card.stem and sample.get("rollout_id") == trace.stem
+                        and sample.get("provenance") == "synthetic" and sample.get("events")):
+                    sources.setdefault(card.stem, []).append(trace.stem)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    return sources
+
+
+_TRACE_SOURCES = _trace_sources()
+
+
+def _repeat_targets(result):
+    raw = result.get("repeat_targets")
+    if (result.get("action_type") != "none" or result.get("ghost_fields") or not result.get("proposal_id")
+            or not result.get("case_id") or not result.get("workflow_id") or not isinstance(raw, list)):
+        return []
+    if not isinstance(result["case_id"], str):
+        return []
+    seen = {result["case_id"]}
+    targets = []
+    for row in raw:
+        cid = row.get("case_id") if isinstance(row, dict) else None
+        if not isinstance(cid, str) or not re.fullmatch(r"[\w.-]{1,100}", cid) or cid in seen:
+            return []
+        seen.add(cid)
+        # Recall's public repeat label is the case ID. Never carry extra source text.
+        targets.append({"case_id": cid, "label": cid})
+    return targets
+
+
+class SourceReview(NamedTuple):
+    """Only the live source check can authorize. A warning can only explain refusal."""
+    matches: bool
+    warning: Optional[Dict[str, str]] = None
+
+
 class OfferBoard:
     """Offers the brain made, each bound to its window + case + content fingerprint.
 
@@ -101,6 +156,7 @@ class OfferBoard:
         self.current_id: Optional[str] = None
         self.closed = False
         self.approve_reminder = None
+        self._repeat_origin = None
         self.outcomes: List[Tuple[str, str, str]] = []  # (case_id, proposal_id, mode): ids only
         self._cond = threading.Condition()
 
@@ -126,12 +182,17 @@ class OfferBoard:
             self._drop(oid, "too_many_parked")
 
     # -- writes
-    def publish(self, result: Dict[str, object], app: str, title: str, content_fp: str, front: bool) -> str:
+    def publish(self, result: Dict[str, object], app: str, title: str, content_fp: str, front: bool,
+                verify: Optional[Callable[[dict], SourceReview]] = None, *, source=None, corrected: bool = False) -> str:
         """Store a brain offer for window (app, title) with this content. -> offer_id ('' if refused)."""
         if not is_offer(result):
             return ""
         case_id = str(result.get("case_id") or "")
+        workflow = str(result.get("workflow_id") or "")
         proposal = {
+            "workflow_id": workflow,
+            "action_type": str(result.get("action_type") or ""),
+            "learned_from": list(_TRACE_SOURCES.get(workflow, [])),
             "proposal_id": str(result.get("proposal_id") or ""),
             "case_id": case_id,
             "decision": str(result.get("decision")),
@@ -148,6 +209,14 @@ class OfferBoard:
             ][:4],
             # evidence_quote is left out on purpose: it quotes the window, which stays in the window.
         }
+        if proposal["kind"] == "repeat_offer":
+            targets = _repeat_targets(result)
+            if not targets:
+                return ""
+            proposal.update(repeat_targets=targets, remaining_count=len(targets))
+        count = result.get("verified_run_count")
+        if type(count) is int and count >= 0:
+            proposal["verified_run_count"] = count
         with self._cond:
             if self.closed:
                 return ""
@@ -163,9 +232,13 @@ class OfferBoard:
                 "case_id": case_id,
                 "window_key": (app, title),
                 "content_fp": content_fp,
+                "verify": verify,  # private window check, never included in the feed
                 "window": window_binding(app, title, content_fp),
                 "since_s": self.clock_s(),
                 "proposal": proposal,
+                "source": source,
+                "verified": front,
+                "corrected": corrected,
             }
             if front:
                 self.current_id = offer_id
@@ -180,12 +253,20 @@ class OfferBoard:
             off = self.offers.get(self.current_id) if self.current_id else None
             if off is None:
                 return None
-            if off["window_key"] == key and not typing:
+            if off["window_key"] == key and (not typing or "pending_until" in off):
+                # The key that submitted a correction must not make Stop unreachable.
                 return None
-            self.current_id = None
-            rev = self._bump()
             reason = "typing" if off["window_key"] == key else "left_window"
-        self.log(f"[feed] offer {off['offer_id']} parked ({reason}) rev={rev}")
+            if "pending_until" in off or (off["corrected"] and reason == "left_window"):
+                self._drop(off["offer_id"], reason)
+            else:
+                if reason == "typing":
+                    off["verified"] = False  # recheck after typing before allowing approval
+                self.current_id = None
+                rev = self._bump()
+                self.log(f"[feed] offer {off['offer_id']} parked ({reason}) rev={rev}")
+                return reason
+        self._cancel_stale(off)
         return reason
 
     def unpark(self, offer_id: str) -> bool:
@@ -193,6 +274,7 @@ class OfferBoard:
             if offer_id not in self.offers or self.current_id == offer_id or self.closed:
                 return False
             self.current_id = offer_id
+            self.offers[offer_id]["verified"] = True
             self.offers.move_to_end(offer_id)
             rev = self._bump()
         self.log(f"[feed] offer {offer_id} current again rev={rev}")
@@ -208,10 +290,11 @@ class OfferBoard:
 
     def _cancel_stale(self, offer: Optional[Dict[str, object]]) -> None:
         # Always drop the revision first. Never block feed reads on a loopback request.
-        if not offer or not self.cancel:
-            return
-        pid = offer["proposal"]["proposal_id"]
-        if pid:
+        if offer:
+            self.cancel_proposal(offer["proposal"]["proposal_id"])
+
+    def cancel_proposal(self, pid: str) -> None:
+        if pid and self.cancel:
             try:
                 self.cancel(pid)
             except Exception as exc:
@@ -245,13 +328,47 @@ class OfferBoard:
         """Drop offers older than max_age_s. -> how many."""
         now = self.clock_s()
         with self._cond:
-            old = [oid for oid, off in self.offers.items() if now - float(off["since_s"]) > self.max_age_s]
-            expired = [self._drop(oid, "max_age") for oid in old]
+            old = [oid for oid, off in self.offers.items() if now - float(off["since_s"]) > self.max_age_s
+                   or now >= off.get("pending_until", float("inf"))]
+            expired = [self._drop(oid, "expired") for oid in old]
         for offer in expired:
             self._cancel_stale(offer)
         return len(old)
 
-    def act(self, action: object, offer_id: object, revision: object) -> Tuple[int, Dict[str, object]]:
+    def reserve_note(self, offer_id: str, revision: int) -> Optional[Dict[str, object]]:
+        """One writer for this revision. Keep the original binding available for Stop."""
+        self.expire()
+        with self._cond:
+            off = self.offers.get(offer_id)
+            if (self.closed or not off or offer_id != self.current_id or off["revision"] != revision
+                    or not off["source"] or not off["verified"] or "pending_until" in off):
+                return None
+            off["pending_until"] = self.clock_s() + NOTE_TIMEOUT_S
+            self._bump()
+            return dict(off)
+
+    def pending(self, original: dict) -> bool:
+        with self._cond:
+            off = self.offers.get(original["offer_id"])
+            now = self.clock_s()
+            return bool(not self.closed and off and self.current_id == original["offer_id"]
+                        and off["revision"] == original["revision"] and now < off.get("pending_until", 0)
+                        and now - off["since_s"] <= self.max_age_s)
+
+    def replace_pending(self, original: dict, result: dict) -> bool:
+        """Compare and replace under the same lock as dismissal. No provisional parked result."""
+        with self._cond:
+            if not self.pending(original):
+                return False
+            return bool(self.publish(result, *original["window_key"], original["content_fp"], front=True,
+                                     source=original["source"], verify=original["verify"], corrected=True))
+
+    def _can_accept(self, off: dict) -> bool:
+        # A regular offer can still be answered from the parked list after its first verification.
+        return (off["verified"] and "pending_until" not in off and off["proposal"]["kind"] != "question"
+                and (not off["corrected"] or off["offer_id"] == self.current_id))
+
+    def act(self, action: object, offer_id: object, revision: object, verify=None) -> Tuple[int, Dict[str, object]]:
         """-> (http status, body). Only a live offer named by its exact offer_id + revision counts.
 
         200 here only claims the offer (it ends at once, so a second click is 409). The feed then
@@ -262,18 +379,62 @@ class OfferBoard:
         self.expire()  # A click can arrive between watcher ticks.
         with self._cond:
             off = self.offers.get(offer_id)
-            if off is None or off["revision"] != revision or self.closed:
-                live = self.revision
-                off = None
+            if (off is None or off["revision"] != revision or self.closed
+                    or (mode == "accepted" and not self._can_accept(off))):
+                return 409, {"error": "stale", "revision": self.revision}
+            proposal = off["proposal"]
+            feedback_only = proposal["action_type"] not in ("", "schedule_followup")
+            native = mode == "accepted" and self.approve_reminder is not None and not feedback_only
+            check = native or (mode == "accepted" and offer_id == self.current_id and off["source"] is not None)
+            if native and self.current_id != offer_id:
+                return 409, {"error": "stale", "revision": self.revision}
+
+        # Never wait for the Mac reader with the board locked. A tick, a dismissal
+        # or a second click can retire this offer while the read is in progress.
+        if check:
+            if native and off["verify"]:
+                review = off["verify"](off)
             else:
-                self._drop(offer_id, mode)
-                proposal = dict(off["proposal"])
-                live = self.revision
-        if off is None:
-            self.log(f"[feed] {action} {offer_id} rev={revision} refused: stale")
-            return 409, {"error": "stale", "revision": live}
-        return 200, {"ok": True, "revision": live, "mode": mode, "offer_id": offer_id,
-                     "case_id": proposal["case_id"], "proposal_id": proposal["proposal_id"]}
+                review = SourceReview(bool(not native and verify and verify(off)))
+            self.expire()
+            if not review.matches or review.warning:
+                retired = self.invalidate(offer_id, "source_changed")
+                response = {"error": "stale", "revision": self.revision}
+                if retired and review.warning:
+                    response["warning"] = review.warning
+                return 409, response
+        with self._cond:
+            if (self.offers.get(offer_id) is not off or (check and self.current_id != offer_id)
+                    or (mode == "accepted" and not self._can_accept(off))):
+                return 409, {"error": "stale", "revision": self.revision}
+            self._drop(offer_id, mode)
+            live = self.revision
+            self._repeat_origin = None
+            if mode == "accepted":
+                self._repeat_origin = live, offer_id, off["window_key"], off["content_fp"], proposal["workflow_id"]
+        claim = {"ok": True, "revision": live, "mode": mode, "offer_id": offer_id,
+                 "case_id": proposal["case_id"], "proposal_id": proposal["proposal_id"]}
+        if "pending_until" in off:
+            claim["stopped"] = True
+        if off["corrected"]:
+            claim["corrected"] = True
+        if feedback_only:
+            claim["feedback_only"] = True
+        if proposal["kind"] == "repeat_offer":
+            claim["advisory"] = True
+        return 200, claim
+
+    def follow_up(self, claim, result) -> bool:
+        """An outcome may return one new offer. Recheck its window before it becomes visible."""
+        with self._cond:
+            origin = self._repeat_origin
+            if (not origin or origin[:2] != (self.revision, claim.get("offer_id"))
+                    or claim.get("revision") != self.revision or claim.get("advisory")
+                    or result.get("kind") != "repeat_offer" or result.get("case_id") != claim.get("case_id")
+                    or result.get("workflow_id") != origin[4] or result.get("proposal_id") == claim.get("proposal_id")):
+                return False
+            self._repeat_origin = None
+            return bool(self.publish(result, *origin[2], origin[3], front=False))
 
     def close(self, reason: str = "quit") -> None:
         with self._cond:
@@ -295,15 +456,19 @@ class OfferBoard:
         for oid, off in self.offers.items():
             age = round(now - float(off["since_s"]), 1)
             if oid == self.current_id:
+                pending = "pending_until" in off
+                remaining = self.max_age_s - age
+                if pending:
+                    remaining = min(remaining, off["pending_until"] - now)
                 current = {
                     "offer_id": oid,
                     "revision": off["revision"],
                     "binding": off["binding"],
                     "window": off["window"],
                     "age_s": age,
-                    "expires_in_s": round(max(0.0, self.max_age_s - age), 1),
-                    "state": {"mode": "offer", "watching": True, "executes": False,
-                              "proposal": dict(off["proposal"])},
+                    "expires_in_s": round(max(0.0, remaining), 1),
+                    "state": {"mode": "pending" if pending else "offer", "watching": True, "executes": False,
+                              "proposal": None if pending else deepcopy(off["proposal"])},
                 }
             else:
                 p = off["proposal"]
@@ -396,7 +561,7 @@ def outcome_verdict(api_status: Optional[int], body: Dict[str, object],
 
 
 class OutcomePoster:
-    """POST /api/v1/outcome (contracts OutcomeEvent). -> HTTP status, or None if unreachable.
+    """POST /api/v1/outcome. Return the status, optionally paired with a repeat, or None if unreachable.
 
     The API answers 200 when it recorded the feedback and 409 when the proposal is no longer the
     session's live one (stale approval). A 404 (older API without the route) is tolerated."""
@@ -406,7 +571,7 @@ class OutcomePoster:
         self.timeout_s = timeout_s
         self.log = log
 
-    def __call__(self, session_id: str, case_id: str, proposal_id: str, mode: str) -> Optional[int]:
+    def __call__(self, session_id: str, case_id: str, proposal_id: str, mode: str):
         body = {"session_id": session_id, "case_id": case_id, "kind": OUTCOME_KIND.get(mode, mode)}
         if proposal_id:
             body["proposal_id"] = proposal_id
@@ -415,6 +580,14 @@ class OutcomePoster:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:  # noqa: S310 (loopback checked)
                 status = resp.status
+                if status == 200 and mode == "accepted":
+                    try:
+                        response = json.loads(resp.read(65536))
+                        follow = response.get("next_proposal") if isinstance(response, dict) else None
+                        if isinstance(follow, dict) and follow.get("kind") == "repeat_offer":
+                            return status, follow
+                    except (ValueError, OSError, http.client.HTTPException):
+                        pass  # The outcome succeeded. An unreadable follow-up grants nothing.
         except urllib.error.HTTPError as exc:
             status = exc.code
         except (OSError, ValueError) as exc:
@@ -467,7 +640,7 @@ Verdict = Optional[Tuple[int, Dict[str, object]]]
 
 
 def make_handler(board: OfferBoard, on_act: Callable[[int, Dict[str, object]], Verdict],
-                 log: Callable[[str], None] = print):
+                 log: Callable[[str], None] = print, *, on_note=None, verify=None):
     """on_act(200, claim) runs after the board accepted an answer (the offer has ended). It returns
     the final (status, body) for the caller (the API's verdict), or None to keep the board's 200."""
     class FeedHandler(BaseHTTPRequestHandler):
@@ -541,11 +714,27 @@ def make_handler(board: OfferBoard, on_act: Callable[[int, Dict[str, object]], V
             if not isinstance(body, dict):
                 self._send(400, {"error": "expected a JSON object"})
                 return
-            status, out = board.act(body.get("action"), body.get("offer_id"), body.get("revision"))
+            action, oid, rev = body.get("action"), body.get("offer_id"), body.get("revision")
+            if action == "note":
+                note = body.get("user_note")
+                if (not on_note or set(body) != {"action", "offer_id", "revision", "user_note"}
+                        or not isinstance(oid, str) or type(rev) is not int
+                        or not isinstance(note, str) or not note.strip() or len(note) > MAX_NOTE
+                        or re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", note)):
+                    self._send(400, {"error": "invalid_note"})
+                elif "?" in note or re.match(r"(?i)^why\b", note.strip()):
+                    self._send(400, {"error": "read_proposal_why"})
+                else:
+                    self._send(*on_note(oid, rev, note.strip()))
+                return
+            if "user_note" in body:
+                self._send(400, {"error": "unexpected_note"})
+                return
+            status, out = board.act(action, oid, rev, verify)
             if status == 200:
                 claim = out
                 try:
-                    if board.approve_reminder and claim["mode"] == "accepted":
+                    if board.approve_reminder and claim["mode"] == "accepted" and not claim.get("feedback_only"):
                         verdict = board.approve_reminder(claim, body["revision"])
                     else:
                         verdict = on_act(status, claim)
@@ -554,9 +743,9 @@ def make_handler(board: OfferBoard, on_act: Callable[[int, Dict[str, object]], V
                     verdict = (500, {"error": "internal", "revision": board.revision})
                 if verdict is not None:
                     status, out = verdict
-                if status == 200:
+                if status == 200 and not claim.get("stopped"):
                     board.record_outcome(str(claim["case_id"]), str(claim["proposal_id"]), str(claim["mode"]))
-                else:
+                elif status != 200:
                     log(f"[feed] {claim['mode']} {claim['offer_id']} refused by the API: HTTP {out.get('api_status', status)}")
             self._send(status, out)
 
@@ -573,9 +762,10 @@ class FeedServer:
     """Loopback-only HTTP feed. Port 0 picks a free port (see .port)."""
 
     def __init__(self, board: OfferBoard, port: int, on_act: Callable[[int, Dict[str, object]], Verdict] = lambda s, b: None,
-                 log: Callable[[str], None] = print):
+                 log: Callable[[str], None] = print, *, on_note=None, verify=None):
         self.board = board
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", int(port)), make_handler(board, on_act, log))
+        handler = make_handler(board, on_act, log, on_note=on_note, verify=verify)
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", int(port)), handler)
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
         self._thread = threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)

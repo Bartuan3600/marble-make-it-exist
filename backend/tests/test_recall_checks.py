@@ -228,6 +228,44 @@ class MistakeCatcherTests(Base):
         w = self.check(engine, **dict(CAUGHT[3][0], case_id="INV-205"))
         self.assertEqual((w["message"], w["suggestion"]), ("Sat 19 Dec is a weekend day.", "2026-12-21"))
 
+    def test_check_amount_preserves_currency_and_evidence(self) -> None:
+        for shown, outgoing, conflict in (
+            ("€1,240", "$1,240", True), ("€1,240", "1,240 USD", True),
+            ("£1,240", "EUR 1,240", True), ("USD 125.50", "GBP 125.50", True),
+            ("$1,240", "$1,300", True), ("£12", "£12.99", True),
+            ("EUR 1,240", "1,240 €", False), ("1,240 USD", "$1,240", False),
+            ("£1,240", "GBP 1240.00", False), ("€1.240,50", "€1,240.50", False),
+            ("−€12.62", "€12.62", True), ("€-12,62", "-12.62 EUR", False),
+        ):
+            for field in ("draft", "values"):
+                with self.subTest(shown=shown, outgoing=outgoing, field=field):
+                    source = f"Invoice INV-209 total {shown}. We will pay soon."
+                    args = dict(visible_text=source, case_id="INV-209", action="send")
+                    if field == "draft":
+                        args["draft_text"] = f"Following up about INV-209 for {outgoing}."
+                    else:
+                        args["values"] = {"amount": outgoing}
+                    result = self.check(self.engine(), **args)
+                    if conflict:
+                        self.assertIsNotNone(result)
+                        self.assertEqual(result["kind"], "amount_mismatch")
+                        self.assertIn(shown, result["evidence_quote"])
+                        self.assertEqual(result["suggestion"], shown)
+                    else:
+                        self.assertIsNone(result)
+
+    def test_invoice_numbers_and_dates_cannot_become_amounts(self):
+        for prefix in ("INV-209 ", "2026-12-11 ", "12 Dec 2026 "):
+            with self.subTest(prefix=prefix):
+                args = dict(visible_text=prefix + "€1,240.50", case_id="INV-209", action="save")
+                self.assertIsNone(self.check(self.engine(), values={"amount": "EUR 1.240,50"}, **args))
+                warning = self.check(self.engine(), values={"amount": "$1,240.50"}, **args)
+                self.assertEqual(warning["suggestion"], "€1,240.50")
+
+    def test_ambiguous_currency_does_not_guess_a_correction(self):
+        self.assertIsNone(self.check(self.engine(), case_id="INV-209", action="save",
+                                     visible_text="Total €1,240 or $1,240", values={"amount": "£1,240"}))
+
     def test_once_per_case_and_kind_and_dismissed_stays_away(self) -> None:
         engine = self.engine()
         self.setup_session(engine)

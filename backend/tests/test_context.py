@@ -5,7 +5,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from backend.recall.context import RecentContext
+from backend.recall.context import MAX_MARKS, RecentContext
 from backend.recall.diary import SessionDiary
 
 
@@ -67,6 +67,63 @@ class ContextTests(unittest.TestCase):
         self.put("b")
         self.assertIsNone(self.cache.get("s", "a"))
         self.assertEqual(self.cache.get("another", "a")["text"], "Order 12")
+
+    def test_invalidation_cannot_resurrect_a_superseded_screen_or_crop(self):
+        for flag in ("complete", "relevant", "allowed"):
+            with self.subTest(flag=flag):
+                self.now = 10
+                first = self.put(flag, "promise", captured=0, fragment=b"fictional pixels")
+                self.assertIsNotNone(first)
+                self.assertIsNotNone(self.put(flag, "cleared", captured=3))
+                self.assertIsNone(self.put(flag, "loading", captured=5, **{flag: False}))
+                for stamp in (0, 3, 5):
+                    self.assertIsNone(self.put(flag, "promise", captured=stamp, fragment=b"old"))
+                self.assertIsNone(self.cache.get("s", flag))
+                self.assertIsNone(self.cache.fragment("s", flag, first))
+                self.assertFalse(self.cache.retain("s", flag, first, "selection"))
+                self.assertIsNotNone(self.put(flag, "fresh", captured=6))
+                self.assertIsNone(self.put(flag, "stale", captured=4, complete=False))
+                self.assertEqual(self.cache.get("s", flag)["text"], "fresh")
+
+    def test_repeated_text_advances_order_without_extending_lifetime(self):
+        self.put(text="cleared")
+        self.now = 29
+        self.assertIsNone(self.put(text="cleared"))
+        self.assertIsNone(self.put(text="promise", captured=20))
+        self.now = 30
+        self.assertIsNone(self.cache.get("s", "a"))
+        self.assertIsNone(self.put(text="promise", captured=20))
+        self.assertIsNotNone(self.put(text="fresh"))
+
+    def test_invalidation_order_is_bounded_and_expires(self):
+        for i in range(MAX_MARKS + 2):
+            self.now = i / 100
+            self.assertIsNone(self.put(str(i), complete=False))
+        self.assertLessEqual(len(self.cache._seen), MAX_MARKS)
+        self.assertIsNone(self.put("0", captured=0))
+        self.assertFalse(self.cache._items)
+        self.now += 30.1
+        self.cache.expire()
+        self.assertFalse(self.cache._seen)
+        self.assertIsNotNone(self.put("0"))
+        self.cache.suspend("lock")
+        self.assertFalse(self.cache._seen)
+
+    def test_same_millisecond_replay_cannot_win_by_arriving_later(self):
+        diary = SessionDiary(":memory:")
+        diary.context = self.cache
+        try:
+            with patch("backend.recall.diary.time.time", return_value=100):
+                self.now = 10
+                self.assertIsNotNone(diary.remember_screen("s", "a", dict(text="promise", ts_ms=91000)))
+                diary.remember_screen("s", "a", dict(text="loading", ts_ms=95000, relevant=False))
+                self.now += .0004
+                self.assertIsNone(diary.remember_screen("s", "a", dict(text="old", ts_ms=95000)))
+                self.assertIsNone(diary.screen("s", "a"))
+                self.assertIsNotNone(diary.remember_screen("s", "b", dict(text="other", ts_ms=91000)))
+                self.assertIsNotNone(diary.remember_screen("s", "a", dict(text="new", ts_ms=95001)))
+        finally:
+            diary._conn.close()
 
     def test_synthetic_crop_and_lifecycle(self):
         for event in ("pause", "lock", "revoke"):

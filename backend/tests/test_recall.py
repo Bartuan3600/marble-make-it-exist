@@ -829,7 +829,7 @@ class DiaryAndLearningTests(unittest.TestCase):
         self.assertEqual((engine.last_meta["tier"], p["playbook_version"]), ("unsure", 2))
 
     def test_learning_that_makes_pip_quieter_applies_after_two_without_asking(self) -> None:
-        reply = "The money left our account on Monday."  # reads like a date promise to the rules
+        reply = "The transfer is booked for Monday."  # a previously scheduled transfer that the user now knows has cleared
         engine = self.engine()
         for cid in ("INV-401", "INV-402"):
             p = engine.evaluate_notice(self.ev(cid, reply))
@@ -1832,7 +1832,7 @@ class Recall3Tests(unittest.TestCase):
 
     def test_past_cases_block_a_bad_learned_rule(self) -> None:
         engine = self.engine()
-        reply = "The money left our account on Monday."
+        reply = "The transfer is booked for Monday."
         for cid in ("INV-391", "INV-392", "INV-393"):
             p = self.run_ev(engine, self.ev(cid, reply))
             engine.record_outcome("s1", cid, "accepted", proposal_id=p["proposal_id"])

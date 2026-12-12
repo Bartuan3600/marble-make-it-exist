@@ -42,7 +42,7 @@
     {
       "name": "payment_date",
       "type": "date",
-      "description": "The first concrete day named in the reply (e.g. 'Friday, 11 December', '18 Dec', 'Tuesday'). Code reads it, the model never does."
+      "description": "The day linked to the payment promise in the latest reply. Code resolves the calendar date."
     }
   ],
   "options": [
@@ -55,11 +55,11 @@
       "cues": {
         "any": [
           "already paid", "we paid", "we've paid", "we have paid", "have paid", "has been paid", "have been paid",
-          "was paid", "is paid", "paid this", "paid it", "paid that", "paid the invoice", "paid in full",
+          "was paid", "is paid", "re:(?<!be )\\bpaid (?:this|it|that|the invoice|in full)\\b",
           "payment was sent", "payment has been sent", "payment was made", "payment has been made",
           "payment went out", "sent the payment", "already sent the payment", "already transferred",
           "transferred the money", "settled this", "settled it", "already settled",
-          "payment cleared", "payment has cleared", "payment went through", "payment has gone through",
+          "payment cleared", "payment has cleared", "payment went through", "payment has gone through", "money left our account", "funds left our account",
           "payment has been received", "received our payment", "received the payment", "got our payment"
         ],
         "never_if": [
@@ -121,16 +121,31 @@
       "cues": {
         "facts": [{"fact": "payment_date", "is": "present"}],
         "any": [
-          "will pay", "we'll pay", "we pay", "pay on", "pay by", "pay this", "pay it", "payment", "paying",
-          "transfer", "settle", "goes out", "go out", "scheduled", "booked", "expect it", "remit", "wire",
-          "release the funds", "releases the funds", "funds", "the money", "pay you", "pays out"
+          "re:\\b(?:we|i|will|'ll)\\s+(?:also\\s+)?(?:pay|settle|wire|remit|transfer|clear the balance)\\b",
+          "re:\\b(?:send(?:ing)?(?: you)?|release|make|releasing|scheduled)\\s+(?:(?:the|our|your|invoice)\\s+)?(?:payment|transfer|funds|money|cheque|check)\\b",
+          "re:\\b(?:payment|transfer|funds)(?: to you)?\\s+(?:(?:is|are|has been|have been)\\s+)?(?:booked|scheduled|confirmed|released|going out|go(?:es)? out|will (?:go|reach|arrive|be sent|be made))\\b",
+          "re:\\b(?:we(?:'re| are)|i(?:'m| am)) paying\\b",
+          "re:\\b(?:payment|transfer|money|balance|funds|instalment)\\b(?: to you)? (?:will (?:be (?:paid|transferred|settled|cleared)|reach|arrive)|leaves|goes out|is going out)\\b",
+          "re:\\b(?:scheduled|booked|set up|confirm|confirmed) (?:the |our |a )?(?:bank )?(?:payment|transfer|wire)\\b",
+          "will be paid", "expect it"
         ],
-        "unclear_if": ["after next", "maybe", "might", "perhaps", "hopefully", "not sure", "try to", "if", "unless"],
         "never_if": [
           "we paid", "already paid", "has been paid", "was paid", "have paid",
           "payment cleared", "payment went through", "received our payment",
-          "will not pay", "won't pay", "will not be paying", "won't be paying", "not going to pay", "refuse to pay",
-          "cannot pay on", "can't pay on", "dispute", "disputed", "disputing"
+          "re:(?:\\bnot|n't)\\b(?!\\s+(?:yet\\s+)?paid\\b)",
+          "no payment", "no transfer", "no longer", "never", "cannot", "refuse", "dispute", "disputed", "disputing", "on hold",
+          "cancel", "cancelled", "canceled", "void", "voided", "postponed", "pending", "subject to", "provided", "re:(?<!even )\\bif\\b", "unless",
+          "re:\\bcall(?:ed|ing)? (?:it |that |this |the (?:payment|transfer) )?off\\b",
+          "re:\\b(?:will|would|must|'ll) (?:have to )?wait\\b",
+          "after next", "maybe", "might", "perhaps", "hopefully", "try to", "whether", "waiting for",
+          "hoping", "hope to", "was going to", "withdrawn", "retracted", "take that back", "on condition",
+          "re:\\b(?:payment|transfer|wire)\\s+(?:details|instructions|terms|reference|information|plan|review|meeting|proposal|request)\\b",
+          "re:\\b(?:pay|wire|transfer|remit)\\s+(?:us|me)\\b|\\b(?:pay|payment|wire|transfer|funds|money|remit)\\b[^.!?\\n]{0,60}\\b(?:to us|to me|into our account)\\b",
+          "re:\\b(?:other|different|another|separate)\\s+(?:order|invoice|account|bill)\\b",
+          "re:\\b(?:invoice|bill|balance)\\b[^.!?\\n]{0,60}\\b(?:is|remains) (?:still with|(?:still )?under review|awaiting)\\b",
+          "re:\\b(?:when|whether|before|(?:which|what) (?:day|date)) (?:we|i)(?:'ll| (?:can|will|decide))\\b",
+          "re:\\b(?:request|seek|await|need|require)(?:s|ing)? (?:authori[sz]ation|approval)\\b|\\byet to (?:confirm|approve|authori[sz]e)\\b",
+          "re:\\b(?:ignore|disregard|scratch) (?:that|this|my|our)\\b", "?"
         ]
       },
       "quote_from": "payment_date",
