@@ -28,8 +28,8 @@ public struct KnownProcess: Equatable, Identifiable, Sendable {
 
         /// "Statement No.:" and "statement no" are the same label.
         public static func plain(_ label: String) -> String {
-            label.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-                .map { $0.isLetter || $0.isNumber ? $0 : " " }.split(separator: " ").map(String.init).joined(separator: " ")
+            let folded = label.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            return folded.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
         }
     }
 
