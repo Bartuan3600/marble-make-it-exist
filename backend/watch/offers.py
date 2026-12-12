@@ -126,7 +126,8 @@ class OfferBoard:
             self._drop(oid, "too_many_parked")
 
     # -- writes
-    def publish(self, result: Dict[str, object], app: str, title: str, content_fp: str, front: bool) -> str:
+    def publish(self, result: Dict[str, object], app: str, title: str, content_fp: str, front: bool,
+                verify: Optional[Callable[[dict], bool]] = None) -> str:
         """Store a brain offer for window (app, title) with this content. -> offer_id ('' if refused)."""
         if not is_offer(result):
             return ""
@@ -163,6 +164,7 @@ class OfferBoard:
                 "case_id": case_id,
                 "window_key": (app, title),
                 "content_fp": content_fp,
+                "verify": verify,  # private window check, never included in the feed
                 "window": window_binding(app, title, content_fp),
                 "since_s": self.clock_s(),
                 "proposal": proposal,
@@ -263,15 +265,24 @@ class OfferBoard:
         with self._cond:
             off = self.offers.get(offer_id)
             if off is None or off["revision"] != revision or self.closed:
-                live = self.revision
-                off = None
-            else:
-                self._drop(offer_id, mode)
-                proposal = dict(off["proposal"])
-                live = self.revision
-        if off is None:
-            self.log(f"[feed] {action} {offer_id} rev={revision} refused: stale")
-            return 409, {"error": "stale", "revision": live}
+                return 409, {"error": "stale", "revision": self.revision}
+            native = mode == "accepted" and self.approve_reminder is not None
+            if native and self.current_id != offer_id:
+                return 409, {"error": "stale", "revision": self.revision}
+
+        # Never wait for the Mac reader with the board locked. A tick, a dismissal
+        # or a second click can retire this offer while the read is in progress.
+        if native:
+            if not off["verify"] or not off["verify"](off):
+                self.invalidate(offer_id, "source_changed")
+                return 409, {"error": "stale", "revision": self.revision}
+            self.expire()
+        with self._cond:
+            if self.offers.get(offer_id) is not off or (native and self.current_id != offer_id):
+                return 409, {"error": "stale", "revision": self.revision}
+            self._drop(offer_id, mode)
+            proposal = off["proposal"]
+            live = self.revision
         return 200, {"ok": True, "revision": live, "mode": mode, "offer_id": offer_id,
                      "case_id": proposal["case_id"], "proposal_id": proposal["proposal_id"]}
 

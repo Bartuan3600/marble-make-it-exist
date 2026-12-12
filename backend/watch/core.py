@@ -15,6 +15,7 @@ import time
 import urllib.request
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Callable, Deque, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
@@ -493,6 +494,7 @@ class Watcher:
         self._fp_at_notice: Optional[str] = None
         self._content: Optional[TextResult] = None  # read during this tick, reused by _notice
         self._posting = threading.Lock()
+        self._reader_lock = threading.RLock()  # ticks and feed approvals share the Mac reader
         self._last_reason: Optional[str] = None
         self._warned_no_shot = False
         self.board = board
@@ -520,12 +522,13 @@ class Watcher:
 
     def tick(self) -> Optional[Dict[str, object]]:
         start = time.perf_counter()
-        try:
-            return self._tick()
-        finally:
-            self._content = None
-            self.tick_count += 1
-            self.tick_costs_ms.append((time.perf_counter() - start) * 1000)
+        with self._reader_lock:
+            try:
+                return self._tick()
+            finally:
+                self._content = None
+                self.tick_count += 1
+                self.tick_costs_ms.append((time.perf_counter() - start) * 1000)
 
     def _read_content(self, window: WindowState) -> TextResult:
         if self._content is None:
@@ -551,8 +554,11 @@ class Watcher:
         case_id = ""
         if window and allowed:
             case_id = extract_case_id(window.title, self.regex) or fallback_case_id(window)
+
         def changed() -> bool:
-            return fingerprint(self._read_content(window).text, focus) != self._fp_at_notice
+            # Mail can finish loading after the first settled-input check. Retire the
+            # previous offer even when the cooldown suppresses the next notice.
+            return fingerprint(self._check_current(window).text, focus) != self._fp_at_notice
 
         verdict = self.detector.update(
             now, window, idle, allowed, case_id, self.waved_off, changed if window else None
@@ -565,6 +571,32 @@ class Watcher:
         return self._notice(window, idle, case_id, focus)
 
     # ------------------------------------------------------------ offers
+    def _check_current(self, window: WindowState) -> TextResult:
+        content = self._read_content(window)
+        if self.board is not None:
+            off = self.board.find(window.key)
+            if (off and off["offer_id"] == self.board.current_id
+                    and content_fingerprint(content.text) != off["content_fp"]):
+                self.board.invalidate(off["offer_id"], "content_changed")
+        return content
+
+    def _verify_reminder(self, source: WindowState, off: dict) -> bool:
+        """Check the original window and message at approval, never the tick cache."""
+        with self._reader_lock:
+            try:
+                if self.read_text is None or self.read_window() != (source, True):
+                    return False
+                content = self.read_text(source.pid, self.config.text_bounds)
+                if (content.stopped or not content.text.strip()
+                        or content_fingerprint(content.text) != off["content_fp"]):
+                    return False
+                focus = self.reader.focused(source.pid)
+                case = pick_case_id(source.title, focus, content.text, self.regex) or fallback_case_id(source)
+                return (case == off["case_id"] and case not in self.waved_off
+                        and self.read_window() == (source, True))
+            except Exception:
+                return False
+
     def _typing(self, key: Optional[Tuple[str, str]]) -> bool:
         """A key press in the last FLOOR_MS (which key is never read). Needs reader.key_idle_ms."""
         if key is None or self.read_keys is None:
@@ -579,10 +611,8 @@ class Watcher:
         back in a window with a parked offer (and not typing), check the content once: unchanged ->
         current again (no new model call); changed -> the offer ends.
 
-        While an offer is current, its window is re-read once after each new input has settled
-        (idle >= floor): a click can show another case in the same window and title. Changed ->
-        the offer ends at once (its revision is refused), independent of the notice cooldown and
-        without a notice; the detector decides on its own when a new notice may go out."""
+        Check once when input settles. The detector also checks the offer when it reads
+        again at the pause threshold, even if a new notice is still on cooldown."""
         key = window.key if window is not None else None
         typing = self._typing(key)
         if self.board is None:
@@ -599,10 +629,7 @@ class Watcher:
             if idle < self.detector.floor_ms or (seen is not None and last_input_ms <= seen + INPUT_JITTER_MS):
                 return
             self._offer_input_ms = last_input_ms
-            off = self.board.find(key)
-            if off is not None and off["offer_id"] == current and \
-                    content_fingerprint(self._read_content(window).text) != off["content_fp"]:
-                self.board.invalidate(current, "content_changed")
+            self._check_current(window)
             return
         if self._checked == key:
             return
@@ -616,7 +643,8 @@ class Watcher:
         else:
             self.board.invalidate(str(off["offer_id"]), "content_changed")
 
-    def _on_result(self, event: Dict[str, object], result: Dict[str, object], seq: int, content_fp: str) -> None:
+    def _on_result(self, event: Dict[str, object], result: Dict[str, object], seq: int, content_fp: str,
+                   source: Optional[WindowState] = None) -> None:
         if result.get("decision") not in ("offer", "ask_mid_run") or not result.get("pill_text"):
             return  # held back / silent: nothing on screen
         key = (str(event.get("app") or ""), str(event.get("window_title") or ""))
@@ -626,7 +654,8 @@ class Watcher:
         if self.board is not None:
             # Published parked: the next tick re-reads the window once and shows the offer only if
             # its window is in front with the same content as at the notice.
-            if not self.board.publish(result, key[0], key[1], content_fp, front=False):
+            verify = partial(self._verify_reminder, source) if source else None
+            if not self.board.publish(result, key[0], key[1], content_fp, front=False, verify=verify):
                 return
             self._checked = None
         if self.notifier is not None:  # once per offer; un-parking never notifies again
@@ -709,7 +738,7 @@ class Watcher:
         if self.poster is None:
             self.log("[dry-run] " + describe_event(event))
             return event
-        args = (event, seq, content_fp)
+        args = (event, seq, content_fp, None if content.stopped else window)
         if self.async_post:
             if not self._posting.acquire(blocking=False):
                 self.log("[watch] previous notice still in flight; skipped")
@@ -728,7 +757,8 @@ class Watcher:
         if self.board is not None and self.board.retire_all("superseded") and self.config.verbose:
             self.log("[watch] earlier offers ended: a newer notice replaces them at the API")
 
-    def _post(self, event: Dict[str, object], seq: int, content_fp: str, release: bool) -> None:
+    def _post(self, event: Dict[str, object], seq: int, content_fp: str,
+              source: Optional[WindowState], release: bool) -> None:
         try:
             try:
                 result = self.poster(event)
@@ -737,7 +767,7 @@ class Watcher:
                 return
             self.log(describe_decision(str(event["case_id"]), result))
             if isinstance(result, dict):
-                self._on_result(event, result, seq, content_fp)
+                self._on_result(event, result, seq, content_fp, source)
         finally:
             if release:
                 self._posting.release()
