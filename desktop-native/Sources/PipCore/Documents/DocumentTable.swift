@@ -25,9 +25,12 @@ protocol DocumentCodec: Sendable {
     func removeLast(table: Int, in data: Data) throws -> Data
     /// `set` can write any row number, creating it when needed (worksheets). Then `append` is not used.
     var sparse: Bool { get }
+    /// False when a write would lose content this codec cannot carry over. Then the file is only a source.
+    func canWrite(_ data: Data) -> Bool
 }
 
 extension DocumentCodec {
+    func canWrite(_ data: Data) -> Bool { true }
     var sparse: Bool { false }
 }
 
@@ -49,8 +52,10 @@ public struct FileTable: TableWriter {
     let codec: any DocumentCodec
     public let sheet: String
     public let table: String
-    /// Physical rows when the adapter was made. Blank rows this adapter appends past them are removed again.
+    /// Physical rows when the adapter was made. Reads are padded to at least this many plus `slots`.
     let keep: Int
+    /// Rows this adapter appended. Only these are removed again when they end up blank (Undo).
+    let added = AddedRows()
     /// Empty slots offered below the table, so a file without empty rows can still take new rows.
     let slots: Int
     public let isWritable: Bool
@@ -65,11 +70,11 @@ public struct FileTable: TableWriter {
         self.codec = codec
         self.sheet = sheet
         self.table = table
-        self.isWritable = writable
-        let (_, found, _) = try Self.load(self.url, codec: codec, sheet: sheet, table: table)
+        let (data, found, _) = try Self.load(self.url, codec: codec, sheet: sheet, table: table)
+        isWritable = writable && codec.canWrite(data)
         keep = found.rows.count
         completesRows = found.completes
-        self.slots = writable && !found.completes ? slots : 0
+        self.slots = isWritable && !found.completes ? slots : 0
     }
 
     private static func load(_ url: URL, codec: any DocumentCodec, sheet: String, table: String)
@@ -117,6 +122,7 @@ public struct FileTable: TableWriter {
         guard !openElsewhere() else { throw DocumentFailure.openElsewhere }
         let (original, found, index) = try Self.load(url, codec: codec, sheet: sheet, table: table)
         guard state(found) == expected else { throw DocumentFailure.changed }
+        guard codec.canWrite(original) else { throw DocumentFailure.unsupported }
         var data = original
 
         let target = row - 2
@@ -127,20 +133,41 @@ public struct FileTable: TableWriter {
             for _ in found.rows.count..<target { data = try codec.append(blank, table: index, in: data) }
             data = try codec.append(values, table: index, in: data)
         }
-        // Drop blank rows this adapter added at the end, so Undo leaves the file as it was.
+        // Rows that exist now and did not before are ours. Drop the blank ones we added at the end,
+        // so Undo leaves the file as it was, even when the person removed rows since the adapter was made.
+        var ours = added.rows
+        var count = try codec.tables(in: data)[safe: index]?.rows.count ?? -1
+        guard count >= 0 else { throw DocumentFailure.changed }
+        if count > found.rows.count { ours.formUnion(found.rows.count..<count) }
         while true {
-            let tables = try codec.tables(in: data)
-            guard tables.indices.contains(index) else { throw DocumentFailure.changed }
-            let t = tables[index]
-            guard t.rows.count > keep, t.rows.last == blank else { break }
+            guard let t = try codec.tables(in: data)[safe: index] else { throw DocumentFailure.changed }
+            count = t.rows.count
+            guard count > 0, ours.contains(count - 1), t.rows.last == blank else { break }
             data = try codec.removeLast(table: index, in: data)
+            ours.remove(count - 1)
         }
+        ours = ours.filter { $0 < count }
         // Last check right before the write: the bytes on disk are still the ones we read.
         guard (try? Data(contentsOf: url, options: .uncached)) == original, !openElsewhere() else {
             throw DocumentFailure.changed
         }
         do { try data.write(to: url, options: .atomic) } catch { throw DocumentFailure.changed }
+        added.rows = ours
     }
+}
+
+/// The row numbers one adapter appended, shared by its copies.
+final class AddedRows: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = Set<Int>()
+    var rows: Set<Int> {
+        get { lock.lock(); defer { lock.unlock() }; return value }
+        set { lock.lock(); value = newValue; lock.unlock() }
+    }
+}
+
+extension Array {
+    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }
 
 /// What a person can name, and how its tables are found.
@@ -210,7 +237,8 @@ public enum DocumentFiles {
         }
     }
 
-    static func split(_ spec: String) -> (URL, String?) {
+    /// A path with an optional `#name` at the end. The last `#` counts, so file names may contain `#`.
+    public static func split(_ spec: String) -> (URL, String?) {
         if let hash = spec.lastIndex(of: "#"), kind(of: URL(fileURLWithPath: String(spec[..<hash]))) != nil {
             return (URL(fileURLWithPath: String(spec[..<hash])), String(spec[spec.index(after: hash)...]))
         }

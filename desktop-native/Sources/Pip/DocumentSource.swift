@@ -18,9 +18,8 @@ enum DocumentSource {
 
         /// "Payment log.xlsx · Log" for the menu.
         var name: String {
-            let parts = target.split(separator: "#", maxSplits: 1).map(String.init)
-            let file = URL(fileURLWithPath: parts[0]).lastPathComponent
-            return parts.count > 1 ? file + " · " + parts[1] : file
+            let (url, table) = DocumentFiles.split(target)
+            return table.map { url.lastPathComponent + " · " + $0 } ?? url.lastPathComponent
         }
     }
 
@@ -50,7 +49,7 @@ enum DocumentSource {
     static func make(arguments: [String]) -> TableSource? { current(arguments).map(make) }
 
     static func make(_ spec: Spec) -> TableSource {
-        let path = String(spec.target.split(separator: "#", maxSplits: 1).first ?? "")
+        let path = DocumentFiles.split(spec.target).0.path
         // A stable place: the watcher picks the pairs once and then only forwards changes to the engine.
         // It changes only when the destination file appears or disappears.
         let place = TablePlace(path: path, sheet: "files", tables: spec.sources)

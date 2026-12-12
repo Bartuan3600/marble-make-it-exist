@@ -123,8 +123,13 @@ struct WordCodec: DocumentCodec {
         let x = l.x
         let cells = x.children(l.rows[row + 1], named: "w:tc")
         var edits: [(range: Range<Int>, with: [UInt8])] = []
-        for (tc, v) in zip(cells, values) {
-            guard !x.nodes[tc].selfClosing else { throw DocumentFailure.unsupported }
+        for (column, (tc, v)) in zip(cells, values).enumerated() {
+            // Unchanged cells stay as they are. A changed cell must hold one paragraph of plain text,
+            // so nothing else in it (pictures, checkboxes, fields, more paragraphs) is lost, also on Undo.
+            if l.grid.rows[safe: row]?[safe: column] == v { continue }
+            let paragraphs = x.children(tc, named: "w:p")
+            guard !x.nodes[tc].selfClosing, paragraphs.count <= 1,
+                  paragraphs.allSatisfy({ paragraphText($0, x) != nil }) else { throw DocumentFailure.unsupported }
             edits.append((x.nodes[tc].openEnd..<x.nodes[tc].closeStart, try content(of: tc, x, value: v, newElement: false, keepStyle: true)))
         }
         try l.zip.write(l.path, splice(x.bytes, edits))

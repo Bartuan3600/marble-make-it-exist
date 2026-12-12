@@ -25,7 +25,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
     swift build
     swift test
     swiftc -swift-version 6 -strict-concurrency=complete -warnings-as-errors -parse-as-library \
-        Sources/PipCore/TableTransfer.swift Tests/TransferCheck.swift -o .build/TransferCheck
+        Sources/PipCore/TableTransfer.swift Sources/PipCore/TableMemory.swift Tests/TransferCheck.swift -o .build/TransferCheck
     .build/TransferCheck
 else
     echo "Mail replay passed with simulated windows and receipts. Swift build and tests require macOS."
