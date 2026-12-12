@@ -167,4 +167,39 @@ final class SavedRoutineTests: XCTestCase {
         XCTAssertEqual(done?.skippedSummary, draft.skippedSummary)
         XCTAssertEqual(log.state.rows, [invoices[0], invoices[2], blank, blank])
     }
+
+    func testFreshInvoicesUseSavedKeyAndOnlyOfferMissingRows() async throws {
+        let book = SavedRoutineBook(url: nil)
+        let log = table("Log", [invoices[0], blank, blank, blank, blank, blank])
+        let first = batch(book, log)
+        let offer = await first.prepare()
+        let done = await first.approve(try XCTUnwrap(offer).id)
+        XCTAssertTrue(book.save(try XCTUnwrap(done?.candidate), name: "Weekly invoices"))
+        let source = table("Invoices", invoices + [["INV-005", "Acme", "€3"], ["INV-006", "Rowan", "€4"]])
+        // The watcher's leftmost unique column can change between weeks.
+        let explicit = TableBatch(table: log, source: source, key: "Vendor", savedRoutines: book, today: { "later" })
+        let wrong = await explicit.observe()
+        XCTAssertNil(wrong)
+        let auto = TableBatch(table: log, source: source, key: "Vendor", savedRoutines: book,
+                              discoverSavedKey: true, today: { "later" })
+        let next = await auto.observe()
+        let shown = try XCTUnwrap(next)
+        XCTAssertEqual(shown.preview.key, "Invoice")
+        XCTAssertEqual(shown.preview.rows.map(\.caseID), ["INV-005", "INV-006"])
+        let sentence = "Never copy invoices from Acme"
+        XCTAssertTrue(SavedRoutineBook.isActionable(sentence))
+        XCTAssertTrue(SavedRoutineBook.isActionable("Never include invoices over €100"))
+        XCTAssertFalse(SavedRoutineBook.isActionable("Never skip Acme"))
+        let draft = await auto.previewRule(sentence, for: shown.id)
+        let proposal = try XCTUnwrap(draft)
+        XCTAssertEqual(proposal.skippedSummary, "1 skipped · Acme")
+        XCTAssertTrue(book.confirm(sentence, scope: .routine, for: proposal))
+        let narrowed = await auto.applyLimit(proposal.id)
+        XCTAssertEqual(narrowed?.preview.rows.map(\.caseID), ["INV-006"])
+        XCTAssertEqual(book.all.first?.rules, [sentence])
+        source.state.rows[5][2] = "€12"
+        let stale = await auto.approve(try XCTUnwrap(narrowed).id)
+        XCTAssertEqual(stale?.preview.verifiedCount, 0)
+        XCTAssertEqual(log.state.rows[4], blank)
+    }
 }

@@ -676,12 +676,13 @@ public actor TableBatch {
         var bound = limit()
         var exclusions = names()
         for rule in (matched?.rules ?? []) + [text].compactMap({ $0 }) {
-            if let amount = AmountLimit(phrase: rule) {
+            let exclusion = SavedRoutineBook.exclusion(rule)
+            if let amount = exclusion.limit {
                 if let old = bound {
                     if let a = old.unit, let b = amount.unit, a != b { return nil }
                     bound = AmountLimit(unit: old.unit ?? amount.unit, value: min(old.value, amount.value))
                 } else { bound = amount }
-            } else if let name = OwnRule.name(in: rule) {
+            } else if let name = exclusion.name {
                 exclusions.append(name)
             }
         }

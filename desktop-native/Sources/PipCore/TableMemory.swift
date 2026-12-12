@@ -569,9 +569,19 @@ public final class SavedRoutineBook: @unchecked Sendable {
         }
     }
 
+    /// Reuse the two deterministic exclusions. Preserve the person's exact sentence in storage.
+    /// In particular, "never skip ..." is not an exclusion and stays a note.
+    static func exclusion(_ text: String) -> (limit: AmountLimit?, name: String?) {
+        let phrase = clean(text).replacingOccurrences(
+            of: #"^(?:never (?:include|copy|add)|always exclude) "#,
+            with: "skip ", options: [.regularExpression, .caseInsensitive])
+        if let amount = AmountLimit(phrase: phrase) { return (amount, nil) }
+        return (nil, OwnRule.name(in: phrase))
+    }
+
     public static func isActionable(_ text: String) -> Bool {
-        let text = clean(text)
-        return OwnRule.name(in: text) != nil || AmountLimit(phrase: text) != nil
+        let rule = exclusion(text)
+        return rule.name != nil || rule.limit != nil
     }
 
     /// The caller invokes this only on a second Yes, never at transcription time.
