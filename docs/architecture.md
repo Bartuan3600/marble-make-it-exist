@@ -76,8 +76,8 @@ fits it. It cannot tell a payment date from another date, such as a meeting.
 
 Nothing, until you add your own key in Settings and turn on **Ask OpenAI when unsure**.
 
-- **For a mail:** Eti reads up to 4,000 characters of the matched window and cuts them to the latest reply. That text goes
-  out with the case ID, the window's case title and the dates and amounts code read from it. If the cut fails to find
+- **For a mail:** Eti reads up to 4,000 characters of the matched window and cuts them to the latest reply: text
+  marked with `>`, "On … wrote:", "Am … schrieb …:" or an Outlook header block is left out. That text goes out with the case ID, the window's case title and the dates and amounts code read from it. If the cut fails to find
   where the reply ends, older text can be in it.
 - **For a change to a table or a replay:** what you said and the rows under review, or the app, the window title and the
   names of its controls. [policy.py](../backend/llm/policy.py) lists it per job.
@@ -87,8 +87,12 @@ Nothing, until you add your own key in Settings and turn on **Ask OpenAI when un
 - **Storage at OpenAI:** requests to the Responses API set `store: false`. The Decisions API, which reads unclear mails,
   gets no such setting from us. OpenAI may keep abuse logs for both.
 - **The key** is in the Keychain. While the app runs it is also an environment variable of one child process, the local
-  API. Programs running as the same user can read it there, and can call that API on loopback. This limits exposure
-  and is not a sandbox. The watcher and the replay helper ask the API and never get the key.
+  API. Programs running as the same user can read it there. This limits exposure and is not a sandbox. The watcher and the replay helper ask the API and never get the key.
+- **On this Mac:** Eti's helpers talk over 127.0.0.1, never through a proxy. The app makes a new token at each launch, and the
+  local API and the offer feed refuse requests without it. Only the health check is open. The model is switched in
+  Settings, not over HTTP.
+- **Your drafts:** Eti does not read ahead while the cursor is in a text field. An offer check after a pause can still
+  include text you are writing in that window.
 - **Reused answers:** a successful answer for the same mail text is reused for ten minutes, then asked again.
 - **The call log** keeps job, model, time, tokens and outcome, no text. It stays in the local API's memory. The app exports no
   model calls to Langfuse. The evaluation in [when-to-speak.md](langfuse-reference/when-to-speak.md) does that separately.
