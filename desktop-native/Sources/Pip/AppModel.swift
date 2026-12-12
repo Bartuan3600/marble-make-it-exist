@@ -811,7 +811,14 @@ final class AppModel {
         Permissions.open(pane: pane)
     }
 
-    /// The newest thing Undo can still take back (for the menu-bar menu).
+    /// The first lines of the menu-bar menu.
+    var menuStatus: MenuStatus {
+        MenuStatus(welcomed: welcomed, watching: watching, numbersOn: !tableFillPaused,
+                   numbersDenied: access.numbers == .denied, mailOn: !remindersPaused,
+                   apps: watchedApps, backend: backend)
+    }
+
+    /// The newest reminder Undo can still take back (for the menu-bar menu).
     var lastUndoable: Receipt? { receipts.first(where: \.canUndo) }
 
     /// Undo from History or the menu-bar menu: the same rules as the pill's Undo.

@@ -15,18 +15,19 @@ enum DogImage {
 
     /// The dog's outline with eyes and nose cut out. A template image, so macOS tints it for
     /// light and dark menu bars.
-    static func menuBarGlyph() -> NSImage {
+    /// `dimmed`: Eti is paused and sees nothing.
+    static func menuBarGlyph(dimmed: Bool = false) -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { rect in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             let box = CGRect(x: -1, y: 0.5, width: 20, height: 20)   // the chin is cut off, as on screen
             context.addPath(DogPart(kind: .outline).path(in: box).cgPath)
             context.addPath(eyesAndNose(in: box))
-            context.setFillColor(NSColor.black.cgColor)
+            context.setFillColor(NSColor.black.withAlphaComponent(dimmed ? 0.4 : 1).cgColor)
             context.fillPath(using: .evenOdd)
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = "Etc."
+        image.accessibilityDescription = dimmed ? "Etc., paused" : "Etc."
         return image
     }
 

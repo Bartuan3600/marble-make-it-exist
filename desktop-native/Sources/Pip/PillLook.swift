@@ -291,7 +291,7 @@ enum TalkEvent: Equatable {
     case cancel
 }
 
-/// "Listen after offers" in Settings and in the menu-bar menu. Off: the microphone is never
+/// "Listen after offers" in Settings. Off: the microphone is never
 /// opened and the pill has no mic chip (`micAvailable` false). UI only for now: the demo reads it.
 enum VoiceSetting {
     static let listenAfterOffersKey = "listenAfterOffers"

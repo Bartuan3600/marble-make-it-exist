@@ -228,7 +228,7 @@ struct PillLabel: View {
                     .transition(.opacity)
             }
             line
-            // No visible "Demo" tag (Kai, 12 Dec): demo runs are named in the menu and the pitch instead.
+            // No visible "Demo" tag (Kai, 12 Dec): demo runs are named in the window and the pitch instead.
             switch face.accessory {
             case .none:
                 Color.clear.frame(width: 2, height: 1)
