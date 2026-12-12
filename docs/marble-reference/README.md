@@ -37,8 +37,6 @@ Marble's own product uses [Electron](https://www.electronjs.org/docs/latest) for
 | File | Contents |
 |---|---|
 | [event-and-judging.md](event-and-judging.md) | **Deadlines, judging criteria (timing, trust, depth, fit), deliverables (demo video, code + README, pitch deck), Marble's reference demo and pitch context.** |
-| [marble-qa-2026-12-12.md](marble-qa-2026-12-12.md) | **What Marble told us in person on Saturday: recognition and handover matter most, execution is "solved". With our gaps and a proposal.** [Transcript](marble-qa-2026-12-12-transcript.md), team only. |
-| [build-list-2026-12-12.md](build-list-2026-12-12.md) | **What to build next, biggest gap first, with the demo case and times. Proposal.** |
 | [marble-brief-slides.pdf](marble-brief-slides.pdf) | Marble's kickoff slides (11 pages). |
 | [starters.md](starters.md) | Both upstream starters compared: Playwright browser starter vs. Cua + OpenAI Agents SDK + Docker (4.7 GB image), replay vs. `--live`, exact setup commands, prerequisites. Choice stays **TBD**. |
 | [datasets-and-traces.md](datasets-and-traces.md) | Public datasets (WONDERBREAD, GUIOpsBench, SOP-Bench, PSAI, A11y-CUA) with URLs, plus the exact schema of the synthetic traces/workflows in the repo and the practice apps. |
