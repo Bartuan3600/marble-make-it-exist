@@ -148,8 +148,10 @@ final class VoiceRoutineTests: XCTestCase {
         controller.canListen = { false }
         controller.offer(review, from: batch)
         XCTAssertNil(voice.reply)
+        XCTAssertFalse(controller.input?.canResumeListening() ?? true)
         controller.canListen = { true }
         controller.returnedToVoiceWindow()
+        XCTAssertTrue(controller.input?.canResumeListening() == true)
         let staleYes = try XCTUnwrap(voice.reply)
         controller.leftVoiceWindow()
         XCTAssertNil(voice.reply)
@@ -163,6 +165,7 @@ final class VoiceRoutineTests: XCTestCase {
         let staleSave = try XCTUnwrap(voice.reply)
         controller.leftVoiceWindow()
         XCTAssertNil(voice.reply)
+        XCTAssertFalse(controller.input?.canResumeListening() ?? true)
         staleSave("Save as repeat invoices")
         XCTAssertTrue(book.all.isEmpty)
         controller.undo()

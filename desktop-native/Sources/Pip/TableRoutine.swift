@@ -119,6 +119,10 @@ final class TableRoutine {
     /// key's path (`accept`) for the review it was said to; a plain no is the wave-off key.
     var input: OfferInput? {
         didSet {
+            input?.canResumeListening = { [weak self] in
+                guard let self else { return false }
+                return self.watchingVoiceWindow && !self.windowLeft && !self.dismissing && self.canListen()
+            }
             input?.onStatus = { [weak self] status in self?.heard(status) }
             input?.onInstruction = { [weak self] note in self?.instructed(note) }
         }
