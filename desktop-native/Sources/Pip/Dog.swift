@@ -409,6 +409,8 @@ struct DogFigure: View {
     var plain = false
     /// The eyes for a moment, whatever the state says (a treat: wide open, then happy).
     var eyes: DogEyes? = nil
+    /// The treat (TreatReward.swift): open mouth, happy eyes, blush and sparkles. At rest everywhere but the pill.
+    @Environment(\.treatBeat) private var treat
 
     private var outline: DogPart { DogPart(kind: .outline, pose: pose) }
     private static let eyeY: CGFloat = 39.5
@@ -424,6 +426,7 @@ struct DogFigure: View {
             shading
             face
             accessory
+            TreatFaceLayer(beat: treat, faceX: pose.faceX)
         }
         .frame(width: DogPart.box, height: DogPart.box)
         .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: DogPart.neck.x / DogPart.box, y: DogPart.neck.y / DogPart.box))
@@ -481,7 +484,7 @@ struct DogFigure: View {
     }
 
     @ViewBuilder private var eye: some View {
-        switch eyes ?? state.eyes {
+        switch eyes ?? (treat.munch > 0.5 ? DogEyes.smile : state.eyes) {
         case .smile:
             Path { path in
                 path.move(to: CGPoint(x: 0, y: 4.4))

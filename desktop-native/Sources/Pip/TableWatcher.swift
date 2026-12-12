@@ -70,17 +70,20 @@ final class TableWatcher {
     private var hasOpenTable = false
     /// What became of work the person told Eti to do. true: it is offered now. false: nothing is left to fill in.
     var onTold: (Bool) -> Void = { _ in }
+    /// Eti learned a kind of work from the person's own rows, or saw it once more.
+    var onLearned: () -> Void = {}
     /// The person is speaking to Eti right now. An offer would cut them off, so it waits.
     var isSpokenTo: () -> Bool = { false }
 
     init(source: TableSource, trail: ActivityTrail, routine: TableRoutine, limit: @escaping @Sendable () -> AmountLimit?,
-         names: @escaping @Sendable () -> [String], isOff: @escaping @Sendable (TableRun) -> Bool) {
+         names: @escaping @Sendable () -> [String], isOff: @escaping @Sendable (TableRun) -> Bool,
+         habits: HabitBook = HabitBook(url: nil)) {
         self.source = source
         self.limit = limit
         self.names = names
         self.isOff = isOff
         self.routine = routine
-        known = KnownWork(trail: trail, limit: limit, names: names, savedRoutines: routine.savedRoutines)
+        known = KnownWork(trail: trail, habits: habits, limit: limit, names: names, savedRoutines: routine.savedRoutines)
         routine.canListen = { [weak self] in
             guard let self else { return false }
             return self.isRunning && self.source.isActive()
@@ -144,6 +147,7 @@ final class TableWatcher {
 
     /// A finished run leaves its batch done. A fresh batch on the same tables can learn again.
     private func renew(_ batch: TableBatch) {
+        known.lookAfresh()
         guard let index = watches.firstIndex(where: { $0.batch === batch }) else { return }
         let pair = watches[index].pair
         let fresh = makeBatch(pair)
@@ -179,8 +183,10 @@ final class TableWatcher {
             await settle(on: found)
             return
         }
+        await learn()
+        guard !Task.isCancelled, !routine.isBusy else { return }
         if !routine.hasRoutinePrompt, let work = await known.recognise() {
-            guard !Task.isCancelled, routine.canObserve, !routine.hasRoutinePrompt else { return }
+            guard !Task.isCancelled, routine.canObserve, !routine.isBusy, !routine.hasRoutinePrompt else { return }
             // An offer for other work makes room: the newest document decides.
             if let shown = routine.batch, shown !== work.batch, routine.stage == .review { routine.withdraw() }
             if let review = await work.batch.observe(), review.phase == .review {
@@ -209,6 +215,21 @@ final class TableWatcher {
         }
         guard !Task.isCancelled else { return }
         say()
+    }
+
+    /// A row the person finished from an open document. Never while Eti's own rows are on the pill.
+    private func learn() async {
+        guard routine.stage == .off || routine.stage == .nudge else { return known.lookAfresh() }
+        switch await known.learn() {
+        case .nothing: break
+        case .first:
+            Log.write("habits: understood one row")
+            routine.endNudge()                        // "I can't finish this yet" is no longer true
+            routine.nudge("I saw how. Do one more and I’ll offer the rest.")
+        case .ready(let habit):
+            Log.write("habits: \(habit.byHand) by hand")
+            onLearned()
+        }
     }
 
     /// Something Eti noticed and cannot do: one quiet line, never over another offer and never while the person types.

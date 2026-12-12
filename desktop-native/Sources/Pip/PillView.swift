@@ -38,6 +38,9 @@ final class PillScene {
     /// A finished routine is on the pill: Eti takes a treat. Never while something is offered or running.
     var canReward: Bool { pillOpen && dogUp && face?.dog == .done && dog == .done }
 
+    /// Where the yes button is and what the treat is doing (TreatReward.swift).
+    let treat = TreatStage()
+
     var onAccept: () -> Void = {}
     var onWaveOff: () -> Void = {}
     var onUndo: () -> Void = {}
@@ -141,6 +144,8 @@ struct PillRootView: View {
             .padding(.leading, PillMetrics.dogLeft)
         }
         .frame(width: PillMetrics.panelSize.width, height: PillMetrics.panelSize.height)
+        .coordinateSpace(.named(TreatMetrics.stage))
+        .overlay(alignment: .topLeading) { TreatFlightLayer(treat: scene.treat, reduceMotion: reduceMotion) }
         .environment(\.colorScheme, .light)   // white surface and ink text look the same in Light and Dark Mode
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.why)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.card?.items.count)
@@ -149,12 +154,17 @@ struct PillRootView: View {
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.face?.prompt?.kind)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.pillOpen)
         .animation(reduceMotion ? Theme.fade : Theme.grow, value: scene.hidesItemCard)
+        // Every yes nods the dog; it also gets a treat for it.
+        .onChange(of: scene.nods) { _, _ in scene.treat.give() }
+        .onChange(of: scene.pillOpen) { _, open in
+            if !open { scene.treat.reset() }
+        }
     }
 
     // MARK: Dog
 
     private var dog: some View {
-        dogFigure
+        dogFigure.modifier(TreatDogReaction(treat: scene.treat, reduceMotion: reduceMotion))
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scene.dogFrame = $0 }
     }
 
@@ -167,6 +177,7 @@ struct PillRootView: View {
     }
 
     @ViewBuilder private var dogFigure: some View {
+        let strong = contrast == .increased
         if reduceMotion {
             // Reduce Motion: the dog fades in place. No slide, no overshoot, no nod, no jump.
             head()
@@ -321,12 +332,8 @@ struct PillLabel: View {
             case .key(let yes):
                 if !face.answered {
                     // Once Eti understood a spoken answer, yes is no longer a question. The × stays.
-                    Text(yes ? "\(PillKey.yes.label) yes" : PillKey.yes.label)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(ink)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .modifier(Chip(strong: strong))
+                    // Idle: the honey chip. Under the pointer it opens into the Leckerli bucket (TreatReward.swift).
+                    TreatKeyChip(label: yes ? "\(PillKey.yes.label) yes" : PillKey.yes.label, strong: strong, treat: scene.treat)
                         .accessibilityHidden(true)
                 }
                 closeButton
