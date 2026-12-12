@@ -65,7 +65,7 @@ final class DriverTests: XCTestCase {
             d.send(.feed(Samples.snapshot(Samples.current)))
             d.send(.accept)
             await settle(d) { if case .failed = $0 { return true } else { return false } }
-            XCTAssertEqual(d.machine.phase, .failed("Pip could not confirm the offer. Nothing was saved."))
+            XCTAssertEqual(d.machine.phase, .failed("Etc. could not confirm the offer. Nothing was saved."))
             XCTAssertEqual(store.createCalls, 0, "\(answer)")
         }
     }
@@ -165,8 +165,8 @@ final class BackendTests: XCTestCase {
         try fm.createDirectory(at: root.appendingPathComponent("backend/api"), withIntermediateDirectories: true)
         try fm.createDirectory(at: root.appendingPathComponent("backend/watch"), withIntermediateDirectories: true)
         try fm.createDirectory(at: root.appendingPathComponent("desktop-native/dist/Etc.app"), withIntermediateDirectories: true)
-        fm.createFile(atPath: root.appendingPathComponent("backend/api/server.py").path, contents: nil)
-        fm.createFile(atPath: root.appendingPathComponent("backend/watch/__main__.py").path, contents: nil)
+        XCTAssertTrue(fm.createFile(atPath: root.appendingPathComponent("backend/api/server.py").path, contents: nil))
+        XCTAssertTrue(fm.createFile(atPath: root.appendingPathComponent("backend/watch/__main__.py").path, contents: nil))
         let bundle = root.appendingPathComponent("desktop-native/dist/Etc.app")
         XCTAssertEqual(RepoLocator.find(env: [:], stored: nil, bundle: bundle)?.path, root.path)
         let elsewhere = URL(fileURLWithPath: "/Applications/Etc.app")
@@ -202,7 +202,8 @@ final class BackendTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
         let paths = AppPaths(root: root)
         try paths.prepare()
-        FileManager.default.createFile(atPath: paths.diary.path, contents: Data(), attributes: [.posixPermissions: 0o644])
+        XCTAssertTrue(FileManager.default.createFile(atPath: paths.diary.path, contents: Data(),
+                                                     attributes: [.posixPermissions: 0o644]))
         try paths.prepare()
         func mode(_ url: URL) -> Int? { try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int }
         XCTAssertEqual(mode(root), 0o700)
