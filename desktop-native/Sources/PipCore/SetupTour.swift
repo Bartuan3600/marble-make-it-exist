@@ -18,6 +18,17 @@ public struct SetupTour: Equatable, Sendable {
         /// Preview only: what Eti would be doing here, and which parts light up.
         public var line: String?
         public var hits: [Int] = []
+
+        public init(id: String, name: String, bundleID: String? = nil, layout: Layout, worksNow: Bool,
+                    line: String? = nil, hits: [Int] = []) {
+            self.id = id
+            self.name = name
+            self.bundleID = bundleID
+            self.layout = layout
+            self.worksNow = worksNow
+            self.line = line
+            self.hits = hits
+        }
     }
 
     /// Preview only: work that belongs together in two apps.
@@ -57,7 +68,8 @@ public struct SetupTour: Equatable, Sendable {
 
     /// Work apps Eti looks for, in the order it visits them.
     static let known: [(name: String, bundleID: String, layout: Layout)] = [
-        ("Numbers", "com.apple.Numbers", .sheet),
+        ("Numbers", NumbersApp.ids[0], .sheet),
+        ("Numbers", NumbersApp.ids[1], .sheet),
         ("Mail", "com.apple.mail", .list),
         ("Outlook", "com.microsoft.Outlook", .list),
         ("Excel", "com.microsoft.Excel", .sheet),
@@ -71,7 +83,8 @@ public struct SetupTour: Equatable, Sendable {
     /// `watched` apps; everything else is shown as not connected yet.
     public static func thisMac(watched: String, limit: Int = 6, installed: (String) -> Bool) -> SetupTour {
         let reads = Set(watched.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() })
-        let found = known.filter { installed($0.bundleID) }.map { app in
+        var names = Set<String>()
+        let found = known.filter { installed($0.bundleID) && names.insert($0.name).inserted }.map { app in
             Stop(id: app.bundleID, name: app.name, bundleID: app.bundleID, layout: app.layout,
                  worksNow: app.name == "Numbers" || reads.contains(app.name.lowercased()))
         }

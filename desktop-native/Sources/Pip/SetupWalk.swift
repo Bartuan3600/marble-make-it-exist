@@ -5,7 +5,7 @@ import SwiftUI
 // The first start after "What I watch": Eti walks past the work apps on this Mac, then says where
 // it can start. `--demo-setup` plays the same walk with made-up work in other apps.
 
-/// An app's own icon if it is installed, else the bundled logo (preview only), else its first letter.
+/// An app's own icon if it is installed, else the bundled logo, else its first letter.
 struct AppLogo: View {
     var stop: SetupTour.Stop
     var size: CGFloat
@@ -25,12 +25,9 @@ struct AppLogo: View {
 
     @MainActor private static func image(_ stop: SetupTour.Stop) -> NSImage? {
         if let image = kept[stop.id] { return image }
-        let image: NSImage?
-        if let id = stop.bundleID {
-            image = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { NSWorkspace.shared.icon(forFile: $0.path) }
-        } else {
-            image = Bundle.main.url(forResource: stop.id, withExtension: "png", subdirectory: "logos").flatMap(NSImage.init(contentsOf:))
-        }
+        let installed = stop.bundleID.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+        let image = installed.map { NSWorkspace.shared.icon(forFile: $0.path) }
+            ?? Bundle.main.url(forResource: stop.id, withExtension: "png", subdirectory: "logos").flatMap(NSImage.init(contentsOf:))
         kept[stop.id] = image
         return image
     }

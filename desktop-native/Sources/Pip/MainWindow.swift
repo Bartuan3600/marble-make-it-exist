@@ -41,6 +41,7 @@ struct MainWindow: View {
         case .knows: KnowsView(model: model)
         case .activity: ActivityView(model: model)
         case .routines: RoutinesView(model: model)
+        case .connectors: ConnectorsView(model: model)
         case .settings:
             VStack(alignment: .leading, spacing: 14) {
                 Text("Settings")
@@ -73,6 +74,7 @@ private struct Sidebar: View {
             item("What Eti knows", "book", .knows)
             item("Activity", "clock", .activity)
             item("Routines", "arrow.triangle.2.circlepath", .routines)
+            item("Connectors", "puzzlepiece.extension", .connectors)
             Spacer()
             item("Settings", "slider.horizontal.3", .settings)
                 .keyboardShortcut(",", modifiers: .command)

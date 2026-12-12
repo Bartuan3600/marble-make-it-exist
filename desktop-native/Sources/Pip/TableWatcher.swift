@@ -160,11 +160,11 @@ final class TableWatcher {
 // MARK: Numbers
 
 enum NumbersSource {
-    static let bundleID = "com.apple.Numbers"
+    static var bundleID: String { NumbersApp.id }
 
     static func make() -> TableSource {
         TableSource(
-            isActive: { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleID },
+            isActive: { NumbersApp.ids.contains(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "") },
             locate: { locate() },
             pairs: { pairs(at: $0) })
     }
@@ -238,7 +238,7 @@ enum NumbersSource {
         let process = Process()
         let output = Pipe(), errors = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-l", "JavaScript", "-e", script]
+        process.arguments = ["-l", "JavaScript", "-e", NumbersApp.script(script)]
         process.standardOutput = output
         process.standardError = errors
         do { try process.run() } catch { return nil }

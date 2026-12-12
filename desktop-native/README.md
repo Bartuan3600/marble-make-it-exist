@@ -212,6 +212,13 @@ the reason on a US keyboard.
 The sidebar has Home, What Eti knows, Activity, Routines and Settings. Home sums up
 today; its counts come from the list below them.
 
+The window describes Eti as a helper for any repeated work and says what is ready. Home
+lists the work apps installed on this Mac as **Works now** or **Next**. Routines keeps
+what works, with switches, apart from **Eti learns next** (writing text, clicking, any
+app). Those are plans: they have no switch and do nothing yet. Connectors shows Numbers,
+Mail and Reminders with macOS's real permission state and a **Connect** button. Everything
+under **Coming next** is a plan without a button.
+
 Activity lists what Etc. did. Table runs are kept in `table-runs.json` and
 reminders in `receipts.json`, both private files in `~/Library/Application Support/Pip`.
 `table-runs.json` contains the proposed cell values. Undo for a table run needs the
@@ -227,7 +234,7 @@ typed row and your yes.
 
 What Eti knows shows how the last example row was read, one rule, and any lesson
 the local API noticed in mail. A pending lesson does nothing until you press
-**Keep this**. The rule is one sentence, “Leave rows over €1,000 to me”, saved in
+**Keep this**. The rule is one sentence, “Leave amounts over €1,000 to me”, saved in
 `rules.json`. Plain code compares the amount in the source table. A row without a
 readable amount, or in another currency, is left to you as well. The rule only
 takes rows out. It never approves anything and doesn't apply to mail follow-ups.
