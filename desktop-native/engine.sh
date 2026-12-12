@@ -73,6 +73,13 @@ rm -rf "$resources/python/include" "$resources/python/share" "$lib/test" "$lib/i
 find "$resources/python/bin" -mindepth 1 ! -name python3.12 ! -name python3 -delete
 find "$resources/python" -name __pycache__ -type d -prune -exec rm -rf {} +
 
+# Only builds containing Teach Eti need the native bridges. Stage them after
+# stripping the stock site-packages and before signing the runtime's .so files.
+if [ -f "$engine/backend/watch/teach_mac.py" ] || [ -f "$engine/backend/executor/mac_driver.py" ] || \
+    [ -f "$engine/backend/watch/confidence.py" ]; then
+    "$resources/python/bin/python3" -I -S -B "$here/bundle_bridges.py" "$cache" "$lib/site-packages"
+fi
+
 # Compile now: the app never writes into itself (that would break its signature), and starts faster.
 "$resources/python/bin/python3" -I -m compileall -q -f --invalidation-mode unchecked-hash \
     -s "$resources" -p /Etc.app/Contents/Resources "$lib" "$engine/backend"

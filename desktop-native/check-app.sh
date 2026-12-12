@@ -17,6 +17,13 @@ port=$("$python" -I -B -c 'import socket; s = socket.socket(); s.bind(("127.0.0.
 
 export PYTHONDONTWRITEBYTECODE=1
 cd /
+if [ -f "$res/engine/backend/watch/teach_mac.py" ] || [ -f "$res/engine/backend/executor/mac_driver.py" ] || \
+    [ -f "$res/engine/backend/watch/confidence.py" ]; then
+    env -i HOME="$work" "$python" -I -B -c 'from AppKit import NSWorkspace
+from ApplicationServices import AXUIElementCreateApplication
+from CoreFoundation import CFRunLoopGetCurrent
+from Quartz import CGEventTapCreate, CGEventCreateScrollWheelEvent2'
+fi
 env -i HOME="$work" PATH=/usr/bin:/bin PYTHONPATH="$res/engine" PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 MOCK_MODE=true \
     API_PORT="$port" PIP_TODAY=2026-12-07 PIP_DIARY_PATH="$work/diary.sqlite" PIP_LEARNED_PATH="$work/learned.json" \
     "$python" -m backend.api.server >"$work/log" 2>&1 &
