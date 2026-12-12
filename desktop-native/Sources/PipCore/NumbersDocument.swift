@@ -3,6 +3,7 @@ import Foundation
 /// Narrow macOS adapter. Both tables must be on the active sheet of a single, explicitly
 /// selected, already open document. No workbook discovery, activation or template matching.
 public struct NumbersDocument: TableWriter {
+    public var allowsVoiceApproval: Bool { true }
     public enum Failure: Error { case unavailable, changed, invalid, unverified }
 
     private struct Request: Encodable {

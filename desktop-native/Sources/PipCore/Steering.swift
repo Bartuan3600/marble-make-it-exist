@@ -25,9 +25,15 @@ public struct Instruction: Sendable, Equatable {
     public let intent: Intent
 
     /// Whole answers only: "yes, but …" is a change, "yes?" is not a yes.
-    static let approvals: Set<String> = ["yes", "yes please", "yes do it", "yes go ahead", "yes all", "yes all of them",
-                                         "confirm", "approve", "save", "save it", "do it", "go ahead", "okay", "ok",
-                                         "sure", "yep", "yeah"]
+    static let handsFreeApprovals: Set<String> = [
+        "yes", "yes please", "yes do it", "yes go ahead", "yes all", "yes all of them",
+        "confirm", "approve", "save", "save it", "do it", "go ahead"
+    ]
+    static let approvals = handsFreeApprovals.union(["okay", "ok", "sure", "yep", "yeah"])
+    static func answer(_ text: String) -> String {
+        text.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".! "))
+            .split(whereSeparator: { $0 == " " || $0 == "," }).joined(separator: " ")
+    }
     static let declines: Set<String> = ["no", "no thanks", "not now", "no not now", "nope", "stop", "cancel",
                                         "stop now", "cancel this", "skip it", "skip this"]
 
@@ -41,13 +47,12 @@ public struct Instruction: Sendable, Equatable {
         guard !line.isEmpty else { return nil }
         let query = line.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".?! "))
         if query == "why" || query.hasPrefix("why ") { intent = .why; return }
-        let plain = query.replacingOccurrences(of: ",", with: "")
-            .split(separator: " ").joined(separator: " ")
-        if Self.declines.contains(plain), !line.contains("?") {
+        let plain = Self.answer(line)
+        if Self.declines.contains(plain) {
             intent = .stop
             return
         }
-        if Self.approvals.contains(plain), !line.contains("?") {
+        if Self.approvals.contains(plain) {
             intent = .approve
             return
         }
@@ -75,7 +80,7 @@ public extension TableBatch {
         guard run.phase == .review else { return .stale }
         switch instruction.intent {
         case .why: return .explanation("The completed row for \(run.example) matched one source row and column order.")
-        case .approve: return run.needsClarification ? .unavailable : .approve
+        case .approve: return canApproveByVoice(id) ? .approve : .unavailable
         case .stop: return .stale
         case .edit(let text):
             guard let review = revise(id, { $0.edit(text, today: today) }) else { return .stale }

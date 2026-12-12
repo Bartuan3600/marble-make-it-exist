@@ -87,6 +87,16 @@ struct CellAmount: Equatable, Encodable {
         guard let lhs = CellAmount(a, raw: x), let rhs = CellAmount(b, raw: y) else { return false }
         return lhs == rhs
     }
+
+    // A manually entered currency can stay text in a different locale. Only the
+    // demonstration may use this equivalence. Saved text must read back exactly.
+    static func matchesExample(_ a: String, _ x: Double?, _ b: String, _ y: Double?) -> Bool {
+        if x == nil, y == nil, a != b {
+            guard let amount = CellAmount(a), amount.unit != nil else { return false }
+            return amount == CellAmount(b)
+        }
+        return matches(a, x, b, y)
+    }
 }
 
 public protocol TableReader: Sendable {
@@ -94,8 +104,14 @@ public protocol TableReader: Sendable {
 }
 
 public protocol TableWriter: TableReader {
+    /// Opt in only for reversible row fills with checked read-back and Undo.
+    var allowsVoiceApproval: Bool { get }
     /// Recheck the whole snapshot before replacing one physical row. Row 1 is the header.
     func replace(row: Int, expected: TableState, with values: [String]) throws
+}
+
+public extension TableWriter {
+    var allowsVoiceApproval: Bool { false }
 }
 
 /// Reconstruct an exact copy from one or more demonstrated rows. We do not guess a
@@ -151,8 +167,8 @@ private struct CopyPattern {
                 candidates[column] = candidates[column].filter { c in
                     let value = source.rows[input][c]
                     if c == keyIndex || column == anchor { return value == example[column] }
-                    return CellAmount.matches(value, source.numbers?[input]?[c],
-                                              example[column], target.numbers?[row]?[column])
+                    return CellAmount.matchesExample(value, source.numbers?[input]?[c],
+                                                     example[column], target.numbers?[row]?[column])
                 }
             }
         }
@@ -347,6 +363,17 @@ public actor TableBatch {
     /// A reminder can only refer to the current unapproved review.
     public var pendingReviewID: TableRun.ID? { current?.phase == .review && current?.needsClarification == false ? current?.id : nil }
 
+    func canApproveByVoice(_ id: TableRun.ID) -> Bool {
+        // Check before the host can bring a background app forward. approve() checks
+        // again immediately before writing, including between rows.
+        table.allowsVoiceApproval && pendingReviewID == id && matchesReview()
+    }
+
+    private func matchesReview() -> Bool {
+        guard let original, let inputs else { return false }
+        return (try? table.read()) == original && (try? source.read()) == inputs
+    }
+
     public func observe() -> TableRun? { review(requireNewRow: true) }
 
     /// Manual review of the most recently filled row, when explicitly requested.
@@ -394,7 +421,7 @@ public actor TableBatch {
     /// The public steering path can only remove the last row or change a date.
     func revise(_ id: TableRun.ID, _ edit: @Sendable (TablePreview) -> TablePreview?) -> TableRun? {
         guard let run = current, run.id == id, run.phase == .review else { return nil }
-        guard let original, let inputs, (try? table.read()) == original, (try? source.read()) == inputs else {
+        guard matchesReview() else {
             stop()
             return nil
         }

@@ -72,6 +72,83 @@ final class NumbersTests: XCTestCase {
             XCTAssertFalse(CellAmount.matches(bad, nil, "74,00 €", 74), bad)
         }
         XCTAssertFalse(CellAmount.matches("007", nil, "7", 7))
+        XCTAssertFalse(CellAmount.matchesExample("001", nil, "1", nil))
+        XCTAssertFalse(CellAmount.matchesExample("1,23", nil, "1.23", nil))
+        XCTAssertTrue(CellAmount.matchesExample("£2,315.50", nil, "2 315,50 £", nil))
+        XCTAssertFalse(CellAmount.matches("£2,315.50", nil, "2 315,50 £", nil))
+    }
+
+    func testPayablesExampleInEitherLocaleWithTextOrCurrencyCells() async throws {
+        let rows = [["INV-204", "Alder Studio", "€1,840.00"], ["INV-205", "Fern Press", "€620.00"],
+                    ["INV-206", "Ochre Paper", "€2,315.50"], ["INV-207", "Studio Eight", "€948.00"]]
+        let headers = ["Invoice ID", "Vendor", "Total"]
+        let data = TestTable(TableState(documentID: "Payables", sheet: "Payables", table: "Invoices",
+                                        headers: headers, rows: rows))
+        for (display, raw, expected) in [
+            ("€1,840.00", nil, true), ("1.840,00\u{a0}€", 1840.0, true), ("1.840,00 €", nil, true),
+            ("1.840,00 €", 1840.001, false), ("1.840,01 €", nil, false), ("1.840,00 $", nil, false),
+            ("1.840,00", nil, false), ("€1,840", nil, false)
+        ] {
+            let empty = Array(repeating: ["", "", ""], count: 4)
+            let log = TestTable(TableState(documentID: "Payables", sheet: "Payables", table: "Invoice Log",
+                                           headers: headers, rows: empty))
+            let batch = TableBatch(table: log, source: data, key: headers[0])
+            _ = await batch.observe()
+            log.state.rows[0] = ["INV-204", "Alder Studio", ""]
+            let partial = await batch.observe()
+            XCTAssertNil(partial)
+            log.state.rows[0][2] = display
+            if let raw { log.state.numbers = [0: [nil, nil, raw]] }
+            let manual = log.state
+            let offer = await batch.observe()
+            XCTAssertEqual(offer != nil, expected, display)
+            XCTAssertTrue(log.writes.isEmpty)
+            guard let offer, expected else { continue }
+            XCTAssertEqual(offer.preview.rows.map(\.values), Array(rows.dropFirst()))
+            let saved = await batch.approve(offer.id)
+            XCTAssertEqual(saved?.preview.verifiedCount, 3)
+            let undo = await batch.undo(offer.id)
+            XCTAssertEqual(undo, .removed)
+            XCTAssertEqual(log.state, manual)
+            XCTAssertEqual(data.state.rows, rows)
+        }
+    }
+
+    func testSpokenApprovalIsBoundToAnUndoableTableAndTheCurrentReview() async throws {
+        let day = try XCTUnwrap(DayDate(iso: "2026-12-14"))
+        let t = table()
+        t.allowsVoiceApproval = false
+        let batch = session(t)
+        let pending = await batch.prepare()
+        let run = try XCTUnwrap(pending)
+        let yes = try XCTUnwrap(Instruction("Yes", for: .table(run.id)))
+        let reply = await batch.respond(to: yes, today: day)
+        XCTAssertEqual(reply, .unavailable)
+        XCTAssertTrue(t.writes.isEmpty)
+        // A manual approval still uses the normal verified write path.
+        let saved = await batch.approve(run.id)
+        XCTAssertEqual(saved?.preview.verifiedCount, 3)
+        let late = await batch.respond(to: yes, today: day)
+        XCTAssertEqual(late, .stale)
+    }
+
+    func testSpokenYesChecksBothTablesBeforeBringingNumbersForward() async throws {
+        let day = try XCTUnwrap(DayDate(iso: "2026-12-14"))
+        for change in ["source", "destination", "background"] {
+            let t = table(), records = source()
+            let batch = session(t, records)
+            let pending = await batch.prepare()
+            let run = try XCTUnwrap(pending)
+            let yes = try XCTUnwrap(Instruction("Yes", for: .table(run.id)))
+            switch change {
+            case "source": records.state.rows[2][2] = "€15.00"
+            case "destination": t.state.rows[1][0] = "In progress"
+            default: t.isFront = false
+            }
+            let answer = await batch.respond(to: yes, today: day)
+            XCTAssertNotEqual(answer, .approve, change)
+            XCTAssertTrue(t.writes.isEmpty)
+        }
     }
 
     func testTypedAmountLearnsAndVerifiesOnlyTheReviewedCurrency() async throws {
@@ -87,6 +164,9 @@ final class NumbersTests: XCTestCase {
             let offer = await batch.observe()
             let run = try XCTUnwrap(offer)
             XCTAssertEqual(run.preview.rows.map(\.values), Array(docs.dropFirst()))
+            let yes = try XCTUnwrap(Instruction("Yes", for: .table(run.id)))
+            let approval = await batch.respond(to: yes, today: try XCTUnwrap(DayDate(iso: "2026-12-14")))
+            XCTAssertEqual(approval, .approve)
             XCTAssertTrue(t.writes.isEmpty)
             t.localize = change == "unit" ? "$" : "€"
             let result = await batch.approve(run.id)
@@ -207,6 +287,10 @@ final class NumbersTests: XCTestCase {
             ["OP-3071", "Ochre Paper", "€780.00", "2026-12-16"]
         ])
         let oldApproval = await batch.approve(old.id)
+        let late = await batch.respond(to: try XCTUnwrap(Instruction("Yes", for: .table(old.id))), today: monday)
+        let fresh = await batch.respond(to: try XCTUnwrap(Instruction("Yes", for: .table(changed.id))), today: monday)
+        XCTAssertEqual(late, .stale)
+        XCTAssertEqual(fresh, .approve)
         let replay = await batch.respond(to: note, today: monday)
         XCTAssertNil(oldApproval)
         XCTAssertEqual(replay, .stale)
@@ -629,12 +713,17 @@ final class NumbersTests: XCTestCase {
 
 // Access is serialized by TableBatch. Changes between awaited calls simulate user edits.
 private final class TestTable: TableWriter, @unchecked Sendable {
+    var allowsVoiceApproval = true
+    var isFront = true
     var state: TableState
     var writes: [Int] = []
     var corruptAt: Int?
     var localize: String?
     init(_ initial: TableState) { state = initial }
-    func read() throws -> TableState { state }
+    func read() throws -> TableState {
+        guard isFront else { throw CocoaError(.fileReadUnknown) }
+        return state
+    }
     func replace(row: Int, expected: TableState, with values: [String]) throws {
         guard state == expected, row >= 2 else { throw CocoaError(.fileWriteUnknown) }
         state.rows[row - 2] = values

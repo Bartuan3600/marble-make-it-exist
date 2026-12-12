@@ -68,7 +68,9 @@ the selected, saved foreground document on macOS. It accepts a single header row
 no footer or formulas, and up to 512 cells. Body cells can contain text or
 nonnegative numbers and symbol-marked amounts with up to two decimal places.
 The adapter checks the stored number against its display. It stops on hidden
-rounding, unsupported formats or a currency mismatch. Text IDs stay exact.
+rounding, unsupported formats or a currency mismatch. When both amounts are
+text, the example can use another locale if both show the same symbol and
+unambiguous amount. IDs and text read back after writing stay exact.
 Run `node --test desktop-native/Tests/NumbersCells.mjs` from the repo root to
 exercise the automation script with simulated cells. Use a Mac for Apple Events.
 
@@ -81,7 +83,7 @@ minutes. A review expires for nudges after 30 minutes. Dismissal leaves the
 work untouched. This measures absence from a review, not distraction or time in
 other apps. The host supplies presence and decides how to present the notice.
 
-## Correct a preview
+## Correct or approve a preview
 
 [OfferInput](Sources/PipCore/OfferInput.swift) starts silent with automatic
 listening off. Press and release work independently of the automatic setting.
@@ -96,17 +98,23 @@ listening off. Press and release work independently of the automatic setting.
    manual mic stop. Call `show(nil)` when hiding, pausing, accepting or switching.
    Remove the status observer when the indicator disappears.
 
-Partial text is for display only. Keep transcripts out of logs. A plain spoken
-“yes” (“yes, do it”, “okay”, …) approves the review it was said to, through the
-same path as the yes key; a plain “no” (“not now”, “stop”) declines it. “Yes, but …”
-and anything else is a change, never an approval.
+Say **“Yes”** to fill the reviewed Numbers rows or create one follow-up in
+Reminders. Both use the same checked save and Undo as the key. A spoken
+answer cannot send mail, make a payment or approve an unknown action.
+“No” or “stop” declines. “Yes, but …” edits the proposal and needs a fresh
+approval. Typing “yes” in a correction field never saves.
+
+Automatic listening ignores casual replies like “okay” or “yeah”. Partial words
+never save. If the recognizer drops a correction and returns just “yes”, or
+the five-second limit cuts the answer short, use the talk key or click to approve.
+Keep transcripts out of logs.
 
 [MacVoice](Sources/PipCore/MacVoice.swift) requires the microphone and speech
 usage descriptions in the app bundle and both permissions. It streams US English
 word by word: `SpeechAnalyzer` + `SpeechTranscriber` on the Mac when that model is
 installed, otherwise `SFSpeechRecognizer` with partial results (on-device when supported).
-In the automatic window, about 600 ms of quiet after a plain yes or no ends listening and
-the final words act at once (1.5 s after anything else). Word confidence counts only when
+In the automatic window, a refusal ends after about 600 ms of quiet. Other answers
+get 1.5 seconds of quiet to allow a pause before “but”. Word confidence counts only when
 the recognizer reports it (above 0). `OfferInput` lets macOS
 ask once, on the first new offer with “Listen after offers” on; audio starts only on
 a later offer or a press. If access is denied, there is no mic chip: keys only.
@@ -118,8 +126,8 @@ previews two rows. “Only the first two” also narrows a review. The revised
 items and their read-back state are in `TableRun.face.routine`. A date change
 requires one unambiguous ISO date column named Date, Due
 or Due date. A weekday means its next occurrence. The same weekday as today
-needs clarification. A new review invalidates the old approval. Only a fresh
-click or key can save.
+needs clarification. A new review invalidates the old approval. Review the
+changes, then hold the talk key to say “yes”, click or use the approval key.
 
 For Mail, `PillDriver.respond` answers why locally and sends corrections to the
 [watcher](../backend/watch/README.md) using the note protocol from #120. A
@@ -144,14 +152,16 @@ without `--demo-*` flags. The date above fixes the clock for the fictional Mail 
 
 1. In Finder, duplicate [Payables (sample).numbers](fixtures/Payables%20%28sample%29.numbers)
    into a local folder. Open the copy in Numbers. Allow Etc. to control Numbers
-   under Privacy & Security → Automation when prompted. Keep the saved sheet in
-   front with both tables visible. Wait two seconds with the log empty.
+   under Privacy & Security → Automation when prompted. Keep this copy in front
+   with both tables visible, including while you answer. If another workbook is
+   in front, Etc. watches that workbook. Wait a few seconds with the log empty.
 2. In **Invoice Log** row 2, type `INV-204`, `Alder Studio` and `€1,840.00`
    into separate cells. Press Return. If the offer doesn't appear, check Watching,
    the Automation permission, the ID, vendor, currency and amount. Numbers can
    display the same typed amount as `1.840,00 €`. Retry from a fresh copy.
 3. Check that A3:C5 is empty. Press the key shown for Why (Control–/ on a US
-   keyboard) to inspect INV-205 through INV-207. Approve once. Compare all three
+   keyboard) to inspect INV-205 through INV-207. Say “yes” while listening, or
+   approve once with the key or a click. Compare all three
    rows with **Invoices**. Use **Undo** in Etc. Only the manual row should remain.
    Check the source is unchanged.
 

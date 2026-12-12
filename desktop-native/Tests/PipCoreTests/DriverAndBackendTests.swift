@@ -49,6 +49,25 @@ final class DriverTests: XCTestCase {
         XCTAssertEqual(book.all.map(\.status), [.undone])
     }
 
+    func testSpokenApprovalCreatesOneVerifiedReminderAndUndoRemovesIt() async throws {
+        let d = driver(answer: Samples.accepted, log: CallLog())
+        let feed = Samples.snapshot(Samples.scheduled)
+        d.send(.feed(feed))
+        let yes = try XCTUnwrap(Instruction("Yes", for: XCTUnwrap(ReviewTarget(snapshot: feed))))
+        let client = FeedClient(port: 8765, http: FakeHTTP(replies: []))
+        let first = await d.respond(to: yes, via: client)
+        let duplicate = await d.respond(to: yes, via: client)
+        XCTAssertEqual(first, .approve)
+        XCTAssertEqual(duplicate, .stale)
+        await settle(d) { if case .done = $0 { return true } else { return false } }
+        XCTAssertEqual(store.createCalls, 1)
+        XCTAssertEqual(book.all.map(\.status), [.saved])
+        d.send(.undo)
+        await settle(d) { $0 == .done("Undone. The reminder is gone.", undo: nil) }
+        XCTAssertTrue(store.items.isEmpty)
+        XCTAssertEqual(book.all.map(\.status), [.undone])
+    }
+
     func testImmediateStopSurvivesASecondAccept() async {
         let d = driver(answer: Samples.accepted, log: CallLog())
         d.send(.feed(Samples.snapshot(Samples.current)))

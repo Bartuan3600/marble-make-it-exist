@@ -95,6 +95,7 @@ class MailReplay(unittest.TestCase):
         self.assertEqual(revised["binding"], before["binding"])
         self.assertNotEqual(revised["offer_id"], before["offer_id"])
         self.assertEqual(revised["state"]["proposal"]["ghost_fields"][0]["value"], "2026-12-18")
+        self.assert_spoken_reminder(revised)
         self.assertEqual(submit("accept", before)[0], 409)
         self.assertEqual(self.api.diary.verified_reminders(), 0)
         code, result = submit("accept", revised)
@@ -104,13 +105,20 @@ class MailReplay(unittest.TestCase):
         self.assertEqual(submit("accept", revised)[0], 409)
         self.assertEqual(self.api.diary.verified_reminders(), 0, "Approval alone is not a verified receipt")
 
+    def assert_spoken_reminder(self, offer):
+        # These fields opt a live Reminder into the native voice path.
+        p = offer["state"]["proposal"]
+        self.assertGreater(offer["expires_in_s"], 0)
+        self.assertEqual((p["workflow_id"], p["action_type"]), ("invoice-follow-up", "schedule_followup"))
+        self.assertFalse(p["requires_send_confirmation"])
+
     def test_one_accept_switch_retry_and_undo(self):
         feed = self.start_feed()
         offer = self.open_message("INV-204")
         self.assertIsNotNone(offer)
         p = offer["state"]["proposal"]
         self.assertEqual((p["kind"], p["decision"], p["case_id"]), ("offer", "offer", "INV-204"))
-        self.assertFalse(p["requires_send_confirmation"])
+        self.assert_spoken_reminder(offer)
         self.assertEqual([(g["field_id"], g["value"]) for g in p["ghost_fields"]],
                          [("followup-date", "2026-12-16")])
         binding = dict(offer_id=offer["offer_id"], revision=offer["revision"])

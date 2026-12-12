@@ -77,9 +77,15 @@ public final class PillDriver {
         switch instruction.intent {
         case .why: return .explanation(feed.current?.proposal.why ?? "")
         case .approve:
-            // The same event as the yes key, only for the offer the words were said to.
             guard case .offer(let shown) = machine.phase, shown.offerID == id, shown.revision == revision,
                   !shown.isDemo else { return .stale }
+            // Legacy feeds can still show a day for manual review. Speech needs the explicit
+            // action, the real Reminder adapter and the same displayed values, even if an ID
+            // was reused. The feed must still accept this exact revision before any save.
+            guard reminders.supportsSpokenReminder, feed.pending == nil, let item = feed.current,
+                  item.expiresInS > 0, item.proposal.workflowID == "invoice-follow-up",
+                  item.proposal.actionType == "schedule_followup", PillOffer(feed: item) == shown
+            else { return .unavailable }
             send(.accept)
             return .approve
         case .stop: text = nil

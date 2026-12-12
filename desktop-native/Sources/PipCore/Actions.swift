@@ -84,6 +84,8 @@ public enum ActionMessage {
 /// Permission and network calls suspend this actor. Keep one mutation in flight across those awaits.
 public actor ActionService {
     private let target: ActionTarget
+    // Future destinations must qualify separately before speech can create anything.
+    nonisolated var supportsSpokenReminder: Bool { target is ReminderTarget }
     private let book: ReceiptBook
     private let now: @Sendable () -> Date
     private let injectedAPI: NativeReminderAPI?

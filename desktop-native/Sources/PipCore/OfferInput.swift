@@ -24,19 +24,19 @@ public enum VoicePreview: Sendable { case level(Double), partial(String) }
 public enum TranscriptCheck {
     public static let minimumConfidence = 0.75
     public static func accepts(_ confidences: [Double]) -> Bool {
-        !confidences.contains { $0 > 0 && $0 < minimumConfidence }
+        confidences.allSatisfy { $0 == 0 || (minimumConfidence...1).contains($0) }
     }
 }
 
 /// The end of what someone said during the automatic window, from the live level and text.
-/// Speech is loud input or new words; the end is a quiet stretch after words. A plain yes or no
-/// ends after `clear` of quiet, anything else after `unclear` (a pause inside "only the first … two").
+/// A clear refusal can end quickly. Leave room after "yes" for "but skip the last one".
 struct UtteranceEnd {
     static let clear = Duration.milliseconds(600)
     static let unclear = Duration.milliseconds(1500)
     private var floor = Double.infinity
     private var lastActivity: ContinuousClock.Instant?
     private(set) var text = ""
+    var canApprove = true
 
     mutating func level(_ value: Double, at now: ContinuousClock.Instant) {
         guard value.isFinite else { return }
@@ -48,13 +48,17 @@ struct UtteranceEnd {
         guard words != text else { return }
         text = words
         lastActivity = now
+        // A recognizer can revise or drop words at the end. Once we saw a correction,
+        // a question or a refusal, a shorter final "yes" cannot authorize this capture.
+        let prefix = Instruction.answer(words)
+        if !Instruction.approvals.contains(where: { $0.hasPrefix(prefix) }) { canApprove = false }
     }
 
     /// The quiet needed now: nil while nothing was said.
     func ended(at now: ContinuousClock.Instant, for target: ReviewTarget) -> Bool {
         guard let lastActivity, !text.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
         let intent = Instruction(text, for: target)?.intent
-        let quiet = intent == .approve || intent == .stop ? Self.clear : Self.unclear
+        let quiet = intent == .stop ? Self.clear : Self.unclear
         return now - lastActivity >= quiet
     }
 }
@@ -173,7 +177,8 @@ public extension LocalVoice {
         let token = generation
         status = Status(micAvailable: voice.isAvailable)
         guard target == current, token == generation else { return }
-        if let note = Instruction(text, for: target) { onInstruction?(note) }
+        // Typing or pasting into the correction field is separate from the save key.
+        if let note = Instruction(text, for: target), note.intent != .approve { onInstruction?(note) }
     }
 
     public func press() { start(automatic: false) }
@@ -205,9 +210,9 @@ public extension LocalVoice {
             case .partial(let text):
                 guard text.unicodeScalars.count <= 280,
                       !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
-                else { self.status.heard = nil; return }
-                self.status.heard = text
+                else { self.utterance.canApprove = false; self.status.heard = nil; return }
                 self.utterance.partial(text, at: now)
+                self.status.heard = text
             }
             // The automatic window ends as soon as the person stops talking; the final words then
             // act at once. A held talk key ends only when it is let go.
@@ -219,7 +224,9 @@ public extension LocalVoice {
             guard let self, self.generation == token, self.current == target else { return }
             let valid = self.finalDeadline.map { ContinuousClock.now <= $0 }
                 ?? (automatic && self.state == .listening && ContinuousClock.now <= deadline)
-            guard valid, let text, let note = Instruction(text, for: target) else {
+            guard valid, let text, let note = Instruction(text, for: target),
+                  note.intent != .approve || (self.utterance.canApprove &&
+                      (!automatic || Instruction.handsFreeApprovals.contains(Instruction.answer(text)))) else {
                 if automatic { self.cancel() } else { self.unavailable() }
                 return
             }
@@ -280,8 +287,11 @@ public extension LocalVoice {
             do { try await sleep(delay) } catch { return }
             guard !Task.isCancelled, let self, self.generation == token else { return }
             if !self.automatic { self.unavailable() }
-            else if self.state == .listening { self.release() }
-            else { self.cancel() }
+            else if self.state == .listening {
+                // The time limit may have cut off "yes, but …". Allow a final edit only.
+                self.utterance.canApprove = false
+                self.release()
+            } else { self.cancel() }
         }
     }
 }

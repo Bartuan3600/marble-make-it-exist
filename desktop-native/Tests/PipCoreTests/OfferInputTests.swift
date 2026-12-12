@@ -440,7 +440,7 @@ final class OfferInputTests: XCTestCase {
     }
 
     @MainActor func testSpokenYesSendsTheYesKeyEventOnlyForTheShownOffer() async throws {
-        var sample = Samples.snapshot(Samples.current)
+        var sample = Samples.snapshot(Samples.scheduled)
         let key = try XCTUnwrap(ReviewTarget(snapshot: sample))
         let http = FakeHTTP(replies: [])
         let client = FeedClient(port: 8765, http: http)
@@ -464,6 +464,92 @@ final class OfferInputTests: XCTestCase {
         for _ in 0..<50 where acts.all.isEmpty { await Task.yield() }
         XCTAssertEqual(acts.all, [.accept])
         XCTAssertTrue(http.requests.isEmpty, "A yes is not a steering note")
+    }
+
+    @MainActor func testSpeechRequiresAnExplicitLiveReminderMatchingWhatIsOnScreen() async throws {
+        let http = FakeHTTP(replies: [])
+        let client = FeedClient(port: 8765, http: http)
+        for scenario in ["legacy", "unknown workflow", "unknown action", "expired", "changed date", "send"] {
+            let store = FakeReminderStore()
+            let service = ActionService(target: ReminderTarget(store: store), book: ReceiptBook(url: nil))
+            let driver = PillDriver(actions: service) { _, _ in
+                XCTFail("Unexpected approval request")
+                return .stale
+            }
+            var sample = Samples.snapshot(Samples.scheduled)
+            let note = try XCTUnwrap(Instruction("Yes", for: XCTUnwrap(ReviewTarget(snapshot: sample))))
+            driver.send(.feed(sample))
+            switch scenario {
+            case "legacy": sample = Samples.snapshot(Samples.current)
+            case "unknown workflow": sample = Samples.snapshot(Samples.scheduled.replacingOccurrences(
+                of: "invoice-follow-up", with: "transfer"))
+            case "unknown action": sample = Samples.snapshot(Samples.scheduled.replacingOccurrences(
+                of: "schedule_followup", with: "send_payment"))
+            case "expired": sample.current?.expiresInS = 0
+            case "changed date": sample.current?.proposal.ghostFields[0].value = "2026-12-15"
+            default: sample.current?.proposal.requiresSendConfirmation = true
+            }
+            driver.send(.feed(sample))
+            let answer = await driver.respond(to: note, via: client)
+            XCTAssertNotEqual(answer, .approve, scenario)
+            if case .working = driver.machine.phase { XCTFail(scenario) }
+            XCTAssertEqual(store.createCalls, 0)
+        }
+        XCTAssertTrue(http.requests.isEmpty)
+    }
+
+    @MainActor func testDroppedCorrectionOrTypedTextCannotBecomeSpokenConsent() async throws {
+        let key = try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.scheduled)))
+        for preview in ["Yes, but skip one", "No", "Yes?", String(repeating: "a", count: 281)] {
+            let mic = FakeVoice()
+            let input = OfferInput(voice: mic)
+            var notes = [Instruction]()
+            input.onInstruction = { notes.append($0) }
+            input.show(key)
+            input.type("Yes", for: key)
+            input.press()
+            mic.onPreview?(.partial(preview))
+            mic.onPreview?(.partial("Yes"))
+            input.release()
+            mic.completion?("Yes")
+            XCTAssertTrue(notes.isEmpty, preview)
+            input.press()
+            mic.onPreview?(.partial("Ye"))
+            input.release()
+            mic.completion?("Yes.")
+            XCTAssertEqual(notes.map(\.intent), [.approve])
+        }
+    }
+
+    @MainActor func testWindowCuttingOffAnUnfinishedAnswerCannotApprove() async throws {
+        let mic = FakeVoice()
+        let input = OfferInput(voice: mic)
+        input.listenAfterOffers = true
+        input.onStatus = { _ in }
+        input.onInstruction = { _ in XCTFail("No consent from speech cut off by a timeout") }
+        input.sleep = { if $0 != .seconds(5) { try await Task.sleep(for: $0) } }
+        input.show(try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.scheduled))), cue: .followUp)
+        mic.onPreview?(.partial("Yes"))
+        for _ in 0..<100 where input.state == .listening { await Task.yield() }
+        XCTAssertEqual(input.state, .finishing)
+        mic.completion?("Yes")
+        XCTAssertEqual(input.state, .idle)
+        XCTAssertNil(input.status.intent)
+    }
+
+    @MainActor func testAutomaticListeningIgnoresCasualAcknowledgements() async throws {
+        let key = try XCTUnwrap(ReviewTarget(snapshot: Samples.snapshot(Samples.scheduled)))
+        for answer in ["OK", "sure", "yeah", "yep"] {
+            let mic = FakeVoice()
+            let input = OfferInput(voice: mic)
+            input.onInstruction = { _ in XCTFail(answer) }
+            input.onStatus = { _ in }
+            input.listenAfterOffers = true
+            input.show(key, cue: .followUp)
+            XCTAssertTrue(mic.active)
+            mic.completion?(answer)
+            XCTAssertFalse(mic.active)
+        }
     }
 
     @MainActor func testPlainYesActsRightAfterQuietNotAtTheEndOfTheWindow() async throws {
@@ -493,7 +579,9 @@ final class OfferInputTests: XCTestCase {
         at(250, .level(0.004))
         XCTAssertTrue(input.status.listening)
         at(100, .level(0.004))                   // 650 ms quiet after the last loud level
-        XCTAssertEqual(input.state, .finishing, "A plain yes ends the window after ~600 ms of quiet")
+        XCTAssertTrue(input.status.listening, "Leave room for a correction after yes")
+        at(900, .level(0.004))
+        XCTAssertEqual(input.state, .finishing)
         XCTAssertEqual(mic.ends, 1)
         XCTAssertFalse(input.status.listening, "The wave goes with the mic")
         mic.completion?("Yes")
@@ -539,6 +627,9 @@ final class OfferInputTests: XCTestCase {
     }
 
     func testConfidenceCountsOnlyWhenTheRecognizerReportsIt() {
+        for invalid in [Double.nan, .infinity, -0.5, 1.01] {
+            XCTAssertFalse(TranscriptCheck.accepts([0.9, invalid]))
+        }
         XCTAssertTrue(TranscriptCheck.accepts([0, 0, 0]), "On-device finals often report 0: the phrase rules decide")
         XCTAssertTrue(TranscriptCheck.accepts([]))
         XCTAssertTrue(TranscriptCheck.accepts([0.93, 0.8]))
