@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClearLedger — Internal Expense Portal</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;background:#eef1f5;color:#1e293b;font-size:14px}
+  header{background:#1e293b;color:#fff;padding:0 32px;height:56px;display:flex;align-items:center;justify-content:space-between}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px;letter-spacing:.2px}
+  .logo{width:26px;height:26px;border-radius:6px;background:#3b82f6;display:inline-block;position:relative}
+  .logo:after{content:"";position:absolute;left:6px;top:6px;width:14px;height:14px;border:3px solid #fff;border-radius:50%;border-right-color:transparent}
+  .brand small{font-weight:400;color:#94a3b8;margin-left:8px;font-size:13px}
+  .user{color:#cbd5e1;font-size:13px}
+  main{max-width:1040px;margin:24px auto;padding:0 20px}
+  h1{font-size:20px;margin:0 0 4px}
+  .sub{color:#64748b;margin:0 0 18px}
+  .card{background:#fff;border:1px solid #d9dee6;border-radius:8px;padding:20px 22px;margin-bottom:20px}
+  .card h2{font-size:15px;margin:0 0 14px;color:#334155}
+  form{display:grid;grid-template-columns:160px 1fr 190px 150px auto;gap:14px;align-items:start}
+  label{display:block;font-weight:600;font-size:12.5px;color:#475569;margin-bottom:5px}
+  .hint{font-size:11.5px;color:#94a3b8;margin-top:4px;font-weight:400}
+  input,select{width:100%;height:38px;padding:0 10px;border:1px solid #c3cad5;border-radius:6px;font-size:14px;background:#fff;color:#1e293b;font-family:inherit}
+  input:focus,select:focus{outline:2px solid #93c5fd;border-color:#3b82f6}
+  input.err,select.err{border-color:#dc2626;background:#fef2f2}
+  .btn{height:38px;padding:0 18px;border:0;border-radius:6px;background:#2563eb;color:#fff;font-weight:600;font-size:14px;cursor:pointer;margin-top:23px;white-space:nowrap}
+  .btn:hover{background:#1d4ed8}
+  #msg{min-height:20px;margin-top:12px;font-size:13px}
+  #msg.ok{color:#15803d}
+  #msg.bad{color:#b91c1c}
+  table{width:100%;border-collapse:collapse}
+  th{text-align:left;font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:#64748b;padding:9px 10px;border-bottom:2px solid #e2e8f0;background:#f8fafc}
+  td{padding:11px 10px;border-bottom:1px solid #e9edf2}
+  th.num,td.num{text-align:right;font-variant-numeric:tabular-nums}
+  .pill{display:inline-block;padding:2px 9px;border-radius:99px;background:#e0e7ff;color:#3730a3;font-size:12px;font-weight:600}
+  .st{display:inline-block;padding:2px 9px;border-radius:99px;background:#dcfce7;color:#166534;font-size:12px;font-weight:600}
+  tfoot td{font-weight:700;background:#f8fafc;border-bottom:0}
+  .meta{display:flex;justify-content:space-between;align-items:center;margin-top:14px;color:#64748b;font-size:13px}
+  footer{max-width:1040px;margin:0 auto 30px;padding:0 20px;display:flex;justify-content:space-between;align-items:center;color:#94a3b8;font-size:12px}
+  .reset{background:none;border:1px solid #cbd5e1;color:#64748b;border-radius:6px;font-size:12px;padding:5px 10px;cursor:pointer}
+  .reset:hover{color:#1e293b;border-color:#94a3b8}
+  .new{animation:flash 1.6s ease-out}
+  @keyframes flash{from{background:#dbeafe}to{background:transparent}}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo"></span>ClearLedger<small>Internal Expense Portal</small></div>
+  <div class="user">Sparsh Roy · Sendlinger Werkstatt GmbH</div>
+</header>
+<main>
+  <h1>ClearLedger — Internal Expense Portal</h1>
+  <p class="sub">Submit business expenses for the December 2026 reimbursement run.</p>
+
+  <section class="card" aria-labelledby="newExp">
+    <h2 id="newExp">New expense</h2>
+    <form id="expense-form" novalidate autocomplete="off">
+      <div>
+        <label for="f-date">Date</label>
+        <input id="f-date" name="date" type="text" inputmode="numeric" maxlength="10" aria-label="Date">
+        <div class="hint">Format: DD.MM.YYYY</div>
+      </div>
+      <div>
+        <label for="f-vendor">Vendor / Description</label>
+        <input id="f-vendor" name="vendor" type="text" maxlength="80" aria-label="Vendor / Description">
+      </div>
+      <div>
+        <label for="f-category">Category</label>
+        <select id="f-category" name="category" aria-label="Category">
+          <option value="">Select category</option>
+          <option>Travel</option>
+          <option>Software</option>
+          <option>Office Supplies</option>
+          <option>Client Meals</option>
+          <option>Hardware</option>
+        </select>
+      </div>
+      <div>
+        <label for="f-amount">Amount (€)</label>
+        <input id="f-amount" name="amount" type="text" inputmode="decimal" aria-label="Amount in Euro">
+        <div class="hint">e.g. 39,90</div>
+      </div>
+      <button type="submit" id="submit-expense" class="btn" aria-label="Submit Expense">Submit Expense</button>
+    </form>
+    <div id="msg" role="status" aria-live="polite"></div>
+  </section>
+
+  <section class="card" aria-labelledby="listH">
+    <h2 id="listH">Submitted expenses</h2>
+    <table id="expense-table">
+      <thead><tr><th>Ref</th><th>Date</th><th>Vendor / Description</th><th>Category</th><th class="num">Amount</th><th>Status</th></tr></thead>
+      <tbody id="rows"></tbody>
+      <tfoot><tr><td colspan="4">Total (€)</td><td class="num" id="total">0,00 €</td><td></td></tr></tfoot>
+    </table>
+    <div class="meta"><span id="count">0 expenses</span><span>Reimbursement run: 18 Dec 2026</span></div>
+  </section>
+</main>
+<footer>
+  <span>ClearLedger Internal v4.2 · Finance &amp; Admin · Sendlinger Werkstatt GmbH</span>
+  <button type="button" class="reset" id="reset-data" aria-label="Reset Demo Data">Reset Demo Data</button>
+</footer>
+<script>
+(function () {
+  var KEY = "clearledger.expenses.v1";
+  var SEED = [
+    { date: "01.12.2026", vendor: "Adobe Creative Cloud, monthly", category: "Software", amount: 62.49 },
+    { date: "03.12.2026", vendor: "Taxi to Munich Airport (client visit)", category: "Travel", amount: 68.00 }
+  ];
+  var state = [];
+  function load() {
+    try { var raw = window.localStorage.getItem(KEY); if (raw) { state = JSON.parse(raw); return; } } catch (e) {}
+    state = SEED.slice();
+  }
+  function save() { try { window.localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} }
+  function fmt(n) { return n.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " \u20ac"; }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+  function ref(i) { return "EXP-" + String(1001 + i); }
+  function render(newIndex) {
+    var tb = document.getElementById("rows"); var html = ""; var total = 0;
+    state.forEach(function (e, i) {
+      total += e.amount;
+      html += '<tr' + (i === newIndex ? ' class="new"' : '') + '><td>' + ref(i) + '</td><td>' + esc(e.date) + '</td><td>' + esc(e.vendor) +
+        '</td><td><span class="pill">' + esc(e.category) + '</span></td><td class="num">' + fmt(e.amount) + '</td><td><span class="st">Submitted</span></td></tr>';
+    });
+    tb.innerHTML = html;
+    document.getElementById("total").textContent = fmt(total);
+    document.getElementById("count").textContent = state.length + (state.length === 1 ? " expense" : " expenses");
+  }
+  function say(text, ok) { var m = document.getElementById("msg"); m.textContent = text; m.className = ok ? "ok" : "bad"; }
+  function validDate(s) {
+    var m = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(s); if (!m) return false;
+    var d = +m[1], mo = +m[2], y = +m[3]; var dt = new Date(y, mo - 1, d);
+    return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d;
+  }
+  function mark(id, bad) { document.getElementById(id).className = bad ? "err" : ""; }
+  document.getElementById("expense-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var date = document.getElementById("f-date").value.trim();
+    var vendor = document.getElementById("f-vendor").value.trim();
+    var cat = document.getElementById("f-category").value;
+    var raw = document.getElementById("f-amount").value.trim().replace(/\s/g, "").replace("\u20ac", "");
+    var norm = raw.indexOf(",") > -1 ? raw.replace(/\./g, "").replace(",", ".") : raw;
+    var amount = parseFloat(norm);
+    var okDate = validDate(date), okVendor = vendor.length > 1, okCat = cat !== "", okAmt = isFinite(amount) && amount > 0 && /^[0-9.]+$/.test(norm);
+    mark("f-date", !okDate); mark("f-vendor", !okVendor); mark("f-category", !okCat); mark("f-amount", !okAmt);
+    if (!(okDate && okVendor && okCat && okAmt)) { say("Please check the highlighted fields (date as DD.MM.YYYY, amount as 39,90).", false); return; }
+    state.push({ date: date, vendor: vendor, category: cat, amount: Math.round(amount * 100) / 100 });
+    save(); render(state.length - 1);
+    say("Expense " + ref(state.length - 1) + " submitted — " + fmt(Math.round(amount * 100) / 100) + ".", true);
+    document.getElementById("expense-form").reset();
+    document.getElementById("f-date").focus();
+  });
+  document.getElementById("reset-data").addEventListener("click", function () {
+    state = SEED.slice(); save(); render(-1); say("Portal reset to the 2 starting entries.", true);
+    document.getElementById("expense-form").reset();
+    ["f-date", "f-vendor", "f-category", "f-amount"].forEach(function (id) { mark(id, false); });
+  });
+  load(); render(-1);
+})();
+</script>
+</body>
+</html>
