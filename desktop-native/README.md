@@ -218,6 +218,13 @@ reminders in `receipts.json`, both private files in `~/Library/Application Suppo
 engine that wrote it, so only the last run since Etc. started has the button.
 Reminders can be undone after a restart.
 
+Routines has a switch for each kind of work and lists the table pairs you taught Eti:
+fill in one row, say yes, and the pair appears. Its switch stops offers for those
+two tables. **Forget** removes it from the list; Eti can learn it again from your
+next example. The list is in `learned-routines.json`, with table and column names and
+the example row's ID, but no amounts. A listed routine never fills anything by itself: each fill still needs a
+typed row and your yes.
+
 What Eti knows shows how the last example row was read, one rule, and any lesson
 the local API noticed in mail. A pending lesson does nothing until you press
 **Keep this**. The rule is one sentence, “Leave rows over €1,000 to me”, saved in
