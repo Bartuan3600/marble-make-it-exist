@@ -386,7 +386,7 @@ enum NumbersSource {
         return bound + learned.prefix(TableWatcher.maxSources).compactMap { pair in
             guard let source = read.first(where: { $0.state.table == pair.source }),
                   let target = read.first(where: { $0.state.table == pair.table }) else { return nil }
-            let full = !target.state.rows.contains { $0.contains("") }
+            let full = target.state.rows.last?.allSatisfy { !$0.isEmpty } == true
             return TablePair(source: source.doc, table: target.doc, key: pair.key,
                              demonstratedFull: full && TableBatch.canLearn(source: source.state, target: target.state, key: pair.key))
         }

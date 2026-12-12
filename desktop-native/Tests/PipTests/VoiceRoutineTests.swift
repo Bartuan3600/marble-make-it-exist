@@ -8,9 +8,11 @@ import PipCore
 final class VoiceRoutineTests: XCTestCase {
     final class Speech: LocalVoice {
         var isAvailable: Bool { true }
+        private(set) var sessions = 0
         private(set) var reply: (@MainActor @Sendable (String?) -> Void)?
         func speak(_ cue: OfferCue) {}
         func begin(_ result: @escaping @MainActor @Sendable (String?) -> Void) -> Bool {
+            sessions += 1
             reply = result
             return true
         }
@@ -315,5 +317,50 @@ final class VoiceRoutineTests: XCTestCase {
         let stale = await controller.batch?.approve(offered)
         XCTAssertNil(stale)
         XCTAssertEqual(fresh.snapshot.rows, blank)
+    }
+
+    func testDiscoveryChoosesFullExampleInEitherOrderAndRejectsAmbiguousDirection() async {
+        let invoices = [["INV-1", "Birch", "100"], ["INV-2", "Acme", "200"], ["INV-3", "Orchid", "300"]]
+        let source = table("Inbox", invoices).snapshot
+        let full = table("Log", [invoices[0]]).snapshot
+        let unrelated = table("Other", [["INV-9", "Nord", "900"]]).snapshot
+        let multiple = table("Another log", [invoices[1]]).snapshot
+        let a = (source.table, source), b = (full.table, full)
+        for entries in [[a, b], [b, a]] {
+            let pair = NumbersSource.choose(entries)
+            XCTAssertEqual(pair.count, 1)
+            XCTAssertEqual(pair.first?.source, "Inbox")
+            XCTAssertEqual(pair.first?.table, "Log")
+        }
+        XCTAssertTrue(NumbersSource.choose([a, (unrelated.table, unrelated)]).isEmpty)
+        XCTAssertTrue(NumbersSource.choose([a, b, (multiple.table, multiple)]).isEmpty)
+        let partial = table("Log", [["INV-1", "", ""]]).snapshot
+        XCTAssertEqual(NumbersSource.choose([a, (partial.table, partial)]).first?.table, "Log")
+        let sparse = table("Log", [["", "", ""], invoices[0]]).snapshot
+        XCTAssertEqual(NumbersSource.choose([a, (sparse.table, sparse)]).first?.table, "Log")
+    }
+
+    func testWatcherKeepsOneVoiceSessionAcrossUnchangedTicks() async throws {
+        let controller = TableRoutine(), voice = Speech()
+        controller.input = OfferInput(voice: voice)
+        controller.input?.listenAfterOffers = true
+        let invoices = [["INV-1", "Birch", "100"], ["INV-2", "Acme", "200"]]
+        let source = table("Inbox", invoices)
+        let log = table("Log", [invoices[0], ["", "", ""]])
+        let place = TablePlace(path: "/Demo/Voice.numbers", sheet: "Invoices", tables: ["Inbox", "Log"])
+        let adapter = TableSource(isActive: { true }, locate: { place }, pairs: { _ in
+            [TablePair(source: source, table: log, key: "Invoice", demonstratedFull: true)]
+        })
+        let watcher = TableWatcher(source: adapter, trail: ActivityTrail(), routine: controller,
+                                   limit: { nil }, names: { [] }, isOff: { _ in false })
+        watcher.start()
+        defer { watcher.stop() }
+        try await waitFor { controller.reviewID != nil }
+        let id = controller.reviewID
+        try await Task.sleep(for: .seconds(TableWatcher.interval * 2.2))
+        XCTAssertEqual(controller.reviewID, id)
+        XCTAssertEqual(voice.sessions, 1)
+        XCTAssertTrue(controller.input?.status.listening == true)
+        XCTAssertEqual(log.snapshot.rows[1], ["", "", ""])
     }
 }
