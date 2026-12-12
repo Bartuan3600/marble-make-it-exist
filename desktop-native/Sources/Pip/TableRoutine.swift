@@ -102,15 +102,23 @@ final class TableRoutine {
 
     /// The engine reads and writes only while Numbers is the front app. A yes or Undo may come from
     /// anywhere (global keys, voice, a click on the pill), so bring Numbers forward first.
-    static func bringNumbersFront() async {
-        guard let numbers = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Numbers").first
-        else { return }
-        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Numbers" { return }
-        numbers.activate()
-        for _ in 0..<20 {   // up to 1 s
-            if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Numbers" { return }
+    /// `NSRunningApplication.activate()` is ignored when a background app (like Etc.) asks, so this
+    /// goes through Launch Services, which brings an app forward for anyone. True when Numbers is front.
+    @discardableResult
+    static func bringNumbersFront() async -> Bool {
+        let id = "com.apple.Numbers"
+        func isFront() -> Bool { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == id }
+        if isFront() { return true }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return false }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: config)
+        for _ in 0..<30 {   // up to 1.5 s
+            if isFront() { return true }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
+        Log.write("table: Numbers did not come to the front")
+        return false
     }
 
     // MARK: What the person does
@@ -126,7 +134,12 @@ final class TableRoutine {
         voice = nil
         let id = review.id
         Task {
-            await Self.bringNumbersFront()
+            guard await Self.bringNumbersFront() else {
+                // Nothing written: keep the same offer up, so a second ⌃⏎ (from Numbers) still works.
+                self.stage = .review
+                self.publish()
+                return
+            }
             let result = await batch.approve(id) { [weak self] progress in
                 await self?.progressed(progress)
             }
