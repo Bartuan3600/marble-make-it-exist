@@ -165,8 +165,9 @@ final class TableRoutine {
         (stage == .review || candidate != nil) && input?.listenWhileVisible == true
     }
 
-    func leftVoiceWindow() {
+    func leftVoiceWindow(reason: String = "windowLeft") {
         guard !windowLeft else { return }
+        if input?.status.listening == true { Log.write("voice table closed: " + reason) }
         windowLeft = true
         input?.show(nil)
         voice = nil
@@ -212,6 +213,8 @@ final class TableRoutine {
     /// A new review from the engine. A newer review replaces one that is still only an offer.
     func offer(_ review: TableRun, from batch: TableBatch, as work: KnownWork.Current? = nil) {
         guard review.phase == .review, stage == .off || stage == .review || stage == .nudge, mayShow() else { return }
+        if stage == .review, self.batch === batch, run?.id == review.id { return }
+        if stage == .review { Log.write("voice table replacedReview") }
         candidate = nil
         suggestedName = nil
         proposed = nil
@@ -252,8 +255,9 @@ final class TableRoutine {
 
     /// The engine no longer holds the review on the pill (the table changed, or Numbers left the
     /// front): it leaves without a word. Nothing was written.
-    func withdraw() {
+    func withdraw(reason: String = "withdrawn") {
         guard stage == .review else { return }
+        Log.write("voice table withdrawn: " + reason)
         if let batch, let id = run?.id { Task { await batch.stop(id) } }
         leave(finished: false)
     }
@@ -287,6 +291,7 @@ final class TableRoutine {
         if stage == .result { return saveRoutine() }
         if proposed != nil { return confirmRule(approval: nil) }
         guard stage == .review, !changing, let batch, let review = run, review.face.clickAccepts else { return }
+        Log.write("voice table approved")
         stage = .working
         routineNotice = nil
         whyPinned = false
@@ -322,7 +327,7 @@ final class TableRoutine {
             proposed = nil
             dismissing = true
             let closing = step()
-            leftVoiceWindow()
+            leftVoiceWindow(reason: "dismissed")
             Task {
                 let dismissed = await batch.dismiss(id)
                 guard closing == self.token, self.stage == .review, self.run?.id == id else { return }
