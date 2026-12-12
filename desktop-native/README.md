@@ -274,6 +274,10 @@ sh desktop-native/fixtures/statements/setup.sh ~/etc-demo   # fictional PDFs and
   and named. Scans and values that exist only in a PDF table are not read.
 - **After your yes** you can work in another app. Every row still checks the exact file, sheet,
   table and cells. Looking for work needs Numbers in front.
+- **You see who does it.** A honey frame with Eti's head stands around the Numbers window while
+  Etc. changes it, and the row it writes is selected. The prepared mail gets the same frame for
+  a few seconds: “Prepared by Eti · not sent”. If you went on to another app, there is no frame
+  and the mail waits in Mail.
 - **Stop** works between rows. Etc. waits 0.6 seconds after each checked row, so you can follow
   it and stop it. After a stop it prepares no mail.
 - **Undo** empties the rows Etc. filled. It cannot close the mail, and says so.

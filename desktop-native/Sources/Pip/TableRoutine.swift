@@ -73,6 +73,14 @@ final class TableRoutine {
     /// Checked rows that already had their pause.
     private var paused = 0
     static let followSeconds = 0.6
+    /// Frames the window Eti is changing, so it is always clear who does it.
+    private let frame = WorkFrame()
+
+    /// Only for a real Numbers document: a saved file has no window, the demo has no app.
+    private func showWork(_ text: String) {
+        guard run?.preview.destination.contains(".numbers › ") == true else { return }
+        frame.show(text, in: NumbersApp.ids)
+    }
     private var note: PillLook?
     private var whyPinned = false
     private var hovering = false
@@ -247,7 +255,9 @@ final class TableRoutine {
         publish()
         Task {
             _ = await self.bringFront()
+            self.showWork("Eti is taking it back")
             let outcome = await batch.undo(done.id)
+            self.frame.hide()
             guard self.stage == .undoing else { return }
             self.tell(outcome, about: done)
             switch outcome {
@@ -372,18 +382,25 @@ final class TableRoutine {
 
     /// The last step of a plan: a prepared mail. Only after every row was read back, and never sent.
     private func openMail(after result: TableRun?) async {
+        defer { if !mailIsOpen { frame.hide() } }
         guard let process, let result, plan?.steps.contains(where: { $0.work == .draftMail }) == true else { return }
         guard result.phase == .done, let mail = MailSummary(process: process, run: result) else {
             plan?.set(.draftMail, .skipped)
             plan?.set(.person, .pending, detail: nil)
             return
         }
+        follow(result)
         plan?.set(.draftMail, .running)
         run = result
         publish()
+        showWork("Eti checked all \(result.preview.rows.count)")
+        try? await Task.sleep(for: .seconds(1))          // seen before the mail comes to the front
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         mailIsOpen = await MailDraft.open(mail, comesForward: front.map(NumbersApp.ids.contains) ?? true)
-        plan?.set(.draftMail, mailIsOpen ? .done : .failed, detail: mailIsOpen ? "not sent" : "couldn’t open")
+        let watching = front.map(NumbersApp.ids.contains) ?? true
+        plan?.set(.draftMail, mailIsOpen ? .done : .failed,
+                  detail: mailIsOpen ? (watching ? "not sent" : "waits in Mail, not sent") : "couldn’t open")
+        if mailIsOpen { frame.show("Prepared by Eti · not sent", in: ["com.apple.mail"], title: mail.subject, for: 8) }
     }
 
     /// A whole plan runs on one yes, and a row takes Numbers a quarter of a second. A short pause after
@@ -417,6 +434,7 @@ final class TableRoutine {
     private func progressed(_ progress: TableRun) {
         guard stage == .working else { return }
         run = progress
+        showWork("Eti is filling this in · \(progress.preview.verifiedCount) of \(progress.preview.rows.count)")
         follow(progress)
         publish(nod: nodNext)
         nodNext = false
