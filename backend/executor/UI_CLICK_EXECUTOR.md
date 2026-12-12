@@ -54,6 +54,23 @@ snapshot has no elements and only in-bounds coordinates work. Elevated (admin) w
 
 **macOS:** `MacOSUIDriver` is a stub – implement with AX (`AXUIElementPerformAction(kAXPressAction)`) and prefer Apple Events.
 
+## Vision fallback for windows accessibility cannot read (opt-in)
+
+`vision_grounding.py` (#164): scanned PDFs, canvas apps and remote-desktop frames give UIA/AX no usable elements.
+`VisionFallbackDriver(base_driver, capture, detector, enabled=...)` then turns a screenshot into Set-of-Mark boxes
+(OmniParser style) and adds them to the same `UISnapshot` as `[v1] Button "Save" @(120,300,96,32)`. The model keeps
+`ui_click(target_id="v1")`; `resolve_target` and `SafetyGate` work unchanged ("Send"/"Bezahlen" boxes still need approval).
+
+- **Off by default.** `enabled=True` or `ETC_VISION_GROUNDING=1`. Even then it runs only when the accessibility snapshot
+  has no named, enabled element; usable UIA elements are kept and vision only fills the gaps. Document APIs (#150) come first.
+- **Code maps pixels.** Detector boxes (`xyxy_norm`, `xyxy_px`, `xywh_px`, `cxcywh_norm`) are normalized, mapped from
+  screenshot to screen pixels (window offset + HiDPI scale), clipped, deduplicated (IoU) and numbered in reading order.
+- **Screenshots stay local.** Pixels live only inside `observe()`; never stored on the snapshot, trace or disk.
+  `LocalOmniParserDetector` accepts loopback URLs only; `StaticDetector` replays fixtures for tests and mock mode.
+  A missing or crashing parser degrades to the plain snapshot.
+
+Tests: `python -m pytest -q backend/tests/test_vision_grounding.py`.
+
 ## Tests
 
 `python -m pytest -q backend/tests/test_ui_executor.py` (also runs with `python -m unittest`).
