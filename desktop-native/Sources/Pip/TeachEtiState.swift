@@ -503,6 +503,7 @@ final class TeachEtiModel {
                 } else if case .selfHealing = step,
                           let bad = routine.items.firstIndex(where: { $0.id == TeachEtiDemoFixtures.healedItemID }) {
                     routine.items[bad].state = .failed
+                    routine.items[bad].detail = "€2,075.00 → Amount · D8 (was in Due)"
                     self?.routine = routine
                 }
                 self?.apply(review: step)

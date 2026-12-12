@@ -141,7 +141,8 @@ struct RoutineCardView: View {
                 .frame(width: 12)
             }
             .frame(height: 22)
-            if showsValues, !item.detail.isEmpty {
+            // Teach Eti's review: the item being fixed shows its values, so the fix can be read.
+            if showsValues || (review?.isBusy == true && item.state == .failed), !item.detail.isEmpty {
                 Text(item.detail)
                     .font(.system(size: 12))
                     .monospacedDigit()
